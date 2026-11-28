@@ -109,10 +109,13 @@ func (c *infoCache) drop(token string) {
 }
 
 // userinfo は 30 秒までの結果を使い回し、それより古ければ auth に問い合わせる。
-func (s *Server) userinfo(ctx context.Context, token string) (*oidcrp.UserInfo, error) {
+// fresh なら（状態を変える POST と、入力の前にログイン切れに気づかせたい画面）、覚えた結果を使わずに問い合わせる。
+func (s *Server) userinfo(ctx context.Context, token string, fresh bool) (*oidcrp.UserInfo, error) {
 	now := s.now()
-	if info := s.cache.get(token, now); info != nil {
-		return info, nil
+	if !fresh {
+		if info := s.cache.get(token, now); info != nil {
+			return info, nil
+		}
 	}
 	info, err := s.OIDC.UserInfo(ctx, token)
 	if err != nil {
@@ -139,7 +142,7 @@ func (s *Server) readSession(r *http.Request) (*session, bool) {
 }
 
 // loadSession は Cookie のセッションを userinfo で確かめ、利用者を context に入れる。
-func (s *Server) loadSession(w http.ResponseWriter, r *http.Request) *http.Request {
+func (s *Server) loadSession(w http.ResponseWriter, r *http.Request, fresh bool) *http.Request {
 	sess, present := s.readSession(r)
 	if sess == nil {
 		if present {
@@ -147,7 +150,7 @@ func (s *Server) loadSession(w http.ResponseWriter, r *http.Request) *http.Reque
 		}
 		return r
 	}
-	info, err := s.userinfo(r.Context(), sess.AccessToken)
+	info, err := s.userinfo(r.Context(), sess.AccessToken, fresh)
 	if err != nil {
 		if errors.Is(err, oidcrp.ErrInvalidToken) {
 			// 失効・期限切れ・無効化・auth でのログアウト。セッションを消してログインし直してもらう。
@@ -177,7 +180,10 @@ func (s *Server) loadSession(w http.ResponseWriter, r *http.Request) *http.Reque
 
 // RequireLogin は未ログインならログインへ送る。元の画面は next に入れる。
 // RequiredGroup があれば、そのグループの人だけを通す（グループの無い人は 403）。
-func (s *Server) RequireLogin(h http.HandlerFunc) http.HandlerFunc {
+func (s *Server) RequireLogin(h http.HandlerFunc) http.HandlerFunc { return s.requireLogin(h, nil) }
+
+// requireLogin は RequireLogin の本体。keep は、ログインが切れていたときに保存して戻すフォームの項目（KeepForm）。
+func (s *Server) requireLogin(h http.HandlerFunc, keep []string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if v := ViewerFrom(r.Context()); v != nil {
 			if s.RequiredGroup != "" && !v.InGroup(s.RequiredGroup) {
@@ -210,7 +216,7 @@ func (s *Server) RequireLogin(h http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
-			Redirect(w, r, "/login")
+			s.expiredPost(w, r, keep)
 			return
 		}
 		next := r.URL.RequestURI()

@@ -33,6 +33,9 @@ const I = {
   campus: "01JINST000000000CAMPUSNETX", fukuoka: "01JINST00000000000LABFUKUO",
 };
 
+const SATO = "01JUSER0000000000000000SATO";
+const ADMIN_SUB = "01JUSER00000000000000ADMIN1";
+
 const fake = (path) => fetch(`http://${MOCK}${path}`, { method: "POST" });
 
 // 撮る画面。as は anon / user / admin / sato-admin（管理者の権限のない人が管理者ポータルに入ろうとする）。
@@ -52,6 +55,31 @@ const screens = [
     } },
   { name: "user-new-error", base: USER, path: "/instances/new", as: "user", act: async (p) => {
       await p.fill("#netbox_id", "admin"); await submit(p);
+    } },
+  { name: "user-new-check-expired", base: USER, path: "/instances/new", as: "user", act: async (p) => {
+      // auth でログアウトしたあとの空き確認（401）。portal は userinfo を 30 秒覚えるので、応答を差し替えて作る
+      await p.route("**/api/netbox-ids/**", (r) => r.fulfill({ status: 401, contentType: "application/json",
+        body: '{"error":{"code":"unauthenticated","message":"ログインしてください"}}' }));
+      await p.click("#netbox_id"); await p.keyboard.type("lab-osaka");
+      await p.locator('#netbox_id-check[data-state="unauthenticated"]').waitFor();
+    } },
+  { name: "user-new-check-failed", base: USER, path: "/instances/new", as: "user", act: async (p) => {
+      // 空き確認が通信の失敗（5xx）に当たったとき
+      await p.route("**/api/netbox-ids/**", (r) => r.fulfill({ status: 502, contentType: "application/json",
+        body: '{"error":{"code":"unavailable"}}' }));
+      await p.click("#netbox_id"); await p.keyboard.type("lab-osaka");
+      await p.locator('#netbox_id-check[data-state="error"]').waitFor();
+    } },
+  { name: "user-new-restored", base: USER, path: "/instances/new", as: "user", act: async (p) => {
+      // 入力したあと auth でログアウトした状態にして送ると、ログインし直したあとの申請画面に入力とお知らせが戻る
+      // （偽の auth はログイン済みなので、ログインの画面を出さずに戻ってくる）
+      await p.fill("#netbox_id", "lab-osaka");
+      await p.check('input[value="netbox_topology_views"]');
+      await p.fill("#note", "研究室の検証環境として使います。");
+      await fake(`/_fake/revoke?sub=${SATO}`);
+      await submit(p);
+      await p.locator('[data-flash="session_expired_draft"]').waitFor();
+      await p.locator('#netbox_id-check[data-state="available"]').waitFor();
     } },
   { name: "user-running", base: USER, path: `/instances/${I.running}`, as: "user" },
   { name: "user-running-delete", base: USER, path: `/instances/${I.running}`, as: "user", act: async (p) => {
@@ -100,6 +128,12 @@ const screens = [
   { name: "admin-queue-full", base: ADMIN, path: "/", as: "admin", before: () => fake("/_fake/max_total?n=12"), after: () => fake("/_fake/max_total?n=30"),
     act: async (p) => {
       await submitForm(p, `#req-${I.campus} form[action="/instances/${I.campus}/approve"]`);
+    } },
+  { name: "admin-session-expired", base: ADMIN, path: "/", as: "admin", act: async (p) => {
+      // ログインが切れた状態で承認すると、操作せずに、ログインし直したあとの承認待ちの画面でお知らせを出す
+      await fake(`/_fake/revoke?sub=${ADMIN_SUB}`);
+      await submitForm(p, `#req-${I.campus} form[action="/instances/${I.campus}/approve"]`);
+      await p.locator('[data-flash="session_expired"]').waitFor();
     } },
   { name: "admin-instances", base: ADMIN, path: "/instances", as: "admin" },
   { name: "admin-instances-failed", base: ADMIN, path: "/instances?status=failed", as: "admin" },

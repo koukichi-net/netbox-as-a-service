@@ -380,6 +380,12 @@ input[type="checkbox"] { width: 16px; height: 16px; margin: 0; accent-color: var
 .id-check[data-state="invalid_format"] .led, .id-check[data-state="reserved"] .led, .id-check[data-state="taken"] .led { background: var(--bad); }
 .id-check[data-state="invalid_format"], .id-check[data-state="reserved"], .id-check[data-state="taken"] { color: var(--bad-ink); }
 .id-check[data-state="error"] .led { background: var(--wait); }
+.id-check[data-state="unauthenticated"] .led { background: var(--bad); }
+.id-check[data-state="unauthenticated"] { color: var(--bad-ink); }
+/* 確かめられなかったときの「もう一度確かめる」と、ログインが切れたときの「ログインし直す」 */
+.id-check-action { display: none; flex: none; padding: 0; border: 0; background: none; font: inherit; color: var(--accent-ink); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; cursor: pointer; }
+.id-check-action:hover { text-decoration-thickness: 2px; }
+.id-check[data-state="error"] [data-check-retry], .id-check[data-state="unauthenticated"] [data-check-login] { display: inline; }
 
 .plugins { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .plugins-compact { grid-template-columns: minmax(0, 1fr); gap: 8px; }

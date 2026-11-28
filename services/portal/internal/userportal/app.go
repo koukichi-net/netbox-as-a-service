@@ -52,8 +52,10 @@ func (a *App) router() *web.Router {
 
 	rt.Handle("GET /instances", a.instances)
 	rt.Handle("GET /instances/status", a.instancesStatus)
-	rt.Handle("GET /instances/new", a.newForm)
-	rt.Handle("POST /instances/new", a.create)
+	// 申請の画面は、開いた時点でログイン切れに気づけるよう userinfo を毎回確かめる。
+	// ログインが切れた状態で申請を送ったときは、入力を預かってログイン後のこの画面に戻す。
+	rt.Handle("GET /instances/new", a.newForm, web.Fresh())
+	rt.Handle("POST /instances/new", a.create, web.KeepForm(newFormFields...))
 	rt.Handle("GET /instances/{id}", a.instance)
 	rt.Handle("GET /instances/{id}/status", a.instanceStatus)
 	rt.Handle("POST /instances/{id}/plugins", a.setPlugins)
@@ -215,6 +217,10 @@ func (a *App) newForm(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := a.NewPage(w, r, "NetBox を申請する", "instances")
+	// ログインが切れて送れなかった入力があれば、初期値として戻す（検査は送信のときに行う）。
+	if d := a.PopDraft(w, r); d != nil {
+		p.Form = web.NewForm(d)
+	}
 	p.Form.Show(newFormFields...)
 	p.Data = map[string]any{"Plugins": catalog}
 	a.Render(w, r, http.StatusOK, "instance_new", p)

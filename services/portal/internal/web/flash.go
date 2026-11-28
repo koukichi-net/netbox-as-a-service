@@ -40,7 +40,14 @@ var flashTexts = map[string]flashText{
 	"forbidden":            {"error", "この操作は許可されていません"},
 	"extended":             {"ok", "有効期限を %s まで延長しました"},
 	"extend_not_available": {"error", "まだ延長できません。延長できるのは、有効期限が近づいてからです"},
+	// ログインが切れた状態で送られた操作。ログインし直したあとの元の画面で出す。
+	// _draft は入力を預かって戻したとき（KeepForm。申請の画面だけで使う）。
+	"session_expired":       {"error", "ログインが切れていたため、操作は行われていません。もう一度お試しください"},
+	"session_expired_draft": {"error", "ログインが切れていたため、申請は行われていません。入力した内容を戻しました。確かめてから、もう一度申請してください"},
 }
+
+// longFlash は、auth の画面（ログアウトの確認、ログイン）を経て戻ってくるので長めに残すお知らせ。
+var longFlash = map[string]bool{"signed_out": true, "session_expired": true, "session_expired_draft": true}
 
 var flashArgRe = regexp.MustCompile(`^[a-z0-9-]{1,30}$`)
 
@@ -56,8 +63,7 @@ func (s *Server) SetFlash(w http.ResponseWriter, code, arg string) {
 		v += "." + arg
 	}
 	maxAge := 60
-	if code == "signed_out" {
-		// auth のログアウトの確認の画面を経て戻ってくるので、長めに残す。
+	if longFlash[code] {
 		maxAge = 600
 	}
 	http.SetCookie(w, s.cookie(s.flashCookie, v, maxAge, time.Time{}))

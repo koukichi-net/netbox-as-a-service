@@ -531,6 +531,7 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 //	POST /_fake/max_total?n=3            全体の上限を変える
 //	POST /_fake/reset                    見本のデータに戻す
 //	POST /_fake/client_group?id=…&group= クライアントに必要なグループを変える
+//	POST /_fake/revoke?sub=…              利用者のアクセストークンを失効させる（auth でのログアウトに当たる）
 func (f *Fake) control(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	switch r.URL.Path {
@@ -543,6 +544,8 @@ func (f *Fake) control(w http.ResponseWriter, r *http.Request) {
 			f.Plugins, f.Messages = nil, nil
 		})
 		f.Seed()
+	case "/_fake/revoke":
+		f.RevokeTokens(q.Get("sub"))
 	case "/_fake/client_group":
 		f.Mu(func() {
 			if c, ok := f.oidc.clients[q.Get("id")]; ok {

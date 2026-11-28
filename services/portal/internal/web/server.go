@@ -59,8 +59,10 @@ type Server struct {
 	sessionCookie string
 	loginCookie   string
 	flashCookie   string
+	draftCookie   string
 	sessionSealer *sealer
 	loginSealer   *sealer
+	draftSealer   *sealer
 	csrfKey       []byte
 	cache         infoCache
 	csp           string
@@ -94,12 +96,15 @@ func New(o Options) (*Server, error) {
 	if o.CookieSecure {
 		base = "__Host-" + base
 	}
-	s.sessionCookie, s.loginCookie, s.flashCookie = base+"session", base+"login", base+"flash"
+	s.sessionCookie, s.loginCookie, s.flashCookie, s.draftCookie = base+"session", base+"login", base+"flash", base+"draft"
 	var err error
 	if s.sessionSealer, err = newSealer(o.SessionKey, o.Portal+"/session"); err != nil {
 		return nil, err
 	}
 	if s.loginSealer, err = newSealer(o.SessionKey, o.Portal+"/login"); err != nil {
+		return nil, err
+	}
+	if s.draftSealer, err = newSealer(o.SessionKey, o.Portal+"/draft"); err != nil {
 		return nil, err
 	}
 	if s.csrfKey, err = deriveKey(o.SessionKey, o.Portal+"/csrf"); err != nil {
@@ -190,6 +195,9 @@ func (s *Server) now() time.Time {
 func (s *Server) CookieNames() (session, login, flash string) {
 	return s.sessionCookie, s.loginCookie, s.flashCookie
 }
+
+// DraftCookieName は、ログインが切れたときに入力を預かる Cookie の名前を返す（テスト用）。
+func (s *Server) DraftCookieName() string { return s.draftCookie }
 
 // Page はすべての画面に渡す値。
 type Page struct {
@@ -336,7 +344,10 @@ func (s *Server) Health(mux *http.ServeMux) {
 }
 
 // Wrap はすべての応答にかける共通処理（セキュリティヘッダー、セッションの読み込み、ログ、panic の回収）。
-func (s *Server) Wrap(h http.Handler) http.Handler {
+func (s *Server) Wrap(h http.Handler) http.Handler { return s.wrap(h, nil) }
+
+// wrap は Wrap の本体。fresh が真を返す要求では、userinfo の覚えた結果を使わずにログインを確かめる。
+func (s *Server) wrap(h http.Handler, fresh func(*http.Request) bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		sw := &statusWriter{ResponseWriter: w, status: 200}
@@ -354,7 +365,7 @@ func (s *Server) Wrap(h http.Handler) http.Handler {
 			}
 		}()
 		if !strings.HasPrefix(r.URL.Path, "/static/") && r.URL.Path != "/healthz" && r.URL.Path != "/readyz" {
-			r = s.loadSession(sw, r)
+			r = s.loadSession(sw, r, fresh != nil && fresh(r))
 		}
 		h.ServeHTTP(sw, r)
 	})

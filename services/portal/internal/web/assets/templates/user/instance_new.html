@@ -24,7 +24,8 @@
         data-msg-invalid_format="小文字の英数字とハイフンで 3〜30 文字にしてください。先頭と末尾は英数字で、ハイフンは続けられません"
         data-msg-reserved="この名前はサービスで使うため予約されています。別の名前にしてください"
         data-msg-taken="この NetBox ID はすでに使われています"
-        data-msg-error="いまは確かめられません。申請時にもう一度確かめます"><span class="led" aria-hidden="true"></span><span data-check-text></span></p>
+        data-msg-error="空きを確かめられませんでした。もう一度お試しください"
+        data-msg-unauthenticated="ログインが切れました。ログインし直してください"><span class="led" aria-hidden="true"></span><span data-check-text></span><button type="button" class="id-check-action" data-check-retry>もう一度確かめる</button><a class="id-check-action" href="/login?next=/instances/new" data-check-login>ログインし直す</a></p>
       {{with .Form.Err "netbox_id"}}<p class="field-error" id="netbox_id-error">{{.}}</p>{{end}}
       <p class="hint" id="netbox_id-hint">ホスト名になります。小文字の英数字とハイフンで 3〜30 文字。あとから変えられません。</p>
     </div>

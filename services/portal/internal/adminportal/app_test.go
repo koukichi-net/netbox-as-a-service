@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -308,9 +309,21 @@ func TestLastAdminIsProtected(t *testing.T) {
 	// ログイン中の管理者が、別の画面でグループを外された直後（portal の 30 秒のキャッシュのうち）の場面を作る。
 	// いま有効な管理者は admin2 だけになる。
 	e.f.Mu(func() { e.f.Users[adminID].Groups = []string{} })
-	// いま有効な管理者は admin2 だけ。admin2 を外す・無効にする操作は断る
+	// 画面の表示はキャッシュを使うので出るが、状態を変える POST は userinfo を確かめ直すので、権限が無いとして断る
 	r := e.c.Get("/users").Expect(t, 200)
 	r.Contains(t, "最後の管理者")
+	tok := e.c.CSRF("/users")
+	e.c.Post("/users/"+admin2ID+"/admin", url.Values{"csrf": {tok}, "admin": {"false"}}).Expect(t, http.StatusForbidden).Contains(t, "管理者の権限がありません")
+	// セッションは消したので、次の操作はログインへ
+	e.c.Post("/users/"+admin2ID+"/disabled", url.Values{"csrf": {tok}, "disabled": {"true"}}).Expect(t, http.StatusSeeOther)
+	if u := e.f.User(admin2ID); u.Disabled || len(u.Groups) != 1 {
+		t.Errorf("last admin changed: %+v", u)
+	}
+
+	// 自分が auth の数え方で管理者に数えられない（メール未確認）ときも、最後の管理者（admin2）を外す・無効にする操作は断る
+	e = admin(t)
+	e.f.Mu(func() { e.f.Users[adminID].EmailVerified = false })
+	e.c.Get("/users").Expect(t, 200).Contains(t, "最後の管理者")
 	e.c.PostForm("/users", "/users/"+admin2ID+"/admin", url.Values{"admin": {"false"}}).Expect(t, http.StatusSeeOther)
 	e.c.Get("/users").Contains(t, `data-flash="last_admin"`)
 	e.c.PostForm("/users", "/users/"+admin2ID+"/disabled", url.Values{"disabled": {"true"}}).Expect(t, http.StatusSeeOther)
@@ -449,8 +462,8 @@ func TestEveryRouteRequiresAdmin(t *testing.T) {
 // 最後の管理者の数え方は auth と同じ（メール確認済みで有効な人だけ）。
 func TestLastAdminCountsOnlyVerified(t *testing.T) {
 	e := admin(t)
-	// 自分は別の画面でグループを外された直後（30 秒のキャッシュのうち）。ほかに admin2 と、メール未確認の管理者がいる
-	e.f.Mu(func() { e.f.Users[adminID].Groups = []string{} })
+	// 自分はメール未確認として数えられない。ほかに admin2 と、メール未確認の管理者がいる
+	e.f.Mu(func() { e.f.Users[adminID].EmailVerified = false })
 	e.f.AddUser(fakeupstream.User{ID: "01JUSER0000000000000UNVADM", Email: "unverified-admin@naas.example", DisplayName: "未確認",
 		Groups: []string{"naas-admin"}})
 	// 未確認の人は数えないので、admin2 が最後の管理者になる
@@ -467,5 +480,59 @@ func TestCSRFOnUsers(t *testing.T) {
 	e.c.Post("/users/"+tanakaID+"/admin", url.Values{"admin": {"true"}}).Expect(t, http.StatusForbidden)
 	if len(e.f.User(tanakaID).Groups) != 0 {
 		t.Error("granted without csrf")
+	}
+}
+
+// ログインが切れた状態での承認・却下・利用者の操作は行わず、ログインし直したあとの元の画面でお知らせを出す。
+func TestExpiredPostsShowNoticeAfterLogin(t *testing.T) {
+	e := admin(t)
+	ix := "01JINST00000000000IXLABXYZ"
+	y := "01JUSER000000000000YAMAMOTO"
+	cases := []struct {
+		name, page, path, wantLoc string
+		form                      url.Values
+	}{
+		// 承認待ちの一覧（管理者ポータルの既定の行き先）からの承認は、next を付けずに戻す
+		{"approve-queue", "/", "/instances/" + pending + "/approve", "/login", url.Values{"back": {"/"}}},
+		{"approve-detail", "/instances/" + pending, "/instances/" + pending + "/approve", "/login?next=" + url.QueryEscape("/instances/"+pending), url.Values{}},
+		{"reject", "/", "/instances/" + ix + "/reject", "/login", url.Values{"reason": {"用途を教えてください"}, "back": {"/"}}},
+		{"grant", "/users?q=yamamoto", "/users/" + y + "/admin", "/login?next=" + url.QueryEscape("/users?q=yamamoto"), url.Values{"admin": {"true"}}},
+	}
+	for _, c := range cases {
+		c.form.Set("csrf", e.c.CSRF(c.page))
+		e.f.RevokeTokens(adminID)
+		r := e.c.Submit(c.page, c.path, c.form).Expect(t, http.StatusSeeOther)
+		if r.Location != c.wantLoc {
+			t.Errorf("%s: location = %q, want %q", c.name, r.Location, c.wantLoc)
+		}
+		if st := e.f.Instance(pending).Status; st != "pending" {
+			t.Fatalf("%s: approved while logged out: %s", c.name, st)
+		}
+		if st := e.f.Instance(ix).Status; st != "pending" {
+			t.Fatalf("%s: rejected while logged out: %s", c.name, st)
+		}
+		e.c.Login(adminID, c.page)
+		e.c.Get(c.page).Expect(t, 200).Contains(t, `data-flash="session_expired"`,
+			"ログインが切れていたため、操作は行われていません。もう一度お試しください")
+	}
+	var groups []string
+	groups = e.f.User(y).Groups
+	if slices.Contains(groups, web.AdminGroup) {
+		t.Errorf("granted while logged out: %v", groups)
+	}
+	// Referer が無くても、フォームの back へ戻す
+	tok := e.c.CSRF("/")
+	e.f.RevokeTokens(adminID)
+	req, _ := http.NewRequest(http.MethodPost, e.portal.URL+"/instances/"+pending+"/approve",
+		strings.NewReader(url.Values{"csrf": {tok}, "back": {"/instances?status=pending"}}.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Origin", e.portal.URL)
+	res, err := e.c.HTTP.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if loc := res.Header.Get("Location"); loc != "/login?next="+url.QueryEscape("/instances?status=pending") {
+		t.Errorf("without referer: %q", loc)
 	}
 }

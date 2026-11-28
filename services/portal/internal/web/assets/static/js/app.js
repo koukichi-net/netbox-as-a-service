@@ -2,6 +2,26 @@
 (function () {
   "use strict";
 
+  // 取得の時間切れ。応答が来ないまま「確かめています」などで止まらないようにする。
+  var FETCH_TIMEOUT = 10000;
+
+  // JSON を取る。時間切れ（FETCH_TIMEOUT）で中断する。結果は Response（失敗のときは reject）。
+  function getJSON(url) {
+    var ctl = typeof AbortController === "function" ? new AbortController() : null;
+    var timer = setTimeout(function () { if (ctl) ctl.abort(); }, FETCH_TIMEOUT);
+    var req = fetch(url, {
+      headers: { Accept: "application/json" }, credentials: "same-origin", cache: "no-store",
+      signal: ctl ? ctl.signal : undefined,
+    });
+    var timeout = new Promise(function (_, reject) {
+      // AbortController が無いブラウザーでも、時間切れで先に進める
+      setTimeout(function () { reject(new Error("timeout")); }, FETCH_TIMEOUT + 100);
+    });
+    return Promise.race([req, timeout]).then(
+      function (r) { clearTimeout(timer); return r; },
+      function (e) { clearTimeout(timer); throw e; });
+  }
+
   // 処理中の画面は 5 秒おきに状態を取り直し、変わっていたら読み直す。
   function startPolling() {
     var body = document.body;
@@ -12,7 +32,7 @@
     function tick() {
       if (stopped) return;
       if (document.hidden) { setTimeout(tick, 5000); return; }
-      fetch(url, { headers: { Accept: "application/json" }, credentials: "same-origin", cache: "no-store" })
+      getJSON(url)
         .then(function (r) {
           // ログインが切れた・権限が外れたときは取り直しをやめ、画面を読み直してログインや案内の画面を出す。
           if (r.status === 401 || r.status === 403) { stopped = true; location.reload(); return null; }
@@ -23,6 +43,7 @@
           if (data.redirect) { location.href = data.redirect; stopped = true; return; }
           if (data.sig !== sig) { stopped = true; location.reload(); }
         })
+        // 通信の失敗・時間切れ・5xx は、次の回にもう一度取る
         .catch(function () {})
         .then(function () { if (!stopped) setTimeout(tick, 5000); });
     }
@@ -37,9 +58,12 @@
     var preview = document.querySelector("[data-preview-id]");
     var check = document.getElementById("netbox_id-check");
     var text = check.querySelector("[data-check-text]");
+    var retry = check.querySelector("[data-check-retry]");
     var base = input.getAttribute("data-check-url");
     var timer = null;
     var seq = 0;
+    // ログインが切れたと分かったら、ログインし直すまで問い合わせずに、その旨を出し続ける。
+    var expired = false;
 
     function show(state) {
       check.setAttribute("data-state", state);
@@ -55,19 +79,30 @@
         show(v.length < 3 && ID_RE.test(v) ? "idle" : "invalid_format");
         return;
       }
-      show("checking");
       var my = ++seq;
       clearTimeout(timer);
+      if (expired) { show("unauthenticated"); return; }
+      show("checking");
       timer = setTimeout(function () {
-        fetch(base + encodeURIComponent(v), { headers: { Accept: "application/json" }, credentials: "same-origin" })
-          .then(function (r) { return r.ok ? r.json() : Promise.reject(r.status); })
-          .then(function (d) {
-            if (my !== seq) return;
-            show(d.available ? "available" : (d.reason || "error"));
+        getJSON(base + encodeURIComponent(v))
+          .then(function (r) {
+            // 401・403：ログインが切れた（auth でログアウトした、など）。
+            if (r.status === 401 || r.status === 403) { expired = true; return { state: "unauthenticated" }; }
+            if (!r.ok) return { state: "error" };
+            return r.json().then(function (d) {
+              return { state: d.available ? "available" : (d.reason || "error") };
+            });
           })
-          .catch(function () { if (my === seq) show("error"); });
+          .catch(function () { return { state: "error" }; })
+          .then(function (res) {
+            if (my !== seq) return;
+            // 知らない理由は「確かめられませんでした」にする（文言の無い状態で止まらないように）
+            show(res.state === "idle" || check.hasAttribute("data-msg-" + res.state) ? res.state : "error");
+          });
       }, 300);
     }
+
+    if (retry) retry.addEventListener("click", function () { run(); input.focus(); });
 
     input.addEventListener("input", function () {
       var pos = input.selectionStart;

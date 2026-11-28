@@ -262,7 +262,7 @@ func TestUserinfoIsCached(t *testing.T) {
 	var mu sync.Mutex
 	e.portal.Server.Now = func() time.Time { mu.Lock(); defer mu.Unlock(); return now }
 	e.c.Get("/instances").Expect(t, 200)
-	e.c.Get("/instances/new").Expect(t, 200)
+	e.c.Get("/instances/"+running).Expect(t, 200)
 	if got := callCount(e.f, "/userinfo") - base; got != 0 {
 		t.Errorf("userinfo called %d times within 30s", got)
 	}
@@ -329,6 +329,20 @@ func TestSecureCookiesUseHostPrefix(t *testing.T) {
 	s, l, f := e.portal.Server.CookieNames()
 	if s != "__Host-naas_session" || l != "__Host-naas_login" || f != "__Host-naas_flash" {
 		t.Errorf("cookie names: %s %s %s", s, l, f)
+	}
+	// ログインが切れたときに入力を預かる Cookie も __Host- の規則に従う
+	if d := e.portal.Server.DraftCookieName(); d != "__Host-naas_draft" {
+		t.Errorf("draft cookie name: %s", d)
+	}
+	r = e.c.Submit("/instances/new", "/instances/new", url.Values{"netbox_id": {"lab-osaka"}}).Expect(t, http.StatusSeeOther)
+	sc = r.SetCookies()
+	for _, want := range []string{"__Host-naas_draft=", "__Host-naas_flash=session_expired_draft", "Secure", "HttpOnly", "SameSite=Lax", "Path=/", "Max-Age=600"} {
+		if !strings.Contains(sc, want) {
+			t.Errorf("Set-Cookie lacks %q: %s", want, sc)
+		}
+	}
+	if strings.Contains(sc, "Domain=") {
+		t.Errorf("Domain must not be set: %s", sc)
 	}
 }
 
@@ -894,5 +908,217 @@ func TestEveryRouteRequiresLoginByDefault(t *testing.T) {
 		if strings.Contains(c, "/v1/") {
 			t.Errorf("tenant was called without login: %s", c)
 		}
+	}
+}
+
+// expire は auth でのログアウトに当たる状態を作る（佐藤さんのアクセストークンをすべて失効させる）。
+// clock を進めると、userinfo の 30 秒のキャッシュも切れる。
+func expire(t *testing.T, e env, advance bool) {
+	t.Helper()
+	e.f.RevokeTokens(satoID)
+	if advance {
+		later := time.Now().Add(31 * time.Second)
+		e.portal.Server.Now = func() time.Time { return later }
+	}
+}
+
+func TestAvailabilityAfterLogoutAtAuthIs401JSON(t *testing.T) {
+	e := loggedIn(t)
+	e.c.Get("/instances/new").Expect(t, 200)
+	expire(t, e, true)
+	r := e.c.GetJSON("/api/netbox-ids/lab-osaka").Expect(t, http.StatusUnauthorized)
+	var body struct {
+		Error struct{ Code string } `json:"error"`
+	}
+	if err := json.Unmarshal([]byte(r.Body), &body); err != nil || body.Error.Code != "unauthenticated" {
+		t.Errorf("body = %q", r.Body)
+	}
+	if ct := r.Header.Get("Content-Type"); ct != "application/json" {
+		t.Errorf("content-type = %q", ct)
+	}
+	// Accept を付けない取得でも、/api/ は JSON で返す（画面の JS が扱えるように）
+	e.c.Get("/api/netbox-ids/lab-osaka").Expect(t, http.StatusUnauthorized)
+}
+
+// 申請の画面の表示と、状態を変える POST は、userinfo の覚えた結果を使わない。ほかの画面と空き確認は使う。
+func TestApplicationChecksUserinfoEveryTime(t *testing.T) {
+	e := loggedIn(t)
+	now := time.Now()
+	e.portal.Server.Now = func() time.Time { return now }
+	base := callCount(e.f, "/userinfo")
+	calls := func() int { return callCount(e.f, "/userinfo") - base }
+	e.c.Get("/instances").Expect(t, 200)
+	if got := calls(); got != 0 {
+		t.Fatalf("GET /instances: %d calls", got)
+	}
+	e.c.Get("/instances/new").Expect(t, 200)
+	if got := calls(); got != 1 {
+		t.Errorf("GET /instances/new: %d calls, want 1", got)
+	}
+	e.c.GetJSON("/api/netbox-ids/lab-osaka").Expect(t, 200)
+	if got := calls(); got != 1 {
+		t.Errorf("availability used userinfo: %d calls", got)
+	}
+	tok := e.c.CSRF("/instances") // キャッシュを使う画面
+	r := e.c.Submit("/instances/new", "/instances/new", url.Values{"csrf": {tok}, "netbox_id": {"lab-osaka"}}).Expect(t, http.StatusSeeOther)
+	if got := calls(); got != 2 {
+		t.Errorf("POST /instances/new: %d calls, want 2", got)
+	}
+	e.c.Get(r.Location).Expect(t, 200)
+	tok = e.c.CSRF("/instances/" + running)
+	e.c.Submit("/instances/"+kobe, "/instances/"+kobe+"/extend", url.Values{"csrf": {tok}}).Expect(t, http.StatusSeeOther)
+	if got := calls(); got != 3 {
+		t.Errorf("POST extend: %d calls, want 3", got)
+	}
+
+	// auth でログアウトした直後（キャッシュの 30 秒以内）でも、申請の画面を開いた時点で気づく
+	e.c.Get("/instances").Expect(t, 200)
+	expire(t, e, false)
+	e.c.Get("/instances").Expect(t, 200) // 覚えた結果を使う画面は、まだ通る（今の作りのまま）
+	r = e.c.Get("/instances/new").Expect(t, http.StatusSeeOther)
+	if r.Location != "/login?next="+url.QueryEscape("/instances/new") {
+		t.Errorf("location = %q", r.Location)
+	}
+}
+
+func TestExpiredApplicationKeepsInput(t *testing.T) {
+	e := loggedIn(t)
+	tok := e.c.CSRF("/instances/new")
+	expire(t, e, false) // POST はキャッシュを使わないので、時計を進めなくても気づく
+	note := "検証用です。<b>太字</b> & \"引用\"\n2 行目"
+	form := url.Values{"csrf": {tok}, "netbox_id": {"lab-osaka"}, "plugins": {"netbox_bgp", "netbox_topology_views"}, "note": {note}}
+	r := e.c.Submit("/instances/new", "/instances/new", form).Expect(t, http.StatusSeeOther)
+	if r.Location != "/login?next="+url.QueryEscape("/instances/new") {
+		t.Fatalf("location = %q", r.Location)
+	}
+	sc := r.SetCookies()
+	for _, want := range []string{"naas_session=;", "naas_draft=", "naas_flash=session_expired_draft"} {
+		if !strings.Contains(sc, want) {
+			t.Errorf("Set-Cookie lacks %q: %s", want, sc)
+		}
+	}
+	// 預かった入力は暗号化してあり、Cookie から読めない
+	if d := e.c.Cookie("naas_draft"); d == "" || strings.Contains(d, "lab-osaka") {
+		t.Errorf("draft cookie = %q", d)
+	}
+	e.f.Mu(func() {
+		for _, it := range e.f.Instances {
+			if it.NetboxID == "lab-osaka" {
+				t.Error("instance was created while logged out")
+			}
+		}
+	})
+
+	// ログインし直すと申請の画面に戻り、入力とお知らせが出る
+	if r := e.c.Login(satoID, "/instances/new"); r.Status != http.StatusSeeOther || r.Location != "/instances/new" {
+		t.Fatalf("login: %d %q", r.Status, r.Location)
+	}
+	r = e.c.Get("/instances/new").Expect(t, 200)
+	r.Contains(t, `data-flash="session_expired_draft"`, "ログインが切れていたため、申請は行われていません",
+		`value="lab-osaka"`, `value="netbox_bgp" checked`, `value="netbox_topology_views" checked`,
+		"検証用です。&lt;b&gt;太字&lt;/b&gt; &amp; &#34;引用&#34;\n2 行目")
+	r.NotContains(t, "<b>太字</b>", `data-testid="form-message"`)
+	if !strings.Contains(r.SetCookies(), "naas_draft=;") {
+		t.Errorf("draft was not cleared: %s", r.SetCookies())
+	}
+	// 一度だけ戻す
+	r = e.c.Get("/instances/new").Expect(t, 200)
+	r.NotContains(t, `value="lab-osaka"`, `data-testid="flash"`)
+
+	// 戻した入力のまま送ると申請できる
+	tok = e.c.CSRF("/instances/new")
+	form.Set("csrf", tok)
+	r = e.c.Submit("/instances/new", "/instances/new", form).Expect(t, http.StatusSeeOther)
+	e.c.Get(r.Location).Contains(t, "lab-osaka の申請を受け付けました")
+}
+
+func TestExpiredApplicationDraftLimits(t *testing.T) {
+	// 500 文字の日本語は預かれる
+	e := loggedIn(t)
+	tok := e.c.CSRF("/instances/new")
+	expire(t, e, false)
+	long := strings.Repeat("あ", 500)
+	r := e.c.Submit("/instances/new", "/instances/new", url.Values{"csrf": {tok}, "netbox_id": {"lab-osaka"}, "note": {long + "超過分"}})
+	if !strings.Contains(r.SetCookies(), "naas_flash=session_expired_draft") {
+		t.Fatalf("draft not saved: %s", r.SetCookies())
+	}
+	e.c.Login(satoID, "/instances/new")
+	r = e.c.Get("/instances/new").Expect(t, 200)
+	r.Contains(t, ">"+long+"</textarea>")
+	r.NotContains(t, "超過分")
+
+	// Cookie に入らない大きさなら預からず、お知らせだけを出す
+	e = loggedIn(t)
+	tok = e.c.CSRF("/instances/new")
+	expire(t, e, false)
+	r = e.c.Submit("/instances/new", "/instances/new", url.Values{"csrf": {tok}, "netbox_id": {"lab-osaka"}, "note": {strings.Repeat("<", 500)}})
+	sc := r.SetCookies()
+	if strings.Contains(sc, "naas_draft=") || !strings.Contains(sc, "naas_flash=session_expired;") {
+		t.Errorf("Set-Cookie: %s", sc)
+	}
+	e.c.Login(satoID, "/instances/new")
+	e.c.Get("/instances/new").Expect(t, 200).Contains(t, `data-flash="session_expired"`, "ログインが切れていたため、操作は行われていません")
+}
+
+func TestExpiredDraftFromOtherSiteIsNotKept(t *testing.T) {
+	e := loggedIn(t)
+	tok := e.c.CSRF("/instances/new")
+	expire(t, e, false)
+	req, _ := http.NewRequest(http.MethodPost, e.portal.URL+"/instances/new",
+		strings.NewReader(url.Values{"csrf": {tok}, "netbox_id": {"evil-id"}}.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Origin", "https://evil.example")
+	res, err := e.c.HTTP.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	sc := strings.Join(res.Header.Values("Set-Cookie"), "\n")
+	if res.StatusCode != http.StatusSeeOther || res.Header.Get("Location") != "/login" || strings.Contains(sc, "naas_draft=") || strings.Contains(sc, "naas_flash=") {
+		t.Errorf("cross-site post: %d %q %s", res.StatusCode, res.Header.Get("Location"), sc)
+	}
+	// 古い（10 分を過ぎた）預かりは戻さない
+	e2 := loggedIn(t)
+	tok = e2.c.CSRF("/instances/new")
+	expire(t, e2, false)
+	e2.c.Submit("/instances/new", "/instances/new", url.Values{"csrf": {tok}, "netbox_id": {"lab-osaka"}}).Expect(t, http.StatusSeeOther)
+	e2.c.Login(satoID, "/instances/new")
+	later := time.Now().Add(11 * time.Minute)
+	e2.portal.Server.Now = func() time.Time { return later }
+	e2.c.Get("/instances/new").Expect(t, 200).NotContains(t, `value="lab-osaka"`)
+}
+
+// 申請以外の状態を変える POST も、ログインが切れていたら操作せず、ログインし直したあとの元の画面でお知らせを出す。
+func TestExpiredPostsShowNoticeAfterLogin(t *testing.T) {
+	e := loggedIn(t)
+	cases := []struct {
+		name, page, path string
+		form             url.Values
+	}{
+		{"plugins", "/instances/" + running, "/instances/" + running + "/plugins", url.Values{"plugins": {"netbox_bgp"}}},
+		{"extend", "/instances/" + kobe, "/instances/" + kobe + "/extend", url.Values{}},
+		{"delete", "/instances/" + running, "/instances/" + running + "/delete", url.Values{"confirm": {"lab-tokyo"}}},
+	}
+	for _, c := range cases {
+		before := e.f.Instance(strings.Split(c.page, "/")[2])
+		c.form.Set("csrf", e.c.CSRF(c.page))
+		expire(t, e, false)
+		r := e.c.Submit(c.page, c.path, c.form).Expect(t, http.StatusSeeOther)
+		if r.Location != "/login?next="+url.QueryEscape(c.page) {
+			t.Errorf("%s: location = %q", c.name, r.Location)
+		}
+		if strings.Contains(r.SetCookies(), "naas_draft=") {
+			t.Errorf("%s: draft saved: %s", c.name, r.SetCookies())
+		}
+		after := e.f.Instance(before.ID)
+		if after.Status != before.Status || strings.Join(after.Plugins, ",") != strings.Join(before.Plugins, ",") ||
+			!after.ExpiresAt.Equal(*before.ExpiresAt) {
+			t.Errorf("%s: instance changed while logged out: %+v", c.name, after)
+		}
+		if r := e.c.Login(satoID, c.page); r.Location != c.page {
+			t.Errorf("%s: after login: %q", c.name, r.Location)
+		}
+		e.c.Get(c.page).Expect(t, 200).Contains(t, `data-flash="session_expired"`,
+			"ログインが切れていたため、操作は行われていません。もう一度お試しください")
 	}
 }

@@ -152,6 +152,27 @@ func (c *Client) Post(path string, form url.Values) Resp {
 	return c.do(req)
 }
 
+// Submit は page の画面からフォームを送ったときと同じく、Origin と Referer を付けて送る（csrf は form に入れておく）。
+func (c *Client) Submit(page, path string, form url.Values) Resp {
+	c.T.Helper()
+	req, _ := http.NewRequest(http.MethodPost, c.abs(path), strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Origin", c.Base)
+	req.Header.Set("Referer", c.abs(page))
+	return c.do(req)
+}
+
+// Cookie は c.Base に送る Cookie の値を返す（無ければ ""）。
+func (c *Client) Cookie(name string) string {
+	u, _ := url.Parse(c.Base)
+	for _, ck := range c.HTTP.Jar.Cookies(u) {
+		if ck.Name == name {
+			return ck.Value
+		}
+	}
+	return ""
+}
+
 var csrfRe = regexp.MustCompile(`name="csrf" value="([^"]+)"`)
 
 // CSRF は画面を開いて CSRF トークンを取り出す。
