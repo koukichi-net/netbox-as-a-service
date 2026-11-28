@@ -1,0 +1,23 @@
+{{define "content"}}
+<section class="card card-narrow">
+  <h1 class="card-title">新しいパスワード</h1>
+  <p class="card-lead">変更すると、すべての端末とサービスでいったんログアウトします。</p>
+  <div class="notice" data-testid="passkey-notice"><span class="led led-wait" aria-hidden="true"></span><div>再設定すると、登録済みのパスキーはすべて削除されます。パスキーを使う場合は、再設定のあとでアカウントの画面から登録し直してください。</div></div>
+  {{template "form-message" .}}
+  <form method="post" action="/reset" class="form" novalidate>
+    {{template "csrf" .}}
+    <div class="field">
+      <label for="password">新しいパスワード</label>
+      <input id="password" name="password" type="password" autocomplete="new-password" required minlength="12" aria-describedby="password-hint{{if .Form.Err "password"}} password-error{{end}}"{{if .Form.Err "password"}} aria-invalid="true"{{end}}>
+      <p class="hint hint-short" id="password-hint">12 文字以上</p>
+      {{with .Form.Err "password"}}<p class="field-error" id="password-error">{{.}}</p>{{end}}
+    </div>
+    <div class="field">
+      <label for="password_confirm">もう一度入力</label>
+      <input id="password_confirm" name="password_confirm" type="password" autocomplete="new-password" required{{if .Form.Err "password_confirm"}} aria-invalid="true" aria-describedby="password_confirm-error"{{end}}>
+      {{with .Form.Err "password_confirm"}}<p class="field-error" id="password_confirm-error">{{.}}</p>{{end}}
+    </div>
+    <button type="submit" class="btn btn-primary btn-block">変更する</button>
+  </form>
+</section>
+{{end}}

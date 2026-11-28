@@ -1,0 +1,192 @@
+package service
+
+import (
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/koukichi-net/netbox-as-a-service/services/tenant/internal/state"
+)
+
+func TestURL(t *testing.T) {
+	cases := []struct {
+		scheme, port, want string
+	}{
+		{"https", "", "https://box.naas.example.com"},
+		{"https", "443", "https://box.naas.example.com"},
+		{"http", "80", "http://box.naas.example.com"},
+		{"http", "8080", "http://box.naas.example.com:8080"},
+		{"https", "8443", "https://box.naas.example.com:8443"},
+	}
+	for _, c := range cases {
+		s := New(nil, nil, Config{BaseDomain: "naas.example.com", PublicScheme: c.scheme, PublicPort: c.port})
+		if got := s.URL("box"); got != c.want {
+			t.Errorf("URL(%s, %s) = %q, want %q", c.scheme, c.port, got, c.want)
+		}
+		if got := s.FQDN("box"); got != "box.naas.example.com" {
+			t.Errorf("FQDN = %q", got)
+		}
+	}
+}
+
+func TestTimestampJSON(t *testing.T) {
+	jst := time.FixedZone("JST", 9*3600)
+	b, _ := json.Marshal(ts(time.Date(2026, 1, 2, 12, 0, 0, 123456000, jst)))
+	if string(b) != `"2026-01-02T03:00:00Z"` {
+		t.Errorf("got %s", b)
+	}
+}
+
+func TestIDsAreMonotonic(t *testing.T) {
+	g := newIDGen()
+	now := time.Now()
+	prev := ""
+	for range 1000 {
+		id := g.New(now)
+		if len(id) != 26 || id <= prev {
+			t.Fatalf("ID が単調に増えない: %s <= %s", id, prev)
+		}
+		prev = id
+	}
+}
+
+func TestValidEmail(t *testing.T) {
+	for e, want := range map[string]bool{
+		"a@b.c": true, "a@b": true, "": false, "a": false, "@b": false, "a@": false, "a b@c": false, "a@b@c": false,
+	} {
+		if validEmail(e) != want {
+			t.Errorf("validEmail(%q) != %v", e, want)
+		}
+	}
+}
+
+func TestEscapeLike(t *testing.T) {
+	if got := escapeLike(`a%b_c\d`); got != `a\%b\_c\\d` {
+		t.Errorf("got %q", got)
+	}
+}
+
+func apiStatus(err error) int {
+	var e *Error
+	if errors.As(err, &e) {
+		return e.Status
+	}
+	return 0
+}
+
+func TestActorRules(t *testing.T) {
+	long := strings.Repeat("a", 65)
+	for _, c := range []struct {
+		a    Actor
+		want int
+		role string
+	}{
+		{Actor{ID: "adm"}, 0, RoleAdmin},
+		{Actor{ID: " adm ", Role: RoleAdmin}, 0, RoleAdmin},
+		{Actor{ID: "adm", Role: RoleUser}, 403, ""},
+		{Actor{ID: "adm", Role: "root"}, 403, ""},
+		{Actor{ID: ""}, 422, ""},
+		{Actor{ID: long}, 422, ""},
+	} {
+		a := c.a
+		if got := apiStatus(adminActor(&a)); got != c.want || (c.want == 0 && a.Role != c.role) {
+			t.Errorf("adminActor(%+v) = %d role=%s", c.a, got, a.Role)
+		}
+	}
+	for _, c := range []struct {
+		a    Actor
+		want int
+	}{
+		{Actor{ID: "u1", Role: RoleUser}, 0},
+		{Actor{ID: "u2", Role: RoleUser}, 403},
+		{Actor{ID: "adm", Role: RoleAdmin}, 0},
+		{Actor{ID: "u1"}, 422}, // 役割を推測しない
+		{Actor{ID: "u1", Role: "root"}, 422},
+		{Actor{ID: long, Role: RoleUser}, 422},
+	} {
+		a := c.a
+		if got := apiStatus(ownerActor(&a, "u1")); got != c.want {
+			t.Errorf("ownerActor(%+v) = %d, want %d", c.a, got, c.want)
+		}
+	}
+}
+
+func TestRetryBackoff(t *testing.T) {
+	for n, want := range map[int]time.Duration{1: 30 * time.Second, 2: 2 * time.Minute, 3: 5 * time.Minute, 9: 5 * time.Minute} {
+		if got := retryBackoff(n); got != want {
+			t.Errorf("retryBackoff(%d) = %v", n, got)
+		}
+	}
+	if a, b := newLeaseID(), newLeaseID(); len(a) != 32 || a == b {
+		t.Errorf("lease_id: %q %q", a, b)
+	}
+}
+
+func TestInvalidStateWrapsSentinel(t *testing.T) {
+	_, terr := state.Next(state.Deleted, state.Approve)
+	err := errInvalidState("x", terr)
+	if !errors.Is(err, state.ErrInvalidTransition) || apiStatus(err) != 409 {
+		t.Errorf("errors.Is で判定できない: %v", err)
+	}
+	if errors.Is(errInvalidState("x", nil), state.ErrInvalidTransition) {
+		t.Error("原因のないエラーが一致した")
+	}
+}
+
+func TestExpiryHelpers(t *testing.T) {
+	s := New(nil, nil, Config{BaseDomain: "x"})
+	if got := jstDate(time.Date(2027, 1, 26, 15, 30, 0, 0, time.UTC)); got != "2027年1月27日" {
+		t.Errorf("jstDate = %q", got)
+	}
+	for _, c := range []struct {
+		remaining time.Duration
+		sent      int
+		want      int
+	}{
+		{11 * day, 0, 0},
+		{10 * day, 0, 10},
+		{9 * day, 10, 0},
+		{3 * day, 10, 3},
+		{2 * day, 0, 3},        // 10 日の段階を飛ばしたときは、差し迫ったほうだけ
+		{12 * time.Hour, 0, 1}, // 全部まとめて越えた
+		{12 * time.Hour, 3, 1},
+		{12 * time.Hour, 1, 0},
+		{0, 0, 0}, // 期限切れは通知でなく削除で扱う
+	} {
+		if got := s.dueStage(c.remaining, c.sent); got != c.want {
+			t.Errorf("dueStage(%v, %d) = %d, want %d", c.remaining, c.sent, got, c.want)
+		}
+	}
+	for r, want := range map[time.Duration]int{day: 1, day + time.Second: 2, time.Hour: 1, 10 * day: 10} {
+		if got := daysLeft(r); got != want {
+			t.Errorf("daysLeft(%v) = %d", r, got)
+		}
+	}
+	if st := New(nil, nil, Config{ExtendWindowDays: 2}).noticeStages(); len(st) != 2 || st[0] != 2 || st[1] != 1 {
+		t.Errorf("noticeStages(window=2) = %v", st)
+	}
+	now := time.Now()
+	s.now = func() time.Time { return now }
+	in := &Instance{Status: state.Running, ExpiresAt: &Timestamp{now.Add(11 * day)}}
+	s.fillExpiry(in)
+	if in.Extendable || in.ExtendableFrom == nil || !in.ExtendableFrom.Equal(now.Add(day)) || in.TTLDays != 60 || in.ExtendDays != 30 || in.ExtendWindowDays != 10 {
+		t.Errorf("fillExpiry（窓の外）: %+v", in)
+	}
+	in.ExpiresAt = &Timestamp{now.Add(10 * day)}
+	s.fillExpiry(in)
+	if !in.Extendable {
+		t.Error("窓に入ったのに extendable が偽")
+	}
+	in.Status = state.Deleting
+	s.fillExpiry(in)
+	if in.Extendable {
+		t.Error("deleting で extendable が真")
+	}
+	in.ExpiresAt = nil
+	s.fillExpiry(in)
+	if in.Extendable || in.ExtendableFrom != nil {
+		t.Errorf("期限なし: %+v", in)
+	}
+}

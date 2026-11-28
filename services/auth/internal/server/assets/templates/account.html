@@ -1,0 +1,118 @@
+{{define "content"}}
+{{$sec := .Form.Get "section"}}
+<div class="page-head">
+  <h1 class="page-title">アカウント</h1>
+</div>
+<div class="stack">
+  <section class="panel" id="profile" aria-labelledby="profile-title">
+    <h2 class="panel-title" id="profile-title">登録情報</h2>
+    <dl class="props">
+      <div><dt><label for="display_name">表示名</label></dt><dd>
+        <form method="post" action="/account/profile" class="inline-form" novalidate>
+          {{template "csrf" .}}
+          <div class="inline-row">
+            <input id="display_name" name="display_name" type="text" autocomplete="name" required maxlength="100" value="{{.Form.Get "display_name"}}"{{if and (eq $sec "profile") (.Form.Err "display_name")}} aria-invalid="true" aria-describedby="display_name-error"{{end}}>
+            <button type="submit" class="btn btn-secondary">保存</button>
+          </div>
+          {{if eq $sec "profile"}}{{with .Form.Err "display_name"}}<p class="field-error" id="display_name-error">{{.}}</p>{{end}}{{end}}
+        </form>
+      </dd></div>
+      <div><dt>メールアドレス</dt><dd class="mono break">{{.Viewer.Email}}</dd></div>
+      <div><dt>登録日</dt><dd class="mono">{{date .Viewer.CreatedAt}}</dd></div>
+    </dl>
+  </section>
+
+  <section class="panel" id="passkeys" aria-labelledby="passkeys-title">
+    <div class="panel-head">
+      <h2 class="panel-title" id="passkeys-title">パスキー <span class="panel-count mono" data-testid="passkey-count">{{len .Data.Passkeys}} / {{.Data.Limit}}</span></h2>
+      {{if .Data.Full}}
+        <span class="btn btn-secondary btn-sm" aria-disabled="true">{{template "icon-plus"}}パスキーを追加</span>
+      {{else if .Data.Recent}}
+        <button type="button" class="btn btn-secondary btn-sm" data-passkey-register data-passkey-only hidden>{{template "icon-plus"}}パスキーを追加</button>
+      {{else}}
+        <a class="btn btn-secondary btn-sm" href="/reauth?next={{urlquery "/account#passkeys"}}" data-passkey-only hidden>{{template "icon-plus"}}パスキーを追加</a>
+      {{end}}
+    </div>
+    <p class="panel-lead">パスキーを使うと、パスワードを入力せずに、指紋や顔、画面ロックの PIN でログインできます。端末ごとに登録しておくと便利です。</p>
+    {{template "passkey-status"}}
+    <p class="hint" data-passkey-unsupported hidden>このブラウザーはパスキーに対応していません。</p>
+    {{if .Data.Full}}<p class="hint">登録できるのは {{.Data.Limit}} 個までです。使っていないものを削除すると追加できます。</p>{{end}}
+    {{if .Data.Passkeys}}
+    <ul class="pklist" data-testid="passkeys">
+      {{range .Data.Passkeys}}
+      {{$renaming := eq ($.Form.Get "rename_id") .ID}}
+      <li class="pk" data-passkey-id="{{.ID}}">
+        <span class="led led-{{if .Recent}}ok{{else}}off{{end}}" aria-hidden="true"></span>
+        <div class="pk-main">
+          <p class="pk-name" data-testid="passkey-name">{{.Name}}</p>
+          <p class="pk-meta">
+            <span>登録 <span class="mono">{{date .CreatedAt}}</span></span>
+            <span>{{if .LastUsedAt}}最後に使った日 <span class="mono">{{dateptr .LastUsedAt}}</span>{{else}}まだ使っていません{{end}}</span>
+            {{if .Synced}}<span>同期されるパスキー</span>{{end}}
+          </p>
+        </div>
+        <div class="pk-actions">
+          <details class="pop"{{if $renaming}} open{{end}}>
+            <summary class="btn btn-quiet btn-sm">名前を変更</summary>
+            <div class="pop-panel">
+              <form method="post" action="/account/passkeys/{{.ID}}/rename" class="form" novalidate>
+                {{template "csrf" $}}
+                <div class="field">
+                  <label for="name-{{.ID}}">新しい名前</label>
+                  <input id="name-{{.ID}}" name="name" type="text" required maxlength="64" value="{{if $renaming}}{{$.Form.Get "name"}}{{else}}{{.Name}}{{end}}"{{if and $renaming ($.Form.Err "name")}} aria-invalid="true" aria-describedby="name-{{.ID}}-error"{{end}}>
+                  {{if $renaming}}{{with $.Form.Err "name"}}<p class="field-error" id="name-{{$.Form.Get "rename_id"}}-error">{{.}}</p>{{end}}{{end}}
+                </div>
+                <div class="actions"><button type="submit" class="btn btn-primary btn-sm">変更する</button></div>
+              </form>
+            </div>
+          </details>
+          <details class="pop">
+            <summary class="btn btn-quiet btn-sm btn-quiet-danger">削除</summary>
+            <div class="pop-panel">
+              <p class="pop-text">「{{.Name}}」を削除すると、このパスキーではログインできなくなります。</p>
+              <form method="post" action="/account/passkeys/{{.ID}}/delete">
+                {{template "csrf" $}}
+                <div class="actions"><button type="submit" class="btn btn-danger btn-sm">削除する</button></div>
+              </form>
+            </div>
+          </details>
+        </div>
+      </li>
+      {{end}}
+    </ul>
+    {{else}}
+    <div class="pk-empty">
+      <p class="pk-empty-title">パスキーはまだありません</p>
+      <p class="pk-empty-text">追加すると、次からはメールアドレスやパスワードを入力せずにログインできます。</p>
+    </div>
+    {{end}}
+    {{if not .Data.Recent}}<p class="hint pk-note">パスキーの追加と削除の前に、もう一度本人確認をお願いしています。</p>{{end}}
+  </section>
+
+  <section class="panel" id="password" aria-labelledby="password-title">
+    <h2 class="panel-title" id="password-title">パスワードの変更</h2>
+    {{if eq $sec "password"}}{{template "form-message" .}}{{end}}
+    <form method="post" action="/account/password" class="form form-narrow" novalidate>
+      {{template "csrf" .}}
+      <input type="text" name="username" autocomplete="username" value="{{.Viewer.Email}}" hidden>
+      <div class="field">
+        <label for="current_password">現在のパスワード</label>
+        <input id="current_password" name="current_password" type="password" autocomplete="current-password" required{{if and (eq $sec "password") (.Form.Err "current_password")}} aria-invalid="true" aria-describedby="current_password-error"{{end}}>
+        {{if eq $sec "password"}}{{with .Form.Err "current_password"}}<p class="field-error" id="current_password-error">{{.}}</p>{{end}}{{end}}
+      </div>
+      <div class="field">
+        <label for="new_password">新しいパスワード</label>
+        <input id="new_password" name="new_password" type="password" autocomplete="new-password" required minlength="12" aria-describedby="new_password-hint{{if and (eq $sec "password") (.Form.Err "new_password")}} new_password-error{{end}}"{{if and (eq $sec "password") (.Form.Err "new_password")}} aria-invalid="true"{{end}}>
+        <p class="hint hint-short" id="new_password-hint">12 文字以上。変更すると、ほかの端末ではログアウトします</p>
+        {{if eq $sec "password"}}{{with .Form.Err "new_password"}}<p class="field-error" id="new_password-error">{{.}}</p>{{end}}{{end}}
+      </div>
+      <div class="field">
+        <label for="new_password_confirm">もう一度入力</label>
+        <input id="new_password_confirm" name="new_password_confirm" type="password" autocomplete="new-password" required{{if and (eq $sec "password") (.Form.Err "new_password_confirm")}} aria-invalid="true" aria-describedby="new_password_confirm-error"{{end}}>
+        {{if eq $sec "password"}}{{with .Form.Err "new_password_confirm"}}<p class="field-error" id="new_password_confirm-error">{{.}}</p>{{end}}{{end}}
+      </div>
+      <div class="actions"><button type="submit" class="btn btn-primary">変更する</button></div>
+    </form>
+  </section>
+</div>
+{{end}}

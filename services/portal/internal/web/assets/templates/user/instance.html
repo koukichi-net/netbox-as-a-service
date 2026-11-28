@@ -1,0 +1,124 @@
+{{define "content"}}{{$i := .Data.Instance}}
+<nav class="crumbs" aria-label="現在地"><a href="/instances">{{template "icon-back"}}インスタンス</a></nav>
+<div class="inst-head">
+  <h1 class="inst-title">{{template "fqdn" $i}}</h1>
+  {{template "istatus" $i}}
+</div>
+
+{{/* 状態ごとの案内 */}}
+{{if .Data.RolledBack}}
+<div class="notice notice-warn" role="status" data-testid="rolled-back"><span class="led led-wait" aria-hidden="true"></span><div>プラグインの変更がうまくいかなかったため、元の組み合わせに戻しました。NetBox はこれまでどおり使えます。続けて失敗する場合は、{{if .Support}}<a href="mailto:{{.Support}}" class="mono">{{.Support}}</a> まで{{else}}運営に{{end}}ご連絡ください。</div></div>
+{{end}}
+{{if eq $i.Status "running"}}
+<section class="live">
+  <div class="live-main">
+    <p class="live-label">URL</p>
+    <a class="live-url mono" href="{{$i.URL}}" target="_blank" rel="noopener noreferrer">{{$i.URL}}</a>
+    <p class="live-note">ユーザー名は <span class="mono">admin</span> です。初期パスワードは <span class="mono">{{$i.OwnerEmail}}</span> 宛てのメールでお送りしました。ログインしたら変更してください。</p>
+  </div>
+  <a class="btn btn-primary btn-lg" href="{{$i.URL}}" target="_blank" rel="noopener noreferrer">NetBox を開く{{template "icon-external"}}</a>
+</section>
+{{else if eq $i.Status "pending"}}
+<section class="phase">
+  {{template "hops" $i}}
+  <p class="phase-text">運営の承認をお待ちください。承認されると構築が始まり、使えるようになったらメールでお知らせします。</p>
+</section>
+{{else if or (eq $i.Status "approved") (eq $i.Status "provisioning")}}
+<section class="phase">
+  {{template "hops" $i}}
+  {{if queued $i}}
+  {{template "queue-note" $i}}
+  <p class="phase-text">承認されました。構築は 1 件ずつ順に行うため、前の構築が終わるのを待っています。順番が来ると自動で始まり、使えるようになったら URL と初期パスワードをメールでお知らせします。</p>
+  {{else}}
+  <p class="phase-text">{{if eq $i.Status "approved"}}承認されました。まもなく構築を始めます。{{else}}NetBox を構築しています。{{end}}数分かかります。使えるようになったら、URL と初期パスワードをメールでお知らせします。</p>
+  {{end}}
+  <p class="phase-sub">この画面は 5 秒ごとに状態を確かめます。閉じても構築は続きます。</p>
+</section>
+{{else if eq $i.Status "updating"}}
+<section class="phase">
+  {{if queued $i}}
+  {{template "queue-note" $i}}
+  <p class="phase-text">前の処理が終わると、プラグインの変更を始めます。反映には数分かかり、そのあいだ NetBox につながらないことがあります。</p>
+  {{else}}
+  <p class="phase-text">プラグインの変更を反映しています。数分かかり、そのあいだ NetBox につながらないことがあります。</p>
+  {{end}}
+  <p class="phase-sub">この画面は 5 秒ごとに状態を確かめます。</p>
+</section>
+{{else if eq $i.Status "failed"}}
+<section class="phase phase-bad" data-testid="failed" data-job="{{$i.FailedJobType}}">
+  {{template "hops" $i}}
+  <p class="phase-text">{{if eq $i.FailedJobType "provision"}}構築がうまくいきませんでした。{{else if eq $i.FailedJobType "reconfigure"}}プラグインの変更がうまくいかず、NetBox につながらない状態になっていることがあります。{{else if eq $i.FailedJobType "destroy"}}削除がうまくいきませんでした。NetBox はまだ消えていません。{{else}}構築・変更・削除のいずれかの処理がうまくいきませんでした。{{end}}運営で状況を確かめています。しばらくたっても変わらない場合は、{{if .Support}}<a href="mailto:{{.Support}}" class="mono">{{.Support}}</a> まで{{else}}運営に{{end}}ご連絡ください。</p>
+</section>
+{{else if eq $i.Status "rejected"}}
+<section class="phase">
+  {{template "hops" $i}}
+  <p class="phase-text">この申請は却下されました。</p>
+  {{with $i.RejectReason}}<div class="quote"><p class="quote-label">却下の理由</p><p class="quote-body">{{.}}</p></div>{{end}}
+  <p class="phase-sub">下の「申請を取り下げる」で取り下げると、この NetBox ID をもう一度申請できます。</p>
+</section>
+{{else if expiredDel $i}}
+<section class="phase phase-bad" data-testid="expired">
+  <p class="phase-text">有効期限（{{(expiry $i).Date}}）が切れたため、この NetBox は削除されました。データは元に戻せません。</p>
+  <p class="phase-sub">続けて使う場合は、新しく申請してください。</p>
+</section>
+{{else if eq $i.Status "deleting"}}
+<section class="phase">
+  {{if queued $i}}
+  {{template "queue-note" $i}}
+  <p class="phase-text">前の処理が終わると削除を始めます。終わるとこの一覧から消え、メールでお知らせします。</p>
+  {{else}}
+  <p class="phase-text">{{if eq $i.DeleteReason "expired"}}有効期限が切れたため、{{end}}削除しています。終わるとこの一覧から消え、メールでお知らせします。</p>
+  {{end}}
+</section>
+{{end}}
+
+{{if showsExpiry $i}}{{template "expiry-panel" dict "I" $i "CSRF" .CSRF "Admin" false}}{{end}}
+
+<div class="cols">
+  <section class="panel">
+    <h2 class="panel-title">詳細</h2>
+    <dl class="props">
+      <div><dt>NetBox ID</dt><dd class="mono">{{$i.NetboxID}}</dd></div>
+      <div><dt>URL</dt><dd class="mono break">{{if $i.URL}}{{$i.URL}}{{else}}—{{end}}</dd></div>
+      <div><dt>NetBox の版</dt><dd class="mono">{{if $i.NetboxVersion}}{{$i.NetboxVersion}}{{else}}—{{end}}</dd></div>
+      <div><dt>申請日時</dt><dd class="mono">{{when $i.CreatedAt}}</dd></div>
+      <div><dt>更新日時</dt><dd class="mono">{{when $i.UpdatedAt}}</dd></div>
+      {{with $i.Note}}<div><dt>運営への連絡</dt><dd class="pre">{{.}}</dd></div>{{end}}
+    </dl>
+  </section>
+
+  {{if ne $i.Status "deleted"}}
+  <section class="panel">
+    <h2 class="panel-title">プラグイン</h2>
+    {{if .Data.CanEditPlugins}}
+      {{$posted := eq .Form.Name "plugins"}}
+      {{if $posted}}{{template "form-message" .}}{{end}}
+      <form method="post" action="/instances/{{$i.ID}}/plugins" class="form">
+        {{template "csrf" .}}
+        <div class="plugins plugins-compact"{{if .Form.Err "plugins"}} aria-describedby="plugins-error"{{end}}>
+          {{range .Data.Plugins}}
+          <label class="plugin">
+            <input type="checkbox" name="plugins" value="{{.Key}}"{{if $posted}}{{if $.Form.Has "plugins" .Key}} checked{{end}}{{else if contains $i.Plugins .Key}} checked{{end}}>
+            <span class="plugin-body">
+              <span class="plugin-head"><span class="plugin-name">{{.Name}}</span><span class="plugin-ver mono">{{.Version}}</span></span>
+              <span class="plugin-sum">{{.Summary}}</span>
+            </span>
+          </label>
+          {{end}}
+        </div>
+        {{with .Form.Err "plugins"}}<p class="field-error" id="plugins-error" data-testid="plugins-error">{{.}}</p>{{end}}
+        <p class="hint">反映には数分かかり、そのあいだ NetBox につながらないことがあります。外したプラグインのデータは残ります。</p>
+        <div class="actions"><button type="submit" class="btn btn-secondary">変更を反映する</button></div>
+      </form>
+    {{else}}
+      {{if $i.Plugins}}
+      <ul class="taglist">{{range pluginNames $i.Plugins .Data.Plugins}}<li>{{.}}</li>{{end}}</ul>
+      {{else}}<p class="muted">選んでいません</p>{{end}}
+      {{if ne $i.Status "deleting"}}<p class="hint">プラグインは稼働中のときに変更できます。</p>{{end}}
+    {{end}}
+  </section>
+  {{end}}
+</div>
+
+{{template "delete-panel" .}}
+{{end}}

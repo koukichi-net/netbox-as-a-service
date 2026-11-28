@@ -1,0 +1,129 @@
+# portal と実物の auth・notifier をつないで確かめるための、独自の環境（node integration.mjs が使う）。
+#   docker compose -p naas-portal-test -f compose.integration.yaml up -d --build
+# 開発環境（compose プロジェクト naas、ポート 8080・8081・8025）とは別に、ホスト側は 18500〜18599 だけを使う。
+# tenant は fakeupstream（devmock）で代用する。秘密の値は integration.mjs が毎回乱数で作り、SECRETS_DIR に置く。
+name: naas-portal-test
+
+x-go: &go
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  restart: "no"
+
+services:
+  mysql:
+    image: mysql:8.4
+    environment:
+      MYSQL_ROOT_PASSWORD_FILE: /secrets/mysql_root_password
+    command: ["--skip-log-bin"]
+    tmpfs: [/var/lib/mysql]
+    volumes:
+      - ${SECRETS_DIR}:/secrets:ro
+      - ${SECRETS_DIR}/mysql-init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "mysql -h127.0.0.1 -uroot -p\"$$(cat /secrets/mysql_root_password)\" -e 'SELECT 1'"]
+      interval: 2s
+      timeout: 3s
+      retries: 60
+
+  mailpit:
+    image: axllent/mailpit:latest
+    ports: ["127.0.0.1:18525:8025"]
+
+  notifier:
+    <<: *go
+    build: ../../notifier
+    depends_on:
+      mysql: { condition: service_healthy }
+    volumes: ["${SECRETS_DIR}:/secrets:ro"]
+    environment:
+      DB_DSN_FILE: /secrets/dsn_notify
+      INTERNAL_API_TOKEN_FILE: /secrets/internal_api_token
+      READONLY_API_TOKEN_FILE: /secrets/notifier_readonly_token
+      SMTP_HOST: mailpit
+      SMTP_PORT: "1025"
+      SMTP_TLS: none
+      MAIL_FROM: "NetBox as a Service <naas-admin@example.com>"
+      ALLOWED_URL_HOSTS: "id.localhost:18500,naas.localhost:18501,naas.localhost:18502,*.naas.localhost"
+
+  auth:
+    <<: *go
+    build: ../../auth
+    depends_on:
+      mysql: { condition: service_healthy }
+    ports: ["127.0.0.1:18500:8080"]
+    volumes: ["${SECRETS_DIR}:/secrets:ro"]
+    environment:
+      DB_DSN_FILE: /secrets/dsn_auth
+      INTERNAL_API_TOKEN_FILE: /secrets/internal_api_token
+      ADMIN_API_TOKEN_FILE: /secrets/auth_admin_token
+      MASTER_KEY_FILE: /secrets/auth_master_key
+      NOTIFIER_URL: http://notifier:8080
+      PUBLIC_URL: http://id.localhost:18500
+      OIDC_CLIENTS_FILE: /secrets/clients.yaml
+      DEFAULT_RETURN_URL: http://naas.localhost:18501/
+      COOKIE_SECURE: "false"
+      BOOTSTRAP_ADMIN_EMAIL: admin@naas.localhost
+      BOOTSTRAP_ADMIN_PASSWORD_FILE: /secrets/bootstrap_admin_password
+      # 試験は同じ IP から多数の登録とログインを行うので、回数の上限を外す（0 は上限なし）
+      RATE_LIMIT_LOGIN_PER_IP: "0"
+      RATE_LIMIT_AUTHORIZE_PER_IP: "0"
+      RATE_LIMIT_MAIL_PER_IP: "0"
+      RATE_LIMIT_LOGIN_PER_EMAIL: "0"
+      RATE_LIMIT_MAIL_PER_EMAIL: "0"
+
+  # tenant の代わり（fakeupstream）。トークンは devmock の開発用のダミー値
+  devmock:
+    <<: *go
+    build:
+      context: ..
+      dockerfile_inline: |
+        FROM golang:1.27.4-alpine AS build
+        WORKDIR /src
+        COPY go.mod go.sum ./
+        RUN go mod download
+        COPY . .
+        RUN CGO_ENABLED=0 go build -o /devmock ./devmock
+        FROM gcr.io/distroless/static-debian12:nonroot
+        COPY --from=build /devmock /devmock
+        ENTRYPOINT ["/devmock", "-addr", "0.0.0.0:8080"]
+
+  user-portal:
+    <<: *go
+    build: { context: .., target: user-portal }
+    depends_on: [auth, devmock]
+    ports: ["127.0.0.1:18501:8080"]
+    volumes: ["${SECRETS_DIR}:/secrets:ro"]
+    environment:
+      PUBLIC_URL: http://naas.localhost:18501
+      TENANT_URL: http://devmock:8080
+      TENANT_API_TOKEN: dev-tenant-user
+      OIDC_ISSUER: http://id.localhost:18500
+      OIDC_INTERNAL_URL: http://auth:8080
+      OIDC_CLIENT_ID: naas-user-portal
+      OIDC_CLIENT_SECRET_FILE: /secrets/oidc_user_portal_secret
+      SESSION_KEY_FILE: /secrets/user_session_key
+      BASE_DOMAIN: naas.localhost
+      COOKIE_SECURE: "false"
+
+  admin-portal:
+    <<: *go
+    build: { context: .., target: admin-portal }
+    depends_on: [auth, devmock, notifier]
+    ports: ["127.0.0.1:18502:8080"]
+    volumes: ["${SECRETS_DIR}:/secrets:ro"]
+    environment:
+      PUBLIC_URL: http://naas.localhost:18502
+      TENANT_URL: http://devmock:8080
+      TENANT_API_TOKEN: dev-tenant-admin
+      OIDC_ISSUER: http://id.localhost:18500
+      OIDC_INTERNAL_URL: http://auth:8080
+      OIDC_CLIENT_ID: naas-admin-portal
+      OIDC_CLIENT_SECRET_FILE: /secrets/oidc_admin_portal_secret
+      SESSION_KEY_FILE: /secrets/admin_session_key
+      AUTH_ADMIN_URL: http://auth:8081
+      AUTH_ADMIN_TOKEN_FILE: /secrets/auth_admin_token
+      NOTIFIER_URL: http://notifier:8080
+      NOTIFIER_API_TOKEN_FILE: /secrets/notifier_readonly_token
+      BASE_DOMAIN: naas.localhost
+      COOKIE_SECURE: "false"

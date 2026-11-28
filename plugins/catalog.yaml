@@ -1,0 +1,64 @@
+# NetBox プラグインの一覧（tenant と provisioner の NetBox イメージが同じファイルを読む）
+# 載せるのは、土台の NetBox で pip で入り、PLUGINS に入れて起動とマイグレーションが通り、
+# 画面が 200 を返すと実際に確かめたものだけ。バージョンは必ず固定する。
+plugins:
+  - key: netbox_topology_views
+    name: Topology Views
+    package: netbox-topology-views==5.0.3
+    summary: 機器の接続をトポロジー図で表示します
+    homepage: https://github.com/netbox-community/netbox-topology-views
+    config: {}
+  - key: netbox_bgp
+    name: BGP
+    package: netbox-bgp==0.20.2
+    summary: BGP のセッションやピアグループ、ルーティングポリシーを管理します
+    homepage: https://github.com/netbox-community/netbox-bgp
+    config: {}
+  - key: netbox_dns
+    name: DNS
+    package: netbox-plugin-dns==1.7.4
+    summary: DNS のゾーンとレコードを管理します
+    homepage: https://github.com/sys4/netbox-plugin-dns
+    config: {}
+  - key: netbox_acls
+    name: Access Lists
+    package: netbox-acls==2.1.0
+    summary: ルーターやスイッチのアクセスリスト（ACL）を管理します
+    homepage: https://github.com/netbox-community/netbox-acls
+    config: {}
+  - key: netbox_inventory
+    name: Inventory
+    package: netbox-inventory==2.7.1
+    summary: 機器や部品の資産を、購入から廃棄まで管理します
+    homepage: https://github.com/ArnesSI/netbox-inventory
+    config: {}
+  - key: netbox_lifecycle
+    name: Lifecycle
+    package: netbox-lifecycle==1.1.11
+    summary: 機器の販売終了やサポート終了の日付と保守契約を管理します
+    homepage: https://github.com/dansheps/netbox-lifecycle
+    config: {}
+  - key: netbox_floorplan
+    name: Floorplan
+    package: netbox-floorplan-plugin==0.10.0
+    summary: サイトや部屋のフロア図にラックを配置して表示します
+    homepage: https://github.com/netbox-community/netbox-floorplan-plugin
+    config: {}
+  - key: netbox_qrcode
+    name: QR Code
+    package: netbox-qrcode==1.0.0
+    summary: 機器やラック、ケーブルのラベル用に QR コードを作ります
+    homepage: https://github.com/netbox-community/netbox-qrcode
+    config: {}
+  - key: netbox_reorder_rack
+    name: Reorder Rack
+    package: netbox-reorder-rack==1.1.5
+    summary: ラック内の機器の位置をドラッグ操作で並べ替えます
+    homepage: https://github.com/netbox-community/netbox-reorder-rack
+    config: {}
+  - key: netbox_secrets
+    name: Secrets
+    package: netbox-secrets==3.2.0
+    summary: パスワードなどの秘密の情報を暗号化して機器に結び付けて保存します
+    homepage: https://github.com/Onemind-Services-LLC/netbox-secrets
+    config: {}

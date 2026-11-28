@@ -1,0 +1,28 @@
+{{define "content"}}
+<section class="card card-narrow">
+  <h1 class="card-title">ログイン</h1>
+  {{template "client" .}}
+  {{template "form-message" .}}
+  <div class="pk-block" data-passkey-only hidden>
+    <button type="button" class="btn btn-secondary btn-block" data-passkey-login data-ar="{{.Data.AR}}">{{template "icon-key"}}パスキーでログイン</button>
+    {{template "passkey-status"}}
+    <p class="divider"><span>またはパスワードで</span></p>
+  </div>
+  <form method="post" action="/login" class="form" novalidate data-login-form>
+    {{template "csrf" .}}
+    {{with .Data.AR}}<input type="hidden" name="ar" value="{{.}}">{{end}}
+    <div class="field">
+      <label for="email">メールアドレス</label>
+      <input id="email" name="email" type="email" autocomplete="username webauthn" required value="{{.Form.Get "email"}}"{{if .Form.Err "email"}} aria-invalid="true" aria-describedby="email-error"{{end}}>
+      {{with .Form.Err "email"}}<p class="field-error" id="email-error">{{.}}</p>{{end}}
+    </div>
+    <div class="field">
+      <div class="label-row"><label for="password">パスワード</label><a class="small" href="/forgot">パスワードを忘れた場合</a></div>
+      <input id="password" name="password" type="password" autocomplete="current-password" required{{if .Form.Err "password"}} aria-invalid="true" aria-describedby="password-error"{{end}}>
+      {{with .Form.Err "password"}}<p class="field-error" id="password-error">{{.}}</p>{{end}}
+    </div>
+    <button type="submit" class="btn btn-primary btn-block">ログイン</button>
+  </form>
+  <p class="card-foot">アカウントがない場合は <a href="/signup">アカウントを作る</a></p>
+</section>
+{{end}}

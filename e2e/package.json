@@ -1,0 +1,14 @@
+{
+  "name": "naas-e2e",
+  "private": true,
+  "description": "開発環境（compose の naas）に対する結合試験。make e2e で流す",
+  "scripts": {
+    "test": "playwright test",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.1",
+    "@types/node": "24.10.1",
+    "typescript": "5.9.3"
+  }
+}

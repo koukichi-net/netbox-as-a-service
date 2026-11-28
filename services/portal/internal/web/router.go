@@ -1,0 +1,53 @@
+package web
+
+import (
+	"net/http"
+	"strings"
+)
+
+// Route は登録した経路（試験で全経路を回すのに使う）。
+type Route struct {
+	Pattern string // "GET /instances/{id}" など
+	Public  bool   // ログインなしで通す例外
+}
+
+// Router は経路を登録する。既定ではログイン（admin-portal では RequiredGroup も）を求め、
+// 例外は Public で明示する。POST の経路には CSRF の検査を付ける。
+type Router struct {
+	s      *Server
+	mux    *http.ServeMux
+	routes []Route
+}
+
+// NewRouter は /healthz・/readyz・静的ファイルを例外として登録した Router を作る。
+func (s *Server) NewRouter() *Router {
+	rt := &Router{s: s, mux: http.NewServeMux()}
+	s.Health(rt.mux)
+	rt.mux.Handle("GET /static/", s.Static())
+	rt.routes = append(rt.routes, Route{"GET /healthz", true}, Route{"GET /readyz", true}, Route{"GET /static/", true})
+	return rt
+}
+
+// Public はログインなしで通す経路を登録する（ログイン、callback、ログアウトなどの例外だけに使う）。
+func (rt *Router) Public(pattern string, h http.HandlerFunc) {
+	rt.mux.HandleFunc(pattern, h)
+	rt.routes = append(rt.routes, Route{pattern, true})
+}
+
+// Handle はログインが要る経路を登録する。POST なら CSRF も確かめる。
+func (rt *Router) Handle(pattern string, h http.HandlerFunc) {
+	if strings.HasPrefix(pattern, http.MethodPost+" ") {
+		h = rt.s.POST(h)
+	}
+	rt.mux.HandleFunc(pattern, rt.s.RequireLogin(h))
+	rt.routes = append(rt.routes, Route{pattern, false})
+}
+
+// Routes は登録した経路を返す。
+func (rt *Router) Routes() []Route { return append([]Route(nil), rt.routes...) }
+
+// Handler は登録した経路に、見つからないときの 404 と共通の処理（Wrap）を足した http.Handler を返す。
+func (rt *Router) Handler() http.Handler {
+	rt.mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) { rt.s.RenderError(w, r, http.StatusNotFound) })
+	return rt.s.Wrap(rt.mux)
+}

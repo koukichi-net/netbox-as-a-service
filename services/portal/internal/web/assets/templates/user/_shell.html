@@ -1,0 +1,27 @@
+{{define "shell"}}
+<header class="topbar">
+  <div class="topbar-in">
+    <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"></span><span class="brand-name"><span class="brand-long">NetBox as a Service</span><span class="brand-short">NaaS</span></span></a>
+    <nav class="topnav" aria-label="メイン">
+      {{if .Viewer}}
+        <a href="/instances"{{if eq .Nav "instances"}} aria-current="page"{{end}}>インスタンス</a>
+        <a href="{{.IDURL}}/account" data-testid="account-link">アカウント</a>
+        <form method="post" action="/logout" class="inline">{{template "csrf" .}}<button type="submit" class="linklike">ログアウト</button></form>
+      {{else}}
+        <a href="/login"{{if eq .Nav "login"}} aria-current="page"{{end}}>ログイン</a>
+        <a class="btn btn-primary btn-sm" href="{{.IDURL}}/signup">アカウントを作る</a>
+      {{end}}
+    </nav>
+  </div>
+</header>
+<main id="main" class="main{{if eq .Nav "auth"}} main-auth{{end}}">
+  {{template "flash" .}}
+  {{template "content" .}}
+</main>
+<footer class="footer">
+  <div class="footer-in">
+    <span>NetBox as a Service</span>
+    {{if .Support}}<span>お問い合わせ <a href="mailto:{{.Support}}" class="mono">{{.Support}}</a></span>{{end}}
+  </div>
+</footer>
+{{end}}

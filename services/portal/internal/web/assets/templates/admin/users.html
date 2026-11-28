@@ -1,0 +1,63 @@
+{{define "content"}}
+<div class="page-head">
+  <h1 class="page-title">利用者 <span class="page-count mono">{{.Data.Total}}</span></h1>
+</div>
+<form method="get" action="/users" class="filters" role="search">
+  <div class="field field-inline">
+    <label for="q">検索</label>
+    <input id="q" name="q" type="search" value="{{.Data.Q}}" placeholder="名前、メールアドレス">
+  </div>
+  <div class="field field-inline">
+    <label for="group">権限</label>
+    <select id="group" name="group">
+      <option value="">すべて</option>
+      <option value="naas-admin"{{if eq .Data.Group "naas-admin"}} selected{{end}}>管理者</option>
+    </select>
+  </div>
+  <button type="submit" class="btn btn-secondary">絞り込む</button>
+</form>
+
+{{if .Data.Items}}
+<div class="table-wrap">
+<table class="table">
+  <thead><tr><th scope="col">名前</th><th scope="col">権限</th><th scope="col" class="num">パスキー</th><th scope="col">メール確認</th><th scope="col">状態</th><th scope="col">登録日</th><th scope="col"><span class="sr-only">操作</span></th></tr></thead>
+  <tbody>
+  {{range .Data.Items}}{{$admin := isAdmin .}}
+  <tr data-testid="user-row" data-user-id="{{.ID}}" data-email="{{.Email}}" data-admin="{{$admin}}"{{if .Disabled}} class="is-dim"{{end}}>
+    <td><span class="cell-2"><span>{{.DisplayName}}</span><span class="mono muted">{{.Email}}</span></span></td>
+    <td><span class="cell-2">{{if $admin}}<span class="role role-admin">管理者</span>{{else}}<span class="muted">利用者</span>{{end}}{{with otherGroups .}}<span class="mono muted small">{{range $k, $g := .}}{{if $k}}, {{end}}{{$g}}{{end}}</span>{{end}}</span></td>
+    <td class="num mono" data-testid="passkey-count">{{.PasskeyCount}}</td>
+    <td>{{if .EmailVerified}}確認済み{{else}}<span class="muted">未確認</span>{{end}}</td>
+    <td class="nowrap">{{if .Disabled}}<span class="state state-off"><span class="led led-off" aria-hidden="true"></span>無効</span>{{else}}<span class="state state-ok"><span class="led led-ok" aria-hidden="true"></span>有効</span>{{end}}</td>
+    <td class="mono nowrap">{{date .CreatedAt}}</td>
+    <td class="cell-action">
+      {{if eq .ID $.Viewer.ID}}<span class="muted small">自分</span>
+      {{else if eq .ID $.Data.LastAdmin}}<span class="muted small">最後の管理者</span>
+      {{else}}
+      <div class="row-actions">
+        <form method="post" action="/users/{{.ID}}/admin">
+          {{template "csrf" $}}
+          <input type="hidden" name="back" value="{{$.Data.Back}}">
+          {{if $admin}}<input type="hidden" name="admin" value="false"><button type="submit" class="btn btn-quiet btn-sm" aria-label="{{.Email}} を管理者から外す">管理者から外す</button>
+          {{else}}<input type="hidden" name="admin" value="true"><button type="submit" class="btn btn-quiet btn-sm" aria-label="{{.Email}} を管理者にする">管理者にする</button>{{end}}
+        </form>
+        <form method="post" action="/users/{{.ID}}/disabled">
+          {{template "csrf" $}}
+          <input type="hidden" name="back" value="{{$.Data.Back}}">
+          {{if .Disabled}}<input type="hidden" name="disabled" value="false"><button type="submit" class="btn btn-quiet btn-sm">有効に戻す</button>
+          {{else}}<input type="hidden" name="disabled" value="true"><button type="submit" class="btn btn-quiet btn-sm btn-quiet-danger" aria-label="{{.Email}} を無効にする">無効にする</button>{{end}}
+        </form>
+      </div>
+      {{end}}
+    </td>
+  </tr>
+  {{end}}
+  </tbody>
+</table>
+</div>
+<p class="hint">無効にすると、その利用者はすべてのサービスからログアウトし、ログインできなくなります。管理者の権限の変更は、30 秒ほどで管理者ポータルに反映されます。</p>
+{{template "pager" .Data.Pager}}
+{{else}}
+<section class="empty"><h2 class="empty-title">該当する利用者はいません</h2></section>
+{{end}}
+{{end}}

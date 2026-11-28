@@ -1,0 +1,32 @@
+# 共有基盤の開発用（プロジェクト名 platform-dev）。平文 HTTP で、ポートは 127.0.0.1 にだけ公開する。
+#   127.0.0.1:8080  web（利用者、ID 基盤、テナント）
+#   127.0.0.1:8081  admin（管理者ポータル）
+#   127.0.0.1:8025  Mailpit の画面と API（メールは外に出さず、ここで受ける）
+services:
+  traefik:
+    environment:
+      TRAEFIK_ENTRYPOINTS_WEB_ADDRESS: ":80"
+      TRAEFIK_ENTRYPOINTS_WEB_HTTP_ALIASHEADERSSTRATEGY: delete
+      TRAEFIK_ENTRYPOINTS_ADMIN_ADDRESS: ":8443"
+      TRAEFIK_ENTRYPOINTS_ADMIN_HTTP_ALIASHEADERSSTRATEGY: delete
+    ports:
+      - "127.0.0.1:8080:80"
+      - "127.0.0.1:8081:8443"
+
+  # mailserver の代わり。mail 網で mailserver と同じアドレスと名前（別名）で待ち、25 番で受ける
+  mailpit:
+    image: axllent/mailpit:v1.34.0
+    restart: unless-stopped
+    environment:
+      MP_SMTP_BIND_ADDR: 0.0.0.0:25
+      MP_MAX_MESSAGES: "5000"
+    ports:
+      - "127.0.0.1:8025:8025"
+    networks:
+      mail:
+        ipv4_address: 198.18.19.2
+        aliases: [mailserver]
+    mem_limit: 256m
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }

@@ -1,0 +1,11 @@
+{{define "content"}}
+<section class="card card-narrow">
+  <h1 class="card-title">ログアウト</h1>
+  <p class="card-lead">この端末からログアウトします。</p>
+  <form method="post" action="/logout" class="form">
+    {{template "csrf" .}}
+    <button type="submit" class="btn btn-primary btn-block">ログアウトする</button>
+  </form>
+  <p class="card-foot">{{if eq .Portal "admin"}}<a href="/">承認待ちへ戻る</a>{{else}}<a href="/instances">インスタンスの一覧へ戻る</a>{{end}}</p>
+</section>
+{{end}}

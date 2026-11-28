@@ -1,0 +1,100 @@
+{{define "content"}}{{$i := .Data.Instance}}
+<nav class="crumbs" aria-label="現在地"><a href="/instances">{{template "icon-back"}}インスタンス</a></nav>
+<div class="inst-head">
+  <h1 class="inst-title">{{template "fqdn" $i}}</h1>
+  {{template "istatus" $i}}
+</div>
+
+{{if eq $i.Status "failed"}}
+<section class="phase phase-bad" data-testid="failed" data-job="{{$i.FailedJobType}}">
+  {{template "hops" $i}}
+  <p class="phase-text">{{if eq $i.FailedJobType "provision"}}構築に失敗しました。原因を確かめてから再試行してください。再試行すると構築をやり直します。{{else if eq $i.FailedJobType "reconfigure"}}プラグインの変更に失敗しました（元の組み合わせには戻っていません）。原因を確かめてから再試行してください。再試行すると変更をやり直します。{{else if eq $i.FailedJobType "destroy"}}削除に失敗しました。NetBox はまだ消えていません。原因を確かめてから再試行してください。再試行すると削除をやり直します。{{else}}構築・変更・削除のいずれかに失敗しました。原因を確かめてから再試行してください。{{end}}</p>
+  {{if $i.LastError}}<pre class="errlog mono">{{$i.LastError}}</pre>{{end}}
+  <form method="post" action="/instances/{{$i.ID}}/retry" class="actions">
+    {{template "csrf" .}}
+    <button type="submit" class="btn btn-primary">再試行する</button>
+  </form>
+</section>
+{{else if eq $i.Status "pending"}}
+<section class="phase">
+  {{template "hops" $i}}
+  {{template "approve-hint" .Data}}
+  <div class="phase-actions">
+    <form method="post" action="/instances/{{$i.ID}}/approve">{{template "csrf" .}}<button type="submit" class="btn btn-primary"{{if .Data.Full}} aria-describedby="approve-hint"{{end}}>承認する</button></form>
+    <details class="reject">
+      <summary class="btn btn-secondary">却下する</summary>
+      <form method="post" action="/instances/{{$i.ID}}/reject" class="form">
+        {{template "csrf" .}}
+        <div class="field">
+          <label for="reason">却下の理由</label>
+          <textarea id="reason" name="reason" rows="3" maxlength="500" required aria-describedby="reason-hint"></textarea>
+          <p class="hint" id="reason-hint">申請者へのメールにそのまま載ります</p>
+        </div>
+        <button type="submit" class="btn btn-danger">理由を送って却下する</button>
+      </form>
+    </details>
+  </div>
+</section>
+{{else if busy $i.Status}}
+<section class="phase">
+  {{template "hops" $i}}
+  {{template "queue-note" $i}}
+  <p class="phase-text">{{if eq $i.DeleteReason "expired"}}有効期限が切れたため、自動で削除しています。{{end}}{{if queued $i}}前の処理が終わるのを待っています。{{else}}処理中です。{{end}}この画面は 5 秒ごとに状態を確かめます。</p>
+  {{if $i.LastError}}<p class="phase-sub">前回のエラー</p><pre class="errlog mono">{{$i.LastError}}</pre>{{end}}
+</section>
+{{else if .Data.RolledBack}}
+<section class="phase phase-warn" data-testid="rolled-back">
+  <p class="phase-text">プラグインの変更に失敗したため、元の組み合わせに戻しました。NetBox は変更前の構成で稼働しています。</p>
+  <p class="phase-sub">失敗の理由</p>
+  <pre class="errlog mono">{{$i.LastError}}</pre>
+</section>
+{{else if expiredDel $i}}
+<section class="phase phase-bad" data-testid="expired">
+  <p class="phase-text">有効期限（{{(expiry $i).Date}}）が切れたため、自動で削除されました。</p>
+</section>
+{{else if eq $i.Status "rejected"}}
+<section class="phase">
+  {{with $i.RejectReason}}<div class="quote"><p class="quote-label">却下の理由</p><p class="quote-body">{{.}}</p></div>{{end}}
+</section>
+{{end}}
+
+{{if showsExpiry $i}}{{template "expiry-panel" dict "I" $i "CSRF" .CSRF "Admin" true}}{{end}}
+
+<div class="cols">
+  <section class="panel">
+    <h2 class="panel-title">詳細</h2>
+    <dl class="props">
+      <div><dt>ID</dt><dd class="mono break">{{$i.ID}}</dd></div>
+      <div><dt>URL</dt><dd class="mono break">{{if and $i.URL (or (eq $i.Status "running") (eq $i.Status "updating"))}}<a href="{{$i.URL}}" target="_blank" rel="noopener noreferrer">{{$i.URL}}</a>{{else if $i.URL}}{{$i.URL}}{{else}}—{{end}}</dd></div>
+      <div><dt>所有者</dt><dd>{{$i.OwnerName}}<br><span class="mono muted">{{$i.OwnerEmail}}</span></dd></div>
+      <div><dt>NetBox の版</dt><dd class="mono">{{if $i.NetboxVersion}}{{$i.NetboxVersion}}{{else}}—{{end}}</dd></div>
+      <div><dt>イメージ</dt><dd class="mono break" data-testid="netbox-image">{{if $i.NetboxImage}}{{$i.NetboxImage}}{{else}}<span class="muted">—</span>{{end}}</dd></div>
+      <div><dt>プラグイン</dt><dd>{{if $i.Plugins}}<ul class="taglist">{{range $i.Plugins}}<li class="mono">{{.}}</li>{{end}}</ul>{{else}}<span class="muted">なし</span>{{end}}</dd></div>
+      <div><dt>申請日時</dt><dd class="mono">{{when $i.CreatedAt}}</dd></div>
+      <div><dt>更新日時</dt><dd class="mono">{{when $i.UpdatedAt}}</dd></div>
+      {{with $i.Note}}<div><dt>申請者からの連絡</dt><dd class="pre">{{.}}</dd></div>{{end}}
+      {{if and $i.LastError (ne $i.Status "failed") (not (busy $i.Status)) (not .Data.RolledBack)}}<div><dt>前回のエラー</dt><dd><pre class="errlog mono">{{$i.LastError}}</pre></dd></div>{{end}}
+    </dl>
+  </section>
+
+  <section class="panel">
+    <h2 class="panel-title">履歴</h2>
+    {{if .Data.Events}}
+    <ol class="events">
+      {{range .Data.Events}}
+      <li class="event">
+        <span class="event-time mono">{{when .CreatedAt}}</span>
+        <span class="event-body">
+          <span class="event-type">{{eventLabel .}}</span>
+          {{if .ActorRole}}<span class="event-actor">{{roleLabel .ActorRole}}</span>{{end}}
+          {{with eventDetail .Detail}}<span class="event-detail mono">{{.}}</span>{{end}}
+        </span>
+      </li>
+      {{end}}
+    </ol>
+    {{else}}<p class="muted">履歴はありません</p>{{end}}
+  </section>
+</div>
+
+{{template "delete-panel" .}}
+{{end}}

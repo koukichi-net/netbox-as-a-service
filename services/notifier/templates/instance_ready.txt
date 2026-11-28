@@ -1,0 +1,28 @@
+{{define "subject"}}NetBox が使えるようになりました（{{.netbox_id}}）{{end}}
+{{.name}} 様
+
+申請いただいた NetBox「{{.netbox_id}}」が使えるようになりました。
+次の情報でログインしてください。
+
+URL：
+{{.url}}
+
+ユーザー名：
+{{.admin_username}}
+
+初期パスワード：
+{{.admin_password}}
+
+初めてログインしたら、すぐにパスワードを変更してください。
+変更は、画面右上のユーザーメニューから行えます。
+
+このメールには初期パスワードが書かれています。パスワードを変更したあとは、このメールを削除してください。
+{{- if and .ttl_days .extend_days .extend_window_days}}
+
+この NetBox の有効期限は、使えるようになってから {{.ttl_days}} 日です。期限の {{.extend_window_days}} 日前から、ポータルで {{.extend_days}} 日ずつ延長できます。
+延長しないまま期限の日を迎えると、NetBox とデータは削除されます。削除したものは元に戻せません。
+{{- end}}
+
+--
+NetBox as a Service
+このメールは送信専用です。返信いただいてもお答えできません。

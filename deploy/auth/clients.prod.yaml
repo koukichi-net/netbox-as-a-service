@@ -1,0 +1,17 @@
+# auth（ID 基盤）に登録する OIDC のクライアント（本番）。サービスを足すときは 1 件足して auth を再起動する。
+# secret_file は compose の secrets（/run/secrets/<名前>）。値は deploy/gen-secrets.sh が作り、利用側にも同じ値を渡す。
+# redirect_uris は完全一致で照合する。
+clients:
+  - id: naas-user-portal
+    name: NetBox as a Service
+    secret_file: /run/secrets/oidc_user_portal_secret
+    redirect_uris: ["https://naas.iikanzi.com/auth/callback"]
+    post_logout_redirect_uris: ["https://naas.iikanzi.com/"]
+    required_group: ""
+  - id: naas-admin-portal
+    name: NaaS 管理
+    secret_file: /run/secrets/oidc_admin_portal_secret
+    redirect_uris: ["https://koukichi-test.snow-kardashev.ts.net:8443/auth/callback"]
+    post_logout_redirect_uris: ["https://koukichi-test.snow-kardashev.ts.net:8443/login"]
+    required_group: naas-admin
+    access_token_ttl: 8h

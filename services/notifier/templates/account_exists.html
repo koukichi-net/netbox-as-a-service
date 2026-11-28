@@ -1,0 +1,8 @@
+{{define "content"}}
+<p style="margin:0 0 16px 0;">{{.brand_name}} のアカウントの登録の依頼を受け付けましたが、このメールアドレスはすでに登録されています。<br>新しいアカウントは作っていません。</p>
+<p style="margin:0 0 16px 0;">登録済みのアカウントでログインしてください。</p>
+<p style="margin:24px 0;"><a href="{{.login_url}}" style="display:inline-block; padding:10px 22px; background-color:#1e3a5f; color:#ffffff; text-decoration:none; border-radius:4px; font-weight:bold;">ログインする</a></p>
+<p style="margin:0 0 16px 0;">パスワードを忘れた場合は、<a href="{{.reset_url}}" style="color:#1e3a5f;">パスワードの再設定</a>から新しいパスワードを設定してください。</p>
+<p style="margin:0 0 16px 0; font-size:13px; color:#4b5563;">ボタンやリンクが使えない場合は、次の URL をブラウザーで開いてください。<br>ログイン：<a href="{{.login_url}}" style="color:#1e3a5f; word-break:break-all;">{{.login_url}}</a><br>再設定：<a href="{{.reset_url}}" style="color:#1e3a5f; word-break:break-all;">{{.reset_url}}</a></p>
+<p style="margin:0;">登録を依頼していない場合は、このメールを破棄してください。アカウントは変わりません。</p>
+{{end}}

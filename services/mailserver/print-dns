@@ -1,0 +1,74 @@
+#!/bin/bash
+# 登録すべき DNS レコードを表示する。
+#   print-dns          BIND のゾーン形式（Cloudflare の「DNS レコードのインポート」にそのまま貼れる）
+#   print-dns --plain  種類・名前・値をタブ区切りで（Cloudflare の画面で 1 件ずつ入れるとき用）
+set -euo pipefail
+
+die() { echo "print-dns: $*" >&2; exit 1; }
+# shellcheck source=common.sh
+source /usr/local/lib/mailserver/common.sh
+load_env
+
+mode="${1:-zone}"
+[[ "$mode" == "zone" || "$mode" == "--plain" ]] || die "使い方: print-dns [--plain]"
+[[ -s "$DKIM_KEY" ]] || die "DKIM の鍵 $DKIM_KEY がありません。先にコンテナを一度起動してください"
+pubkey="$(openssl pkey -in "$DKIM_KEY" -pubout -outform DER 2>/dev/null | base64 -w0)"
+[[ -n "$pubkey" ]] || die "DKIM の公開鍵を取り出せません"
+
+ip="${PUBLIC_IP:-<PUBLIC_IP>}"
+[[ -z "$PUBLIC_IP" ]] && echo "print-dns: PUBLIC_IP が未設定なので <PUBLIC_IP> と表示します" >&2
+spf="v=spf1 ip4:$ip -all"
+dkim="v=DKIM1; k=rsa; p=$pubkey"
+dmarc="v=DMARC1; p=quarantine; adkim=s; aspf=r"
+IFS=. read -r o1 o2 o3 o4 <<<"${PUBLIC_IP:-0.0.0.0}"
+ptr_name="$o4.$o3.$o2.$o1.in-addr.arpa"
+
+# TXT の値を 255 バイト以下の文字列に分けて、引用符で囲んで並べる
+txt() {
+  local s="$1" out=""
+  while [[ ${#s} -gt 250 ]]; do
+    out+="\"${s:0:250}\" "
+    s="${s:250}"
+  done
+  printf '%s"%s"' "$out" "$s"
+}
+
+if [[ "$mode" == "--plain" ]]; then
+  printf '種類\t名前\t値\n'
+  printf 'A\t%s\t%s\n' "$MAIL_HOSTNAME" "$ip"
+  if [[ -n "$BOUNCE_DOMAIN" ]]; then
+    printf 'MX\t%s\t10 %s\n' "$BOUNCE_DOMAIN" "$MAIL_HOSTNAME"
+    printf 'TXT\t%s\t%s\n' "$BOUNCE_DOMAIN" "$spf"
+  fi
+  printf 'TXT\t%s\t%s\n' "$MAIL_DOMAIN" "$spf"
+  printf 'TXT\t%s\t%s\n' "$DKIM_SELECTOR._domainkey.$MAIL_DOMAIN" "$dkim"
+  printf 'TXT\t%s\t%s\n' "_dmarc.$MAIL_DOMAIN" "$dmarc"
+  printf 'PTR\t%s\t%s\n' "$ptr_name" "$MAIL_HOSTNAME"
+  exit 0
+fi
+cat <<EOF
+; NaaS mailserver の DNS レコード（BIND のゾーン形式）
+; Cloudflare の「DNS レコードのインポート」にこのまま貼り付けられます。; で始まる行は注釈で、取り込まれません。
+; A レコードはプロキシしない（DNS only）にしてください。
+;
+; ${MAIL_DOMAIN} にすでに SPF（v=spf1 で始まる TXT）がある場合は、その行を足さずに、
+; 既存の値の -all（または ~all）の前へ ip4:${ip} を加えてください。SPF は 1 つの名前に 1 つだけです。
+; ${MAIL_DOMAIN} にすでに DMARC（_dmarc の TXT）がある場合も、新しく足さずに既存の値を見直してください。
+EOF
+printf '%s.\t3600\tIN\tA\t%s\n' "$MAIL_HOSTNAME" "$ip"
+if [[ -n "$BOUNCE_DOMAIN" ]]; then
+  echo "; バウンスの受け口（エンベロープ From のドメイン ${BOUNCE_DOMAIN}）"
+  printf '%s.\t3600\tIN\tMX\t10 %s.\n' "$BOUNCE_DOMAIN" "$MAIL_HOSTNAME"
+  printf '%s.\t3600\tIN\tTXT\t%s\n' "$BOUNCE_DOMAIN" "$(txt "$spf")"
+else
+  echo "; BOUNCE_ADDRESS が未設定なので、バウンスの受け口（MX）とエンベロープ From の SPF は出していません"
+fi
+echo "; ヘッダー From のドメイン"
+printf '%s.\t3600\tIN\tTXT\t%s\n' "$MAIL_DOMAIN" "$(txt "$spf")"
+printf '%s._domainkey.%s.\t3600\tIN\tTXT\t%s\n' "$DKIM_SELECTOR" "$MAIL_DOMAIN" "$(txt "$dkim")"
+printf '_dmarc.%s.\t3600\tIN\tTXT\t%s\n' "$MAIL_DOMAIN" "$(txt "$dmarc")"
+cat <<EOF
+;
+; 逆引き（PTR）は Cloudflare ではなく、${ip} を割り当てた事業者（VPS など）の管理画面で設定します。
+; ${ptr_name}.	IN	PTR	${MAIL_HOSTNAME}.
+EOF

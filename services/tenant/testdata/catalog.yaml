@@ -1,0 +1,23 @@
+# 試験用のプラグイン一覧（本物は plugins/catalog.yaml）
+plugins:
+  - key: netbox_topology_views
+    name: Topology Views
+    package: netbox-topology-views==4.2.1
+    summary: 機器の接続をトポロジー図で表示します
+    homepage: https://github.com/netbox-community/netbox-topology-views
+    config:
+      static_image_directory: netbox_topology_views/img
+  - key: netbox_bgp
+    name: BGP
+    package: netbox-bgp==0.15.0
+    summary: BGP のピアやセッションを管理します
+    homepage: https://github.com/netbox-community/netbox-bgp
+    config: {}
+  - key: netbox_floorplan
+    name: Floorplan
+    package: netbox-floorplan-plugin==0.6.0
+    summary: ラックの配置図を描きます
+    homepage: https://github.com/netbox-community/netbox-floorplan-plugin
+  - key: netbox_unpinned
+    package: netbox-unpinned
+    summary: 版を固定していない例

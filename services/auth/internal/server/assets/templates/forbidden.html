@@ -1,0 +1,21 @@
+{{define "content"}}
+<section class="card card-narrow msg" data-testid="forbidden">
+  <p class="msg-code mono">403</p>
+  <h1 class="msg-title">このサービスを使う権限がありません</h1>
+  {{with .Client}}<div class="dest dest-bad" data-testid="client">
+    <span class="dest-label">ログイン先</span>
+    <span class="dest-main"><span class="led led-bad" aria-hidden="true"></span><span class="dest-name">{{.Name}}</span></span>
+    {{with .Host}}<span class="dest-host mono">{{.}}</span>{{end}}
+  </div>{{end}}
+  <p class="msg-body">いまログインしているアカウントには、「{{with .Client}}{{.Name}}{{end}}」を使う権限が付いていません。権限が必要な場合は、サービスの管理者に依頼してください。</p>
+  <p class="msg-addr mono">{{.Viewer.Email}}</p>
+  <div class="actions">
+    <form method="post" action="/logout" class="inline">
+      {{template "csrf" .}}
+      <input type="hidden" name="next" value="{{.Data.Next}}">
+      <button type="submit" class="btn btn-primary">別のアカウントでログイン</button>
+    </form>
+    <a class="btn btn-quiet" href="/account">アカウントを開く</a>
+  </div>
+</section>
+{{end}}

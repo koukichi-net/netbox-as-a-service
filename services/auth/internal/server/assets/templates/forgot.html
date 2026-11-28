@@ -1,0 +1,16 @@
+{{define "content"}}
+<section class="card card-narrow">
+  <h1 class="card-title">パスワードの再設定</h1>
+  <p class="card-lead">登録したメールアドレスに、新しいパスワードを決めるためのリンクを送ります。</p>
+  <form method="post" action="/forgot" class="form" novalidate>
+    {{template "csrf" .}}
+    <div class="field">
+      <label for="email">メールアドレス</label>
+      <input id="email" name="email" type="email" autocomplete="email" required value="{{.Form.Get "email"}}"{{if .Form.Err "email"}} aria-invalid="true" aria-describedby="email-error"{{end}}>
+      {{with .Form.Err "email"}}<p class="field-error" id="email-error">{{.}}</p>{{end}}
+    </div>
+    <button type="submit" class="btn btn-primary btn-block">リンクを送る</button>
+  </form>
+  <p class="card-foot"><a href="/login">ログイン画面に戻る</a></p>
+</section>
+{{end}}

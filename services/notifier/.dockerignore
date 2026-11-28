@@ -1,0 +1,4 @@
+integration/
+Makefile
+*.md
+.git

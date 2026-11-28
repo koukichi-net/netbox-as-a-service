@@ -1,0 +1,14 @@
+{
+  "name": "naas-auth-visual",
+  "private": true,
+  "type": "module",
+  "description": "auth（ID 基盤）のブラウザー試験（パスキー）と全画面の撮影。Docker で MySQL と auth のコンテナを立てて行う",
+  "scripts": {
+    "test": "node run.mjs test",
+    "shoot": "node run.mjs shoot",
+    "all": "node run.mjs all"
+  },
+  "devDependencies": {
+    "playwright": "1.65.1"
+  }
+}

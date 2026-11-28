@@ -1,0 +1,16 @@
+{{define "content"}}
+<p style="margin:0 0 16px 0;">{{.name}} 様</p>
+<p style="margin:0 0 16px 0;">{{.brand_name}} のアカウントで、次のパスキーが{{if eq .action "added"}}追加{{else}}削除{{end}}されました。</p>
+<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="width:100%; border-collapse:collapse; margin:0 0 20px 0;">
+<tr>
+<th align="left" style="width:150px; padding:8px 12px; background-color:#f3f4f6; border:1px solid #d9dde3; font-weight:normal; color:#4b5563;">パスキーの名前</th>
+<td style="padding:8px 12px; border:1px solid #d9dde3; word-break:break-all;">{{.passkey_name}}</td>
+</tr>
+</table>
+<p style="margin:0 0 16px 0;">ご自身で操作した場合は、このメールへの対応は不要です。</p>
+<p style="margin:0 0 16px 0; padding:12px 16px; background-color:#fdf6e3; border-left:3px solid #b7791f;">心当たりがない場合は、第三者がアカウントを操作した可能性があります。<br>すぐにパスワードを変更し、アカウントの画面で{{if eq .action "added"}}見覚えのないパスキーを削除してください{{else}}登録されているパスキーを確認してください{{end}}。</p>
+{{- if .account_url}}
+<p style="margin:24px 0 0 0;"><a href="{{.account_url}}" style="display:inline-block; padding:10px 22px; background-color:#1e3a5f; color:#ffffff; text-decoration:none; border-radius:4px; font-weight:bold;">アカウントを開く</a></p>
+<p style="margin:16px 0 0 0; font-size:13px; color:#4b5563;">ボタンが使えない場合は、次の URL をブラウザーで開いてください。<br><a href="{{.account_url}}" style="color:#1e3a5f; word-break:break-all;">{{.account_url}}</a></p>
+{{- end}}
+{{end}}

@@ -1,0 +1,16 @@
+# auth（ID 基盤）に登録する OIDC のクライアント（開発）。サービスを足すときは 1 件足して auth を再起動する。
+# secret_file は compose の secrets（/run/secrets/<名前>）。値は deploy/gen-secrets.sh が作り、利用側にも同じ値を渡す。
+clients:
+  - id: naas-user-portal
+    name: NetBox as a Service
+    secret_file: /run/secrets/oidc_user_portal_secret
+    redirect_uris: ["http://naas.localhost:8080/auth/callback"]
+    post_logout_redirect_uris: ["http://naas.localhost:8080/"]
+    required_group: ""
+  - id: naas-admin-portal
+    name: NaaS 管理
+    secret_file: /run/secrets/oidc_admin_portal_secret
+    redirect_uris: ["http://naas.localhost:8081/auth/callback"]
+    post_logout_redirect_uris: ["http://naas.localhost:8081/login"]
+    required_group: naas-admin
+    access_token_ttl: 8h

@@ -1,0 +1,29 @@
+# 秘密の値（deploy/gen-secrets.sh が作る。本番の Cloudflare のトークンも secrets/ に置く）
+secrets/
+*.pem
+*.key
+.env
+.env.*
+!.env.example
+# 本番の設定（deploy/env/prod.env.example を写して作る）
+deploy/env/prod.env
+
+# Node（e2e と画面の試験）
+node_modules/
+
+# 試験の生成物。スクリーンショット（e2e/screenshots、services/*/visual/screenshots*）は残す
+e2e/test-results/
+e2e/playwright-report/
+services/mailserver/test/out/
+coverage.out
+*.test
+
+# ビルドの生成物
+bin/
+dist/
+
+.DS_Store
+
+# ビルドしたバイナリ
+services/auth/auth
+services/*/bin/

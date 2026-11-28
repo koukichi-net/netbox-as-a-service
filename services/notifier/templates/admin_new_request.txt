@@ -1,0 +1,13 @@
+{{define "subject"}}新しい NetBox の申請があります（{{.netbox_id}}）{{end}}
+新しい NetBox の作成の申請が届きました。
+
+NetBox ID：{{.netbox_id}}
+申請者：{{.requester_email}}
+
+次の管理画面で内容を確認し、承認するか却下してください。
+
+{{.admin_url}}
+
+--
+NetBox as a Service
+このメールは送信専用です。返信いただいてもお答えできません。

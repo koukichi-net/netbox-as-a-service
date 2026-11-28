@@ -1,0 +1,82 @@
+# 共有基盤の本番用（プロジェクト名 platform）。
+#   80    web（https へ転送）       443   websecure（利用者、ID 基盤、テナント）
+#   8443  admin（管理者ポータル。ホストのファイアウォールで tailscale0 からだけ通す）
+#   25    mailserver（PUBLIC_IP。バウンスの受け口）
+services:
+  traefik:
+    # IPv4 だけで待つ。IPv6 の接続は docker-proxy を通って送信元が網のゲートウェイに変わり、
+    # 回数の上限や ipAllowList が正しく効かないため（公開 DNS にも AAAA は載せない）
+    ports:
+      - "0.0.0.0:80:80"
+      - "0.0.0.0:443:443"
+      - "0.0.0.0:8443:8443"
+    environment:
+      # エントリーポイント。web は https へ転送し、websecure と admin は TLS だけ
+      TRAEFIK_ENTRYPOINTS_WEB_ADDRESS: ":80"
+      TRAEFIK_ENTRYPOINTS_WEB_HTTP_REDIRECTIONS_ENTRYPOINT_TO: websecure
+      TRAEFIK_ENTRYPOINTS_WEB_HTTP_REDIRECTIONS_ENTRYPOINT_SCHEME: https
+      TRAEFIK_ENTRYPOINTS_WEB_HTTP_ALIASHEADERSSTRATEGY: delete
+      TRAEFIK_ENTRYPOINTS_WEBSECURE_ADDRESS: ":443"
+      TRAEFIK_ENTRYPOINTS_WEBSECURE_HTTP_TLS: "true"
+      TRAEFIK_ENTRYPOINTS_WEBSECURE_HTTP_ALIASHEADERSSTRATEGY: delete
+      TRAEFIK_ENTRYPOINTS_ADMIN_ADDRESS: ":8443"
+      TRAEFIK_ENTRYPOINTS_ADMIN_HTTP_TLS: "true"
+      TRAEFIK_ENTRYPOINTS_ADMIN_HTTP_ALIASHEADERSSTRATEGY: delete
+      # X_Forwarded_For のように、Traefik が付けるヘッダーと同じ意味に読まれうる名前のヘッダーは消す（WSGI の NetBox を守る）
+      # 証明書リゾルバー le：Let's Encrypt（DNS-01、Cloudflare）。ドメインは各サービスのルーターの tls.domains で決まる
+      TRAEFIK_CERTIFICATESRESOLVERS_LE_ACME_EMAIL: ${ACME_EMAIL:?ACME_EMAIL を prod.env に書いてください}
+      TRAEFIK_CERTIFICATESRESOLVERS_LE_ACME_STORAGE: /letsencrypt/acme.json
+      TRAEFIK_CERTIFICATESRESOLVERS_LE_ACME_DNSCHALLENGE_PROVIDER: cloudflare
+      TRAEFIK_CERTIFICATESRESOLVERS_LE_ACME_DNSCHALLENGE_RESOLVERS: 1.1.1.1:53,1.0.0.1:53
+      # 証明書リゾルバー tailscale：*.ts.net の証明書をホストの tailscaled から取る（tailnet で HTTPS 証明書を有効にしておく）
+      TRAEFIK_CERTIFICATESRESOLVERS_TAILSCALE_TAILSCALE: "true"
+      # Cloudflare の API トークン（lego は *_FILE を読む）
+      CF_DNS_API_TOKEN_FILE: /run/secrets/cf_dns_api_token
+    secrets: [cf_dns_api_token]
+    volumes:
+      - letsencrypt:/letsencrypt
+      # Tailscale の証明書は、ホストの tailscaled からソケット経由で取る
+      - /var/run/tailscale/tailscaled.sock:/var/run/tailscale/tailscaled.sock
+
+  mailserver:
+    build: ../services/mailserver
+    image: platform-mailserver:local
+    restart: unless-stopped
+    hostname: mail
+    stop_grace_period: 30s
+    mem_limit: 256m
+    environment:
+      MAIL_DOMAIN: ${MAIL_DOMAIN:?MAIL_DOMAIN を prod.env に書いてください}
+      MAIL_HOSTNAME: ${MAIL_HOSTNAME:?}
+      BOUNCE_ADDRESS: ${BOUNCE_ADDRESS:?}
+      DKIM_SELECTOR: ${DKIM_SELECTOR:-naas1}
+      # 中継を許すのは mail 網に固定したアドレスの /32 だけ（網全体にするとゲートウェイ経由でオープンリレーになる）
+      RELAY_NETWORKS: ${RELAY_NETWORKS:?}
+      PUBLIC_IP: ${PUBLIC_IP:?}
+    ports:
+      - "${PUBLIC_IP}:25:25"   # バウンスの受け口（IPv4 だけ）
+    volumes:
+      - dkim-keys:/var/lib/dkim
+      - postfix-spool:/var/spool/postfix
+    networks:
+      mail:
+        ipv4_address: 198.18.19.2
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/healthcheck"]
+      interval: 15s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "5" }
+
+volumes:
+  letsencrypt:
+  dkim-keys:
+  postfix-spool:
+
+secrets:
+  # Cloudflare の API トークン（Zone:DNS:Edit。対象は iikanzi.com だけ）。手で置く（docs/operations.md）
+  cf_dns_api_token:
+    file: ../secrets/cf_dns_api_token

@@ -1,0 +1,10 @@
+{{define "content"}}
+<section class="card card-narrow msg" data-testid="message" data-code="{{.Data.Code}}">
+  {{if ge .Data.Status 400}}<p class="msg-code mono">{{.Data.Status}}</p>{{end}}
+  <h1 class="msg-title">{{.Title}}</h1>
+  {{range .Data.Body}}<p class="msg-body">{{.}}</p>{{end}}
+  {{with .Data.Address}}<p class="msg-addr mono">{{.}}</p>{{end}}
+  {{with .Data.Detail}}<details class="msg-detail"><summary>サービスの管理者向けの詳細</summary><pre class="errlog mono">{{.}}</pre></details>{{end}}
+  {{if .Data.Links}}<p class="actions">{{range $i, $l := .Data.Links}}<a class="btn {{if eq $i 0}}btn-primary{{else}}btn-quiet{{end}}" href="{{$l.Href}}">{{$l.Label}}</a>{{end}}</p>{{end}}
+</section>
+{{end}}

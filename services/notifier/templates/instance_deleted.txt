@@ -1,0 +1,10 @@
+{{define "subject"}}NetBox を削除しました（{{.netbox_id}}）{{end}}
+{{.name}} 様
+
+NetBox「{{.netbox_id}}」を削除しました。保存されていたデータも、すべて削除しています。
+
+ご利用いただき、ありがとうございました。
+
+--
+NetBox as a Service
+このメールは送信専用です。返信いただいてもお答えできません。

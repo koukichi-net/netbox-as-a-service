@@ -1,0 +1,76 @@
+{{define "content"}}
+<section class="hero">
+  <div class="hero-text">
+    <h1 class="hero-title">自分専用の <span class="nowrap">NetBox を、</span><br class="br-wide">サーバーを用意せずに使えます</h1>
+    <p class="hero-sub">NetBox ID を決めて申請すると、運営の承認後に <span class="mono nowrap">&lt;ID&gt;.{{.BaseDomain}}</span> で NetBox が動き始めます。IP アドレスやラック、配線の管理をすぐに始められます。</p>
+    <div class="hero-actions">
+      {{if .Viewer}}
+        <a class="btn btn-primary btn-lg" href="/instances">インスタンスの一覧へ</a>
+        <a class="btn btn-quiet btn-lg" href="/instances/new">新しく申請する</a>
+      {{else}}
+        <a class="btn btn-primary btn-lg" href="{{.IDURL}}/signup">アカウントを作る</a>
+        <a class="btn btn-quiet btn-lg" href="/login">ログイン</a>
+      {{end}}
+    </div>
+  </div>
+
+  <figure class="preview" aria-label="インスタンスの一覧の例">
+    <div class="preview-bar"><span class="mono">インスタンス</span></div>
+    <ul class="preview-list">
+      <li class="preview-row is-main">
+        <span class="state state-ok"><span class="led led-ok" aria-hidden="true"></span>稼働中</span>
+        <span class="fqdn"><span class="fqdn-id">lab-tokyo</span><span class="fqdn-dom">.{{.BaseDomain}}</span></span>
+        <span class="preview-meta mono">v4.3.2</span>
+      </li>
+      <li class="preview-row">
+        <span class="state state-busy"><span class="led led-busy" aria-hidden="true"></span>構築中</span>
+        <span class="fqdn"><span class="fqdn-id">dc-osaka</span><span class="fqdn-dom">.{{.BaseDomain}}</span></span>
+        <span class="preview-meta mono">—</span>
+      </li>
+      <li class="preview-row">
+        <span class="state state-wait"><span class="led led-wait" aria-hidden="true"></span>承認待ち</span>
+        <span class="fqdn"><span class="fqdn-id">home-net</span><span class="fqdn-dom">.{{.BaseDomain}}</span></span>
+        <span class="preview-meta mono">—</span>
+      </li>
+    </ul>
+    <div class="preview-detail">
+      <p class="preview-label">URL</p>
+      <p class="preview-url mono">https://lab-tokyo.{{.BaseDomain}}/</p>
+      <p class="preview-note">ユーザー名 <span class="mono">admin</span>　初期パスワードはメールで届きます</p>
+    </div>
+  </figure>
+</section>
+
+<section class="section">
+  <h2 class="section-title">使い始めるまで</h2>
+  <ol class="hops hops-intro">
+    <li class="hop">
+      <span class="hop-no mono">1</span>
+      <div><p class="hop-title">アカウントを作る</p><p class="hop-text">メールアドレスを確認すると申請できるようになります。ログインにはパスキーも使えます。</p></div>
+    </li>
+    <li class="hop">
+      <span class="hop-no mono">2</span>
+      <div><p class="hop-title">NetBox ID とプラグインを選んで申請する</p><p class="hop-text">ID がそのままホスト名になります。プラグインは一覧から選べ、あとから変えられます。</p></div>
+    </li>
+    <li class="hop">
+      <span class="hop-no mono">3</span>
+      <div><p class="hop-title">承認されたら構築が始まる</p><p class="hop-text">数分で使えるようになり、URL と初期パスワードをメールでお知らせします。有効期限があり、期限が近づいたらメールでお知らせします。延長は画面からできます。</p></div>
+    </li>
+  </ol>
+</section>
+
+<section class="section facts">
+  <div class="fact">
+    <h3 class="fact-title">利用者ごとに分けた環境</h3>
+    <p>NetBox、PostgreSQL、Valkey を 1 組ずつ動かします。ほかの利用者とデータベースを共有しません。</p>
+  </div>
+  <div class="fact">
+    <h3 class="fact-title">管理者アカウント付き</h3>
+    <p>NetBox の <span class="mono">admin</span> ユーザーを作ってお渡しします。ユーザーや権限の設定はご自身で行えます。</p>
+  </div>
+  <div class="fact">
+    <h3 class="fact-title">プラグインはあとから変更可</h3>
+    <p>稼働中でも、画面からプラグインを足したり外したりできます。</p>
+  </div>
+</section>
+{{end}}

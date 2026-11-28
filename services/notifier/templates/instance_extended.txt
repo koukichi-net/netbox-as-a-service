@@ -1,0 +1,13 @@
+{{define "subject"}}NetBox の有効期限を延長しました（{{.netbox_id}}）{{end}}
+{{.name}} 様
+
+NetBox「{{.netbox_id}}」の有効期限を延長しました。
+
+新しい有効期限：
+{{.expires_at}}
+
+引き続きご利用ください。
+
+--
+NetBox as a Service
+このメールは送信専用です。返信いただいてもお答えできません。

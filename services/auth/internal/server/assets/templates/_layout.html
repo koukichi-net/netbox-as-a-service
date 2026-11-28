@@ -1,0 +1,60 @@
+{{define "layout"}}<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="referrer" content="same-origin">
+<title>{{if .Title}}{{.Title}} · {{end}}{{.Brand}}</title>
+<link rel="icon" href="{{asset "icon.svg"}}" type="image/svg+xml">
+<link rel="stylesheet" href="{{asset "css/app.css"}}">
+<script src="{{asset "js/app.js"}}" defer></script>
+</head>
+<body data-csrf="{{.CSRF}}">
+<a class="skip" href="#main">本文へ移動</a>
+<header class="topbar">
+  <div class="topbar-in">
+    <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"></span><span class="brand-name">{{.Brand}}</span></a>
+    <nav class="topnav" aria-label="メイン">
+      {{if .Viewer}}
+        <a href="/account"{{if eq .Nav "account"}} aria-current="page"{{end}}>アカウント</a>
+        <form method="post" action="/logout" class="inline">{{template "csrf" .}}<button type="submit" class="linklike">ログアウト</button></form>
+      {{else}}
+        <a href="/login"{{if eq .Nav "login"}} aria-current="page"{{end}}>ログイン</a>
+        <a class="btn btn-primary btn-sm" href="/signup"{{if eq .Nav "signup"}} aria-current="page"{{end}}>アカウントを作る</a>
+      {{end}}
+    </nav>
+  </div>
+</header>
+<main id="main" class="main{{if ne .Nav "account"}} main-auth{{end}}">
+  {{template "flash" .}}
+  {{template "content" .}}
+</main>
+<footer class="footer">
+  <div class="footer-in">
+    <span>{{.Brand}}</span>
+    <span>ログインとアカウントの管理</span>
+  </div>
+</footer>
+</body>
+</html>{{end}}
+
+{{define "flash"}}{{with .Flash}}<div class="flash flash-{{.Kind}}" role="status" data-testid="flash" data-flash="{{.Code}}"><span class="led led-{{if eq .Kind "error"}}bad{{else}}ok{{end}}" aria-hidden="true"></span>{{.Text}}</div>{{end}}{{end}}
+
+{{define "csrf"}}<input type="hidden" name="csrf" value="{{.CSRF}}">{{end}}
+
+{{define "form-message"}}{{with .Form}}{{if .Message}}<div class="notice notice-bad" role="alert" data-testid="form-message" data-code="{{.Code}}"><span class="led led-bad" aria-hidden="true"></span><div>{{.Message}}{{if eq .Hint "resend"}} <a href="/verify/resend">確認メールを送り直す</a>{{end}}</div></div>{{end}}{{end}}{{end}}
+
+{{/* ログイン先のサービス。利用側から来たときだけ出す */}}
+{{define "client"}}{{with .Client}}<div class="dest" data-testid="client">
+  <span class="dest-label">ログイン先</span>
+  <span class="dest-main"><span class="led led-ok" aria-hidden="true"></span><span class="dest-name">{{.Name}}</span></span>
+  {{with .Host}}<span class="dest-host mono">{{.}}</span>{{end}}
+</div>{{end}}{{end}}
+
+{{/* パスキーの操作の結果を出す場所 */}}
+{{define "passkey-status"}}<p class="pk-status" data-passkey-status role="status" aria-live="polite" hidden></p>{{end}}
+
+{{define "icon-key"}}<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="15" r="4"/><path d="m10.85 12.15 8.65-8.65"/><path d="m18 5 2 2"/><path d="m15 8 2 2"/></svg>{{end}}
+{{define "icon-plus"}}<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg>{{end}}
+{{define "icon-back"}}<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>{{end}}

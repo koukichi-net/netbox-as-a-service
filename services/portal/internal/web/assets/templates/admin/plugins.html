@@ -1,0 +1,25 @@
+{{define "content"}}
+<div class="page-head">
+  <h1 class="page-title">プラグイン <span class="page-count mono">{{len .Data.Items}}</span></h1>
+</div>
+<p class="page-lead">申請画面で選べるプラグインの一覧です。内容は <span class="mono">PLUGIN_CATALOG_FILE</span> で決まり、tenant の起動時に読み込まれます。</p>
+{{if .Data.Items}}
+<div class="table-wrap">
+<table class="table">
+  <thead><tr><th scope="col">名前</th><th scope="col">キー</th><th scope="col">版</th><th scope="col">説明</th></tr></thead>
+  <tbody>
+  {{range .Data.Items}}
+  <tr>
+    <td class="nowrap">{{if .Homepage}}<a href="{{.Homepage}}" target="_blank" rel="noopener noreferrer">{{.Name}}</a>{{else}}{{.Name}}{{end}}</td>
+    <td class="mono">{{.Key}}</td>
+    <td class="mono nowrap">{{.Version}}</td>
+    <td class="cell-wide">{{.Summary}}</td>
+  </tr>
+  {{end}}
+  </tbody>
+</table>
+</div>
+{{else}}
+<section class="empty"><h2 class="empty-title">プラグインは登録されていません</h2></section>
+{{end}}
+{{end}}

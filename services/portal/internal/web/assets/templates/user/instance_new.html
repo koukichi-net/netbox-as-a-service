@@ -1,0 +1,82 @@
+{{define "content"}}
+<nav class="crumbs" aria-label="現在地"><a href="/instances">{{template "icon-back"}}インスタンス</a></nav>
+<div class="page-head">
+  <h1 class="page-title">NetBox を申請する</h1>
+</div>
+
+<div class="new-layout">
+<div>
+{{template "form-message" .}}
+<form method="post" action="/instances/new" class="form form-wide" novalidate>
+  {{template "csrf" .}}
+
+  <section class="panel">
+    <div class="field">
+      <label for="netbox_id">NetBox ID</label>
+      <input id="netbox_id" name="netbox_id" type="text" class="mono input-id" required minlength="3" maxlength="30"
+        autocomplete="off" autocapitalize="off" spellcheck="false" inputmode="url" pattern="[a-z0-9]+(-[a-z0-9]+)*"
+        value="{{.Form.Get "netbox_id"}}" data-check-url="/api/netbox-ids/"
+        aria-describedby="netbox_id-preview netbox_id-hint{{if .Form.Err "netbox_id"}} netbox_id-error{{end}}"{{if .Form.Err "netbox_id"}} aria-invalid="true"{{end}}>
+      <p class="id-preview" id="netbox_id-preview"><span class="fqdn"><span class="fqdn-id" data-preview-id data-placeholder="&lt;ID&gt;">{{with .Form.Get "netbox_id"}}{{.}}{{else}}&lt;ID&gt;{{end}}</span><span class="fqdn-dom">.{{.BaseDomain}}</span></span></p>
+      <p class="id-check" id="netbox_id-check" role="status" aria-live="polite" data-state="idle"
+        data-msg-checking="確かめています"
+        data-msg-available="使えます"
+        data-msg-invalid_format="小文字の英数字とハイフンで 3〜30 文字にしてください。先頭と末尾は英数字で、ハイフンは続けられません"
+        data-msg-reserved="この名前はサービスで使うため予約されています。別の名前にしてください"
+        data-msg-taken="この NetBox ID はすでに使われています"
+        data-msg-error="いまは確かめられません。申請時にもう一度確かめます"><span class="led" aria-hidden="true"></span><span data-check-text></span></p>
+      {{with .Form.Err "netbox_id"}}<p class="field-error" id="netbox_id-error">{{.}}</p>{{end}}
+      <p class="hint" id="netbox_id-hint">ホスト名になります。小文字の英数字とハイフンで 3〜30 文字。あとから変えられません。</p>
+    </div>
+  </section>
+
+  <section class="panel">
+    <fieldset class="field">
+      <legend>プラグイン <span class="legend-sub">任意・あとから変更できます</span></legend>
+      {{if .Data.Plugins}}
+      <div class="plugins">
+        {{range .Data.Plugins}}
+        <label class="plugin">
+          <input type="checkbox" name="plugins" value="{{.Key}}"{{if $.Form.Has "plugins" .Key}} checked{{end}}>
+          <span class="plugin-body">
+            <span class="plugin-head"><span class="plugin-name">{{.Name}}</span><span class="plugin-ver mono">{{.Version}}</span></span>
+            <span class="plugin-sum">{{.Summary}}</span>
+            <span class="plugin-key mono">{{.Key}}</span>
+          </span>
+        </label>
+        {{end}}
+      </div>
+      {{else}}
+      <p class="hint">選べるプラグインはいまありません。</p>
+      {{end}}
+      {{with .Form.Err "plugins"}}<p class="field-error" data-testid="plugins-error">{{.}}</p>{{end}}
+    </fieldset>
+  </section>
+
+  <section class="panel">
+    <div class="field">
+      <label for="note">運営への連絡 <span class="legend-sub">任意</span></label>
+      <textarea id="note" name="note" rows="3" maxlength="500" aria-describedby="note-hint{{if .Form.Err "note"}} note-error{{end}}"{{if .Form.Err "note"}} aria-invalid="true"{{end}}>{{.Form.Get "note"}}</textarea>
+      <p class="hint" id="note-hint">用途など、承認の参考になることがあれば書いてください。500 文字まで。</p>
+      {{with .Form.Err "note"}}<p class="field-error" id="note-error">{{.}}</p>{{end}}
+    </div>
+  </section>
+
+  <div class="actions actions-end">
+    <a class="btn btn-quiet" href="/instances">キャンセル</a>
+    <button type="submit" class="btn btn-primary">申請する</button>
+  </div>
+</form>
+</div>
+<aside class="aside" aria-label="申請のあと">
+  <h2 class="aside-title">申請のあと</h2>
+  <ol class="aside-steps">
+    <li>運営が申請の内容を確認します</li>
+    <li>承認されると構築が始まります。数分かかります</li>
+    <li>使えるようになったら、URL と初期パスワードをメールでお知らせします</li>
+  </ol>
+  <p class="aside-note">NetBox には有効期限があります。期限が近づいたらメールでお知らせし、インスタンスの画面から延長できます。</p>
+  <p class="aside-note">却下された場合は、理由をメールでお知らせします。</p>
+</aside>
+</div>
+{{end}}

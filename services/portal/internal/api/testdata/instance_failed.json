@@ -1,0 +1,33 @@
+{
+  "_comment": "tenant の GET /v1/instances/{id} の応答の見本（services/tenant/internal/service/types.go の Instance と同じ項目・同じ形。failed で、プラグインの変更に失敗したもの）",
+  "instance": {
+    "id": "01JX7Q2W3E4R5T6Y7U8I9O0P1A",
+    "netbox_id": "lab-tokyo",
+    "fqdn": "lab-tokyo.naas.iikanzi.com",
+    "url": "https://lab-tokyo.naas.iikanzi.com",
+    "owner_id": "01JX7Q00000000000000000001",
+    "owner_email": "sato@example.net",
+    "owner_name": "佐藤 健",
+    "status": "failed",
+    "plugins": ["netbox_topology_views", "netbox_bgp"],
+    "note": "検証ラボで使います",
+    "reject_reason": null,
+    "netbox_version": "4.3.2",
+    "netbox_image": "naas-netbox:4.3.2-0123456789ab",
+    "last_error": "reconfigure: netbox did not become healthy within 15m0s",
+    "approved_by": "01JX7Q00000000000000000009",
+    "created_at": "2026-10-01T03:04:05Z",
+    "updated_at": "2026-11-20T08:09:10Z",
+    "deleted_at": null,
+    "queue_position": null,
+    "failed_job_type": "reconfigure",
+    "expires_at": "2026-12-01T03:20:00Z",
+    "extendable": true,
+    "extendable_from": "2026-11-21T03:20:00Z",
+    "ttl_days": 60,
+    "extend_days": 30,
+    "extend_window_days": 10,
+    "delete_reason": null,
+    "last_rollback_at": "2026-11-10T01:02:03Z"
+  }
+}

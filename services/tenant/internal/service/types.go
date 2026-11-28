@@ -1,0 +1,154 @@
+package service
+
+import (
+	"crypto/rand"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"sync"
+	"time"
+
+	"github.com/oklog/ulid/v2"
+
+	"github.com/koukichi-net/netbox-as-a-service/services/tenant/internal/state"
+)
+
+// Timestamp は RFC 3339（UTC、秒まで）で JSON にする時刻。
+type Timestamp struct{ time.Time }
+
+func (t Timestamp) MarshalJSON() ([]byte, error) {
+	return json.Marshal(t.UTC().Format(time.RFC3339))
+}
+
+func ts(t time.Time) Timestamp { return Timestamp{t} }
+
+func tsPtr(t *time.Time) *Timestamp {
+	if t == nil {
+		return nil
+	}
+	return &Timestamp{*t}
+}
+
+type Instance struct {
+	ID            string       `json:"id"`
+	NetboxID      string       `json:"netbox_id"`
+	FQDN          string       `json:"fqdn"`
+	URL           string       `json:"url"`
+	OwnerID       string       `json:"owner_id"`
+	OwnerEmail    string       `json:"owner_email"`
+	OwnerName     string       `json:"owner_name"`
+	Status        state.Status `json:"status"`
+	Plugins       []string     `json:"plugins"`
+	Note          string       `json:"note"`
+	RejectReason  *string      `json:"reject_reason"`
+	NetboxVersion *string      `json:"netbox_version"`
+	NetboxImage   *string      `json:"netbox_image"`
+	LastError     *string      `json:"last_error"`
+	ApprovedBy    *string      `json:"approved_by"`
+	CreatedAt     Timestamp    `json:"created_at"`
+	UpdatedAt     Timestamp    `json:"updated_at"`
+	DeletedAt     *Timestamp   `json:"deleted_at"`
+	QueuePosition *int         `json:"queue_position"` // queued のジョブの待ち順（先頭が 1）。なければ null
+	// FailedJobType は failed のとき、最後に失敗したジョブの種類（provision / reconfigure / destroy）。それ以外は null
+	FailedJobType *state.JobType `json:"failed_job_type"`
+
+	// 有効期限。expires_at は最初の構築の完了時に決まる（それまでは null）
+	ExpiresAt        *Timestamp `json:"expires_at"`
+	Extendable       bool       `json:"extendable"`         // いま所有者が延長できるか
+	ExtendableFrom   *Timestamp `json:"extendable_from"`    // 所有者が延長できるようになる時刻（expires_at - EXTEND_WINDOW_DAYS）
+	TTLDays          int        `json:"ttl_days"`           // 設定値（provisioner が instance_ready に使う）
+	ExtendDays       int        `json:"extend_days"`        // 同上
+	ExtendWindowDays int        `json:"extend_window_days"` // 同上
+
+	DeleteReason   *string    `json:"delete_reason"`    // user / admin / expired / withdrawn（削除していなければ null）
+	LastRollbackAt *Timestamp `json:"last_rollback_at"` // reconfigure を最後に巻き戻した時刻（次の reconfigure の成功で null）
+
+	// API には出さない列
+	PreviousPlugins   []string `json:"-"` // プラグイン変更前の組み合わせ（reconfigure の巻き戻し用）
+	LastFailedJobID   *string  `json:"-"` // 再試行の戻り先を決める
+	ExpiryNoticeStage int      `json:"-"` // 送った期限の通知（残り日数のしきい値。0 は未通知）
+}
+
+type Event struct {
+	ID         string          `json:"id"`
+	InstanceID string          `json:"instance_id"`
+	ActorID    *string         `json:"actor_id"`
+	ActorRole  string          `json:"actor_role"`
+	Type       string          `json:"type"`
+	Detail     json.RawMessage `json:"detail"`
+	CreatedAt  Timestamp       `json:"created_at"`
+}
+
+// Job は claim の応答（design.md 5 章の job）。
+type Job struct {
+	ID       string        `json:"id"`
+	Type     state.JobType `json:"type"`
+	Attempts int           `json:"attempts"`
+	LeaseID  string        `json:"lease_id"`
+	Instance *Instance     `json:"instance"`
+
+	status     string
+	instanceID string
+}
+
+// 履歴に残す操作者の役割
+const (
+	RoleUser   = "user"
+	RoleAdmin  = "admin"
+	RoleSystem = "system" // provisioner などのワーカー
+)
+
+type Actor struct {
+	ID   string
+	Role string
+}
+
+// Error は API の利用者に返すエラー。httpapi がそのまま JSON にする。
+type Error struct {
+	Status  int
+	Code    string
+	Message string
+	Fields  map[string]string
+	cause   error // errors.Is で原因を判定するため（例 state.ErrInvalidTransition）
+}
+
+func (e *Error) Error() string { return fmt.Sprintf("%s: %s", e.Code, e.Message) }
+
+func (e *Error) Unwrap() error { return e.cause }
+
+func errNotFound(what string) error {
+	return &Error{Status: http.StatusNotFound, Code: "not_found", Message: what + "が見つかりません"}
+}
+
+func errValidation(fields map[string]string) error {
+	return &Error{Status: http.StatusUnprocessableEntity, Code: "validation_failed", Message: "入力に誤りがあります", Fields: fields}
+}
+
+// errInvalidState は状態に合わない操作。原因が状態遷移のときは state.ErrInvalidTransition を包む。
+func errInvalidState(msg string, cause error) error {
+	return &Error{Status: http.StatusConflict, Code: "invalid_state", Message: msg, cause: cause}
+}
+
+func errForbidden(msg string) error {
+	return &Error{Status: http.StatusForbidden, Code: "forbidden", Message: msg}
+}
+
+// idGen は ULID を作る。同じミリ秒の中でも単調に増えるので、作った順に並べられる。
+type idGen struct {
+	mu      sync.Mutex
+	entropy *ulid.MonotonicEntropy
+}
+
+func newIDGen() *idGen { return &idGen{entropy: ulid.Monotonic(rand.Reader, 0)} }
+
+func (g *idGen) New(t time.Time) string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	id, err := ulid.New(ulid.Timestamp(t), g.entropy)
+	if err != nil {
+		// 同じミリ秒で使い切ったときなど。新しい乱数源でやり直す
+		g.entropy = ulid.Monotonic(rand.Reader, 0)
+		id = ulid.MustNew(ulid.Timestamp(t), g.entropy)
+	}
+	return id.String()
+}

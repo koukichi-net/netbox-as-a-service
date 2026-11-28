@@ -1,0 +1,22 @@
+# 本番用（プロジェクト名 naas）。TLS は platform の Traefik が終端する。
+#   利用者     https://naas.iikanzi.com
+#   ID 基盤    https://id.iikanzi.com
+#   管理者     https://koukichi-test.snow-kardashev.ts.net:8443（Tailscale からだけ）
+#   テナント   https://<id>.naas.iikanzi.com
+services:
+  traefik-config:
+    environment:
+      NAAS_TRAEFIK_FILE: naas.prod.yml
+      ADMIN_HOST: ${ADMIN_HOST:?}
+      # 必須で既定値なし。Tailscale の範囲（100.64.0.0/10,fd7a:115c:a1e0::/48）
+      ADMIN_ALLOW_CIDRS: ${ADMIN_ALLOW_CIDRS:?ADMIN_ALLOW_CIDRS を prod.env に書いてください}
+
+  auth:
+    volumes:
+      - ./deploy/auth/clients.prod.yaml:/etc/auth/clients.yaml:ro
+
+  provisioner:
+    environment:
+      TRAEFIK_ENTRYPOINT: websecure
+      TRAEFIK_TLS: "true"
+      TRAEFIK_PROBE_URL: https://traefik:443

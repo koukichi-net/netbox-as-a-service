@@ -1,0 +1,13 @@
+{{define "content"}}
+<section class="card card-narrow msg">
+  <h1 class="msg-title">ログアウトしますか</h1>
+  <p class="msg-body">この端末で {{.Brand}} からログアウトします。同じログインを使っているサービスも、次に操作したときにログアウトされます。</p>
+  <p class="msg-addr mono">{{.Viewer.Email}}</p>
+  <form method="post" action="/logout" class="actions">
+    {{template "csrf" .}}
+    {{with .Data.RP}}<input type="hidden" name="rp" value="{{.}}">{{end}}
+    <button type="submit" class="btn btn-primary">ログアウトする</button>
+    <a class="btn btn-quiet" href="/account">キャンセル</a>
+  </form>
+</section>
+{{end}}

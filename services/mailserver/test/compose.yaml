@@ -1,0 +1,122 @@
+# mailserver の結合テスト：notifier → mailserver（Postfix + OpenDKIM）→ Mailpit
+# 網はすべて internal（外へ出られない）。外向きの 25 番には一切つながない。
+name: naas-mail-test-mailserver
+
+networks:
+  relay:          # 中継を許す内部網（RELAY_NETWORKS）
+    internal: true
+    ipam:
+      config:
+        - subnet: 10.218.84.0/24
+          ip_range: 10.218.84.128/25   # 自動で割り当てる範囲。固定の .10 / .11 と重ならない
+  outside:        # 外部からの接続に見立てた網（中継を許さない）
+    internal: true
+    ipam:
+      config:
+        - subnet: 10.218.85.0/24
+
+volumes:
+  dkim:
+  queue:
+
+services:
+  mysql:
+    image: mysql:8.4
+    environment:
+      MYSQL_ROOT_PASSWORD: rootpass
+      MYSQL_DATABASE: naas_notify
+      MYSQL_USER: naas_notify
+      MYSQL_PASSWORD: notifypass
+    tmpfs:
+      - /var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-unaas_notify", "-pnotifypass"]
+      interval: 2s
+      timeout: 3s
+      retries: 60
+    networks: [relay]
+
+  mailpit:
+    image: axllent/mailpit:latest
+    networks: [relay]
+
+  mailserver:
+    build: ..
+    image: naas-mail-test-mailserver:dev
+    hostname: mail
+    environment:
+      MAIL_DOMAIN: iikanzi.com
+      MAIL_HOSTNAME: mail.naas.iikanzi.com
+      DKIM_SELECTOR: naas1
+      BOUNCE_ADDRESS: bounce@naas.iikanzi.com
+      # 本番と同じく、中継を許すのは IP を固定したコンテナだけ（網のゲートウェイを含めない）
+      RELAY_NETWORKS: 10.218.84.10/32,10.218.84.11/32
+      RELAYHOST: mailpit:1025
+      PUBLIC_IP: 192.0.2.10       # 文書用のアドレス（TEST-NET-1）
+    volumes:
+      - dkim:/var/lib/dkim
+      - queue:/var/spool/postfix
+    networks: [relay, outside]
+    depends_on: [mailpit]
+
+  notifier:
+    build: ../../notifier
+    image: naas-mail-test-notifier:dev
+    environment:
+      DB_DSN: naas_notify:notifypass@tcp(mysql:3306)/naas_notify
+      INTERNAL_API_TOKEN: integration-token
+      SMTP_HOST: mailserver
+      SMTP_PORT: "25"
+      MAIL_FROM: NetBox as a Service <naas-admin@iikanzi.com>
+      # MAIL_ENVELOPE_FROM は付けない。notifier は MAIL_FROM のアドレスで送り、mailserver が BOUNCE_ADDRESS に書き換える
+      RETRY_INTERVALS: 2s,2s,2s,2s,2s,2s
+      ALLOWED_URL_HOSTS: naas.example.com,naas.example.com:8443,*.naas.example.com,id.example.com
+      REQUIRE_HTTPS_URLS: "true"
+      READONLY_API_TOKEN: integration-readonly
+    stop_grace_period: 90s
+    networks:
+      relay:
+        ipv4_address: 10.218.84.10
+    depends_on:
+      mysql:
+        condition: service_healthy
+      mailserver:
+        condition: service_healthy
+
+  # BOUNCE_ADDRESS と PUBLIC_IP を設定しない mailserver（外からは何も受けないこと、print-dns の警告を確かめる）
+  mailserver-nobounce:
+    image: naas-mail-test-mailserver:dev
+    profiles: [tools]
+    hostname: mail
+    environment:
+      MAIL_DOMAIN: iikanzi.com
+      MAIL_HOSTNAME: mail.naas.iikanzi.com
+      RELAY_NETWORKS: 10.218.84.10/32
+      RELAYHOST: mailpit:1025
+    networks: [relay, outside]
+    depends_on: [mailpit]
+
+  tester:
+    build: ./tester
+    image: naas-mail-test-tester:dev
+    profiles: [tools]
+    volumes:
+      - ./:/t:ro
+      - ./out:/work
+    networks:
+      relay:
+        ipv4_address: 10.218.84.11
+
+  tester-outside:
+    image: naas-mail-test-tester:dev
+    profiles: [tools]
+    volumes:
+      - ./:/t:ro
+    networks: [outside]
+
+  tester-unlisted:  # 内部網にいても RELAY_NETWORKS に載っていないコンテナ
+    image: naas-mail-test-tester:dev
+    profiles: [tools]
+    volumes:
+      - ./:/t:ro
+    networks: [relay]

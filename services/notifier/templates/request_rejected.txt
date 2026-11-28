@@ -1,0 +1,13 @@
+{{define "subject"}}NetBox の申請を却下しました（{{.netbox_id}}）{{end}}
+{{.name}} 様
+
+NetBox「{{.netbox_id}}」の作成の申請は、却下されました。
+
+理由：
+{{if .reason}}{{.reason}}{{else}}（記載なし）{{end}}
+
+内容を見直して、あらためて申請していただくこともできます。同じ NetBox ID で申請するには、先にポータルで却下された申請を取り下げてください。
+
+--
+NetBox as a Service
+このメールは送信専用です。返信いただいてもお答えできません。

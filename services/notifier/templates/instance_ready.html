@@ -1,0 +1,23 @@
+{{define "content"}}
+<p style="margin:0 0 16px 0;">{{.name}} 様</p>
+<p style="margin:0 0 16px 0;">申請いただいた NetBox「{{.netbox_id}}」が使えるようになりました。<br>次の情報でログインしてください。</p>
+<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="width:100%; border-collapse:collapse; margin:0 0 20px 0;">
+<tr>
+<th align="left" style="width:150px; padding:10px 12px; background-color:#f3f4f6; border:1px solid #d9dde3; font-weight:normal; color:#4b5563;">URL</th>
+<td style="padding:10px 12px; border:1px solid #d9dde3; word-break:break-all;"><a href="{{.url}}" style="color:#1e3a5f;">{{.url}}</a></td>
+</tr>
+<tr>
+<th align="left" style="width:150px; padding:10px 12px; background-color:#f3f4f6; border:1px solid #d9dde3; font-weight:normal; color:#4b5563;">ユーザー名</th>
+<td style="padding:10px 12px; border:1px solid #d9dde3; font-family:Menlo,Consolas,'Courier New',monospace; font-size:15px;">{{.admin_username}}</td>
+</tr>
+<tr>
+<th align="left" style="width:150px; padding:10px 12px; background-color:#f3f4f6; border:1px solid #d9dde3; font-weight:normal; color:#4b5563;">初期パスワード</th>
+<td style="padding:10px 12px; border:1px solid #d9dde3; font-family:Menlo,Consolas,'Courier New',monospace; font-size:15px; word-break:break-all;">{{.admin_password}}</td>
+</tr>
+</table>
+<p style="margin:0 0 16px 0; padding:12px 16px; background-color:#fdf6e3; border-left:3px solid #b7791f;">初めてログインしたら、すぐにパスワードを変更してください。<br>変更は、画面右上のユーザーメニューから行えます。</p>
+<p style="margin:0;">このメールには初期パスワードが書かれています。パスワードを変更したあとは、このメールを削除してください。</p>
+{{- if and .ttl_days .extend_days .extend_window_days}}
+<p style="margin:16px 0 0 0;">この NetBox の有効期限は、使えるようになってから {{.ttl_days}} 日です。期限の {{.extend_window_days}} 日前から、ポータルで {{.extend_days}} 日ずつ延長できます。<br>延長しないまま期限の日を迎えると、NetBox とデータは削除されます。削除したものは元に戻せません。</p>
+{{- end}}
+{{end}}

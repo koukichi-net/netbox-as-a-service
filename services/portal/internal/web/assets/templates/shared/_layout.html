@@ -1,0 +1,82 @@
+{{define "layout"}}<!doctype html>
+<html lang="ja" class="portal-{{.Portal}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="referrer" content="same-origin">
+<title>{{if .Title}}{{.Title}} · {{end}}{{if eq .Portal "admin"}}NaaS 管理{{else}}NetBox as a Service{{end}}</title>
+<link rel="icon" href="{{asset "icon.svg"}}" type="image/svg+xml">
+<link rel="stylesheet" href="{{asset "css/app.css"}}">
+<script src="{{asset "js/app.js"}}" defer></script>
+{{if .PollURL}}<noscript><meta http-equiv="refresh" content="5"></noscript>{{end}}
+</head>
+<body{{if .PollURL}} data-poll-url="{{.PollURL}}" data-poll-sig="{{.PollSig}}"{{end}}>
+<a class="skip" href="#main">本文へ移動</a>
+{{template "shell" .}}
+</body>
+</html>{{end}}
+
+{{define "flash"}}{{with .Flash}}<div class="flash flash-{{.Kind}}" role="status" data-testid="flash" data-flash="{{.Code}}"><span class="led led-{{if eq .Kind "error"}}bad{{else}}ok{{end}}" aria-hidden="true"></span>{{.Text}}</div>{{end}}{{end}}
+
+{{define "csrf"}}<input type="hidden" name="csrf" value="{{.CSRF}}">{{end}}
+
+{{/* 状態の表示。正方形の LED と文字 */}}
+{{define "status"}}{{$s := status .}}<span class="state state-{{$s.Tone}}{{if $s.Busy}} is-busy{{end}}" data-status="{{.}}"><span class="led led-{{$s.Tone}}" aria-hidden="true"></span>{{$s.Label}}</span>{{end}}
+
+{{/* インスタンスの状態。順番待ちならその旨を出す（data-status は元の状態のまま） */}}
+{{define "istatus"}}{{$s := istatus .}}<span class="state state-{{$s.Tone}}{{if $s.Busy}} is-busy{{end}}" data-status="{{.Status}}"{{with queued .}} data-queue="{{.}}"{{end}}><span class="led led-{{$s.Tone}}" aria-hidden="true"></span>{{$s.Label}}</span>{{end}}
+
+{{define "mailstate"}}{{$s := mailStatus .}}<span class="state state-{{$s.Tone}}"><span class="led led-{{$s.Tone}}" aria-hidden="true"></span>{{$s.Label}}</span>{{end}}
+
+{{/* ホスト名。netbox_id を主に、ドメインを控えめに */}}
+{{define "fqdn"}}<span class="fqdn"><span class="fqdn-id">{{host .}}</span><span class="fqdn-dom">{{domain .}}</span></span>{{end}}
+
+{{define "form-message"}}{{with .Form}}{{if .Message}}<div class="notice notice-bad" role="alert" data-testid="form-message" data-code="{{.Code}}"><span class="led led-bad" aria-hidden="true"></span><div>{{.Message}}{{if .Details}}<ul class="notice-list">{{range .Details}}<li>{{.}}</li>{{end}}</ul>{{end}}</div></div>{{end}}{{end}}{{end}}
+
+{{define "pager"}}{{if gt .LastPage 1}}<nav class="pager" aria-label="ページ">
+  {{if gt .Page 1}}<a class="btn btn-quiet btn-sm" href="{{pageURL .Base .Query (add .Page -1)}}">前へ</a>{{else}}<span class="btn btn-quiet btn-sm" aria-disabled="true">前へ</span>{{end}}
+  <span class="pager-pos mono">{{.Page}} / {{.LastPage}}</span>
+  {{if lt .Page .LastPage}}<a class="btn btn-quiet btn-sm" href="{{pageURL .Base .Query (add .Page 1)}}">次へ</a>{{else}}<span class="btn btn-quiet btn-sm" aria-disabled="true">次へ</span>{{end}}
+</nav>{{end}}{{end}}
+
+{{define "icon-external"}}<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>{{end}}
+{{define "icon-chevron"}}<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>{{end}}
+{{define "icon-check"}}<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>{{end}}
+{{define "icon-plus"}}<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg>{{end}}
+{{define "icon-back"}}<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>{{end}}
+
+{{/* 順番待ちの案内。引数はインスタンス */}}
+{{define "queue-note"}}{{with queued .}}<p class="queue-note" data-testid="queue-note"><span class="led led-wait" aria-hidden="true"></span><span>{{queueVerb $.Status}}の順番を待っています（あと <span class="mono queue-n">{{.}}</span> 件）</span></p>{{end}}{{end}}
+
+{{/* 残りの日数の短い表示 */}}
+{{define "days-left"}}{{if .Expired}}期限切れ{{else if eq .DaysLeft 0}}今日まで{{else}}あと {{.DaysLeft}} 日{{end}}{{end}}
+
+{{/* 有効期限と延長のボタン。引数は I（インスタンス）、CSRF、Admin。日数と延長できる時刻は tenant の値 */}}
+{{define "expiry-panel"}}{{$i := .I}}{{$e := expiry $i}}{{$can := or .Admin $i.Extendable}}
+<section class="panel expiry{{with $e.Tone}} expiry-{{.}}{{end}}" data-testid="expiry" data-tone="{{$e.Tone}}">
+  <div class="expiry-head">
+    <div class="expiry-main">
+      <h2 class="panel-title">有効期限</h2>
+      <p class="expiry-date"><time class="expiry-day" data-testid="expires-at" datetime="{{rfc3339 $e.At}}"><span data-testid="expiry-date">{{$e.Date}}</span></time><span class="expiry-left">{{if $e.Tone}}<span class="led led-{{if eq $e.Tone "warn"}}wait{{else}}bad{{end}}" aria-hidden="true"></span>{{end}}{{template "days-left" $e}}</span></p>
+    </div>
+    <form method="post" action="/instances/{{$i.ID}}/extend" class="expiry-form">
+      <input type="hidden" name="csrf" value="{{.CSRF}}">
+      <button type="submit" class="btn btn-secondary" data-testid="extend" aria-describedby="extend-note"{{if not $can}} disabled{{end}}>{{with $e.ExtendDays}}{{.}} 日{{end}}延長する</button>
+    </form>
+  </div>
+  <p class="expiry-note" id="extend-note" data-testid="extend-note">{{if $can}}{{with $e.NewDate}}延長すると、有効期限が <strong class="strong">{{.}}</strong> になります。{{end}}{{if and .Admin (not $i.Extendable) $e.From (not $e.Open)}}利用者が自分で延長できるのは {{$e.From}}からです。{{end}}{{else if and $e.From (not $e.Open)}}{{with $i.ExtendWindowDays}}有効期限の {{.}} 日前、{{end}}<strong class="strong">{{$e.From}}</strong>から延長できます。{{else}}いまの状態では延長できません。{{end}}</p>
+  <p class="hint">期限が来ると、NetBox とデータは削除され、元に戻せません。{{with $e.ExtendDays}}延長は 1 回につき {{.}} 日です。{{end}}</p>
+</section>
+{{end}}
+
+{{/* 承認のボタンのそばに出す補足。引数は Full と Queue を持つ Data */}}
+{{define "approve-hint"}}{{if .Full}}<p class="approve-hint is-bad" id="approve-hint" data-testid="approve-hint"><span class="led led-bad" aria-hidden="true"></span><span>全体の稼働数が上限に達しているため、いまは承認できません。削除などで空きができてから承認してください。</span></p>{{else if gt .Queue.Waiting 0}}<p class="approve-hint" id="approve-hint" data-testid="approve-hint"><span class="led led-wait" aria-hidden="true"></span><span>構築は 1 件ずつ行います。いま承認すると、順番待ち（<span class="mono">{{.Queue.Waiting}}</span> 件）のあとに構築が始まります。</span></p>{{end}}{{end}}
+
+{{/* 申請から稼働までの段階 */}}
+{{define "hops"}}{{with hops .}}<ol class="track" aria-label="進み具合">
+  {{range .}}<li class="track-step is-{{.State}}{{if .Tone}} tone-{{.Tone}}{{end}}"{{if eq .State "current"}} aria-current="step"{{end}}>
+    <span class="track-mark" aria-hidden="true">{{if eq .State "done"}}{{template "icon-check"}}{{else}}<span class="led{{if .Tone}} led-{{.Tone}}{{end}}{{if eq .Tone "busy"}} is-blink{{end}}"></span>{{end}}</span>
+    <span class="track-label">{{.Label}}</span>
+  </li>{{end}}
+</ol>{{end}}{{end}}

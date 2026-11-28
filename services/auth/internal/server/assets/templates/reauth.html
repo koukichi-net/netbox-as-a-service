@@ -1,0 +1,30 @@
+{{define "content"}}
+<section class="card card-narrow">
+  <h1 class="card-title">本人確認</h1>
+  <p class="card-lead">パスキーの追加や削除を続けるには、もう一度本人確認をしてください。確認は 10 分間有効です。</p>
+  <div class="dest">
+    <span class="dest-label">アカウント</span>
+    <span class="dest-host mono break">{{.Viewer.Email}}</span>
+  </div>
+  {{template "form-message" .}}
+  {{if .Data.HasPasskeys}}
+  <div class="pk-block" data-passkey-only hidden>
+    <button type="button" class="btn btn-secondary btn-block" data-passkey-reauth data-next="{{.Data.Next}}">{{template "icon-key"}}パスキーで確認</button>
+    {{template "passkey-status"}}
+    <p class="divider"><span>またはパスワードで</span></p>
+  </div>
+  {{end}}
+  <form method="post" action="/reauth" class="form" novalidate>
+    {{template "csrf" .}}
+    <input type="hidden" name="next" value="{{.Data.Next}}">
+    <input type="text" name="username" autocomplete="username" value="{{.Viewer.Email}}" hidden>
+    <div class="field">
+      <label for="password">パスワード</label>
+      <input id="password" name="password" type="password" autocomplete="current-password" required{{if .Form.Err "password"}} aria-invalid="true" aria-describedby="password-error"{{end}}>
+      {{with .Form.Err "password"}}<p class="field-error" id="password-error">{{.}}</p>{{end}}
+    </div>
+    <button type="submit" class="btn btn-primary btn-block">確認する</button>
+  </form>
+  <p class="card-foot"><a href="/account">アカウントに戻る</a></p>
+</section>
+{{end}}

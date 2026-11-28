@@ -1,0 +1,47 @@
+# NaaS の経路（開発）。traefik-config コンテナが ${...} を展開して edge-dynamic に naas.yml として置く。
+# テナントの経路は provisioner が tenant-<id>.yml として同じ場所に置き、tenant-headers@file を参照する。
+# 名前はほかのサービスとぶつからないよう naas- を前置する（tenant-headers だけは provisioner が名前で参照するのでそのまま）。
+http:
+  routers:
+    naas-user-portal:
+      rule: Host(`${BASE_DOMAIN}`)
+      entryPoints: [web]
+      service: naas-user-portal
+      middlewares: [naas-headers]
+    naas-id:
+      rule: Host(`${ID_HOST}`)
+      entryPoints: [web]
+      service: naas-id
+      middlewares: [naas-headers]
+    # 開発では admin エントリーポイント（127.0.0.1:8081）に来たものはすべて管理者ポータルへ
+    naas-admin-portal:
+      rule: PathPrefix(`/`)
+      entryPoints: [admin]
+      service: naas-admin-portal
+      middlewares: [naas-headers]
+
+  services:
+    naas-user-portal:
+      loadBalancer:
+        servers:
+          - url: http://user-portal:8080
+    naas-admin-portal:
+      loadBalancer:
+        servers:
+          - url: http://admin-portal:8080
+    # auth の公開側（:8080）だけ。管理 API（:8081）は Traefik につながない
+    naas-id:
+      loadBalancer:
+        servers:
+          - url: http://auth:8080
+
+  middlewares:
+    # CSP、Referrer-Policy、X-Frame-Options は各サービスが自分で付ける（auth はトークン付きの URL で no-referrer にする）。
+    # ここで上書きしないよう、どのサービスでも同じでよいものだけを付ける
+    naas-headers:
+      headers:
+        contentTypeNosniff: true
+    tenant-headers:
+      headers:
+        contentTypeNosniff: true
+        referrerPolicy: same-origin

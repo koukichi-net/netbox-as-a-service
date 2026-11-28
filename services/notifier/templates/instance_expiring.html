@@ -1,0 +1,17 @@
+{{define "content"}}
+<p style="margin:0 0 16px 0;">{{.name}} 様</p>
+<p style="margin:0 0 16px 0;">NetBox「{{.netbox_id}}」の有効期限が近づいています。</p>
+<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="width:100%; border-collapse:collapse; margin:0 0 20px 0;">
+<tr>
+<th align="left" style="width:150px; padding:10px 12px; background-color:#f3f4f6; border:1px solid #d9dde3; font-weight:normal; color:#4b5563;">有効期限</th>
+<td style="padding:10px 12px; border:1px solid #d9dde3;">{{.expires_at}}（残り {{.days_left}} 日）</td>
+</tr>
+<tr>
+<th align="left" style="width:150px; padding:10px 12px; background-color:#f3f4f6; border:1px solid #d9dde3; font-weight:normal; color:#4b5563;">NetBox の URL</th>
+<td style="padding:10px 12px; border:1px solid #d9dde3; word-break:break-all;"><a href="{{.url}}" style="color:#1e3a5f;">{{.url}}</a></td>
+</tr>
+</table>
+<p style="margin:0 0 16px 0;">引き続きお使いになる場合は、ポータルから延長してください。1 回の延長で、今の有効期限に {{.extend_days}} 日が加わります。</p>
+<p style="margin:0 0 20px 0;"><a href="{{.portal_url}}" style="color:#1e3a5f; word-break:break-all;">{{.portal_url}}</a></p>
+<p style="margin:0; padding:12px 16px; background-color:#fdf6e3; border-left:3px solid #b7791f;">延長しないまま有効期限の日を迎えると、NetBox と保存されているデータはすべて削除されます。削除したものは元に戻せません。<br>必要なデータがあれば、期限までに書き出しておいてください。</p>
+{{end}}

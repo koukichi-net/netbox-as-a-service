@@ -1,0 +1,29 @@
+{{define "content"}}
+<section class="card card-narrow">
+  <h1 class="card-title">アカウントを作る</h1>
+  <p class="card-lead">{{.Brand}} のアカウントで、対応しているサービスにログインできます。登録したアドレスに確認のメールを送ります。</p>
+  {{template "form-message" .}}
+  <form method="post" action="/signup" class="form" novalidate>
+    {{template "csrf" .}}
+    <div class="field">
+      <label for="display_name">表示名</label>
+      <input id="display_name" name="display_name" type="text" autocomplete="name" required maxlength="100" value="{{.Form.Get "display_name"}}" aria-describedby="display_name-hint{{if .Form.Err "display_name"}} display_name-error{{end}}"{{if .Form.Err "display_name"}} aria-invalid="true"{{end}}>
+      <p class="hint" id="display_name-hint">メールの宛名と、サービスでの表示に使います</p>
+      {{with .Form.Err "display_name"}}<p class="field-error" id="display_name-error">{{.}}</p>{{end}}
+    </div>
+    <div class="field">
+      <label for="email">メールアドレス</label>
+      <input id="email" name="email" type="email" autocomplete="email" required value="{{.Form.Get "email"}}"{{if .Form.Err "email"}} aria-invalid="true" aria-describedby="email-error"{{end}}>
+      {{with .Form.Err "email"}}<p class="field-error" id="email-error">{{.}}</p>{{end}}
+    </div>
+    <div class="field">
+      <label for="password">パスワード</label>
+      <input id="password" name="password" type="password" autocomplete="new-password" required minlength="12" aria-describedby="password-hint{{if .Form.Err "password"}} password-error{{end}}"{{if .Form.Err "password"}} aria-invalid="true"{{end}}>
+      <p class="hint hint-short" id="password-hint">12 文字以上。登録後にパスキーも追加できます</p>
+      {{with .Form.Err "password"}}<p class="field-error" id="password-error">{{.}}</p>{{end}}
+    </div>
+    <button type="submit" class="btn btn-primary btn-block">登録する</button>
+  </form>
+  <p class="card-foot">登録済みの場合は <a href="/login">ログイン</a></p>
+</section>
+{{end}}

@@ -1,0 +1,898 @@
+package userportal_test
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/koukichi-net/netbox-as-a-service/services/portal/internal/api"
+	"github.com/koukichi-net/netbox-as-a-service/services/portal/internal/fakeupstream"
+	"github.com/koukichi-net/netbox-as-a-service/services/portal/internal/oidcrp"
+	tu "github.com/koukichi-net/netbox-as-a-service/services/portal/internal/testutil"
+	"github.com/koukichi-net/netbox-as-a-service/services/portal/internal/userportal"
+	"github.com/koukichi-net/netbox-as-a-service/services/portal/internal/web"
+)
+
+const (
+	satoID   = fakeupstream.SatoID
+	running  = "01JINST00000000000LABTOKYO"
+	failed   = "01JINST00000000000EDGELABX" // 構築に失敗
+	fukuoka  = "01JINST00000000000LABFUKUO" // プラグインの変更に失敗（元に戻せなかった）
+	rejected = "01JINST000000000000SCRATCH"
+	othersID = "01JINST0000000000000NOCHQX" // 田中さんのもの
+	kobe     = "01JINST000000000000LABKOBE" // 期限まで 8 日（延長できる）
+	nara     = "01JINST000000000000LABNARA" // 期限まで 2 日
+	sendai   = "01JINST00000000000LABSENDA" // プラグインの変更を巻き戻した
+	expired  = "01JINST00000000000EXPIREDX" // 期限切れで削除された
+)
+
+type env struct {
+	f      *fakeupstream.Fake
+	c      *tu.Client
+	portal *tu.Portal
+}
+
+func setupWith(t *testing.T, mod func(*web.Options)) env {
+	t.Helper()
+	f, up := tu.Upstream(t)
+	tenant := api.NewTenant(up.URL, tu.Tokens.TenantUser, nil)
+	p := tu.StartPortal(t, f, up.URL, web.PortalUser, mod, func(s *web.Server) http.Handler {
+		s.Ready = userportal.ReadyCheck(s.OIDC, tenant)
+		return userportal.New(s, tenant).Handler()
+	})
+	return env{f: f, c: tu.NewClient(t, p.URL), portal: p}
+}
+
+func setup(t *testing.T) env { return setupWith(t, nil) }
+
+// loggedIn は佐藤さんとしてログインしたクライアントを返す。
+func loggedIn(t *testing.T) env {
+	e := setup(t)
+	e.c.MustLogin(satoID)
+	return e
+}
+
+func callCount(f *fakeupstream.Fake, suffix string) int {
+	n := 0
+	for _, c := range f.CallLog() {
+		if strings.HasSuffix(c, suffix) {
+			n++
+		}
+	}
+	return n
+}
+
+func TestSecurityHeaders(t *testing.T) {
+	e := setup(t)
+	r := e.c.Get("/").Expect(t, 200)
+	csp := r.Header.Get("Content-Security-Policy")
+	for _, want := range []string{"default-src 'none'", "script-src 'self'", "frame-ancestors 'none'", "form-action 'self' " + e.f.Issuer()} {
+		if !strings.Contains(csp, want) {
+			t.Errorf("CSP %q lacks %q", csp, want)
+		}
+	}
+	if r.Header.Get("X-Content-Type-Options") != "nosniff" || r.Header.Get("Cache-Control") != "no-store" {
+		t.Errorf("missing headers: %v", r.Header)
+	}
+	// 未ログインの画面では Cookie を発行しない
+	if sc := r.SetCookies(); sc != "" {
+		t.Errorf("anonymous page set cookies: %s", sc)
+	}
+	r.Contains(t, `href="`+e.f.Issuer()+`/signup"`, `href="/login"`)
+	e.c.Get("/static/css/app.css").Expect(t, 200)
+	e.c.Get("/healthz").Expect(t, 200)
+	e.c.Get("/readyz").Expect(t, 200)
+}
+
+func TestRedirectsToLoginWithNext(t *testing.T) {
+	e := setup(t)
+	for _, p := range []string{"/instances", "/instances/new", "/instances/" + running} {
+		r := e.c.Get(p).Expect(t, http.StatusSeeOther)
+		if r.Location != "/login?next="+url.QueryEscape(p) {
+			t.Errorf("%s: location = %q", p, r.Location)
+		}
+	}
+	e.c.GetJSON("/api/netbox-ids/lab-osaka").Expect(t, http.StatusUnauthorized)
+	r := e.c.Post("/instances/"+running+"/delete", url.Values{"confirm": {"lab-tokyo"}})
+	if r.Status != http.StatusSeeOther || r.Location != "/login" {
+		t.Errorf("post without login: %d %q", r.Status, r.Location)
+	}
+	// 登録とアカウントの画面は auth に移った
+	for _, p := range []string{"/signup", "/account", "/forgot"} {
+		if r := e.c.Get(p); r.Status != http.StatusSeeOther || r.Location != e.f.Issuer()+p {
+			t.Errorf("%s: %d %q", p, r.Status, r.Location)
+		}
+	}
+	for _, p := range []string{"/verify?token=x", "/reset?token=x"} {
+		e.c.Get(p).Expect(t, http.StatusNotFound)
+	}
+}
+
+func TestLoginRedirectsToAuthorizeWithPKCE(t *testing.T) {
+	e := setup(t)
+	r := e.c.Get("/login?next=/instances/new").Expect(t, http.StatusSeeOther)
+	u, _ := url.Parse(r.Location)
+	q := u.Query()
+	if u.Scheme+"://"+u.Host != e.f.Issuer() || u.Path != "/authorize" {
+		t.Fatalf("location = %q", r.Location)
+	}
+	checks := map[string]string{
+		"client_id": fakeupstream.UserClientID, "response_type": "code", "scope": "openid profile email groups",
+		"code_challenge_method": "S256", "redirect_uri": e.portal.URL + "/auth/callback",
+	}
+	for k, want := range checks {
+		if q.Get(k) != want {
+			t.Errorf("%s = %q, want %q", k, q.Get(k), want)
+		}
+	}
+	for _, k := range []string{"state", "nonce", "code_challenge"} {
+		if len(q.Get(k)) < 32 {
+			t.Errorf("%s too short: %q", k, q.Get(k))
+		}
+	}
+	sc := r.SetCookies()
+	if !strings.Contains(sc, "naas_login=") || !strings.Contains(sc, "HttpOnly") || !strings.Contains(sc, "SameSite=Lax") {
+		t.Errorf("login cookie: %s", sc)
+	}
+	// state や戻り先を平文で Cookie に入れない
+	if strings.Contains(sc, q.Get("state")) || strings.Contains(sc, "instances") {
+		t.Errorf("login cookie is not sealed: %s", sc)
+	}
+}
+
+func TestLoginFlowCreatesSession(t *testing.T) {
+	e := setup(t)
+	cb := e.c.Authorize(e.c.StartLogin("/instances/new"), satoID)
+	r := e.c.Get(cb).Expect(t, http.StatusSeeOther)
+	if r.Location != "/instances/new" {
+		t.Errorf("after login: %q", r.Location)
+	}
+	sc := r.SetCookies()
+	for _, want := range []string{"naas_session=", "HttpOnly", "SameSite=Lax", "Path=/", "naas_login=;"} {
+		if !strings.Contains(sc, want) {
+			t.Errorf("Set-Cookie lacks %q: %s", want, sc)
+		}
+	}
+	if strings.Contains(sc, "Domain=") || strings.Contains(sc, "__Host-") {
+		t.Errorf("unexpected attributes in dev mode: %s", sc)
+	}
+	e.c.Get("/instances").Expect(t, 200).Contains(t, "lab-tokyo", `href="`+e.f.Issuer()+`/account"`)
+	// 同じ callback をもう一度使っても通らない（ログイン前の状態は消した）
+	again := tu.NewClient(t, e.portal.URL)
+	again.Get(cb).Expect(t, http.StatusBadRequest)
+	// ログイン済みで /login を開いたら、そのまま行き先へ
+	if r := e.c.Get("/login?next=/instances"); r.Status != http.StatusSeeOther || r.Location != "/instances" {
+		t.Errorf("/login when logged in: %d %q", r.Status, r.Location)
+	}
+}
+
+func TestCallbackRejectsBadState(t *testing.T) {
+	e := setup(t)
+	authz := e.c.StartLogin("")
+	cb, _ := url.Parse(e.c.Authorize(authz, satoID))
+	q := cb.Query()
+	q.Set("state", "forged-state-value-forged-state-value")
+	cb.RawQuery = q.Encode()
+	e.c.Get(cb.String()).Expect(t, http.StatusBadRequest).Contains(t, "ログインをやり直してください")
+	if n := callCount(e.f, "/oauth/token"); n != 0 {
+		t.Error("code was exchanged despite a bad state")
+	}
+	e.c.Get("/instances").Expect(t, http.StatusSeeOther)
+
+	// ログイン前の Cookie が無い（別のブラウザーで開いた）場合も断る
+	cb2 := e.c.Authorize(e.c.StartLogin(""), satoID)
+	other := tu.NewClient(t, e.portal.URL)
+	other.Get(cb2).Expect(t, http.StatusBadRequest)
+
+	// 先に始めたログインのコードを、あとから始めたログインの Cookie で使うことはできない
+	first := e.c.StartLogin("")
+	_ = e.c.StartLogin("")
+	e.c.Get(e.c.Authorize(first, satoID)).Expect(t, http.StatusBadRequest)
+
+	// auth がエラーで戻した場合
+	authz4 := e.c.StartLogin("")
+	r := e.c.Get("/auth/callback?error=access_denied&state=" + url.QueryEscape(authz4.Query().Get("state")))
+	r.Expect(t, http.StatusForbidden).Contains(t, "ログインできませんでした")
+}
+
+func TestCallbackRejectsBadIDToken(t *testing.T) {
+	cases := map[string]func(map[string]any){
+		"nonce":    func(c map[string]any) { c["nonce"] = "something-else" },
+		"issuer":   func(c map[string]any) { c["iss"] = "http://evil.example" },
+		"audience": func(c map[string]any) { c["aud"] = "another-client" },
+		"expired":  func(c map[string]any) { c["exp"] = time.Now().Add(-time.Hour).Unix() },
+		"at_hash":  func(c map[string]any) { c["at_hash"] = "AAAAAAAAAAAAAAAAAAAAAA" },
+	}
+	for name, hook := range cases {
+		t.Run(name, func(t *testing.T) {
+			e := setup(t)
+			e.f.SetIDTokenHook(hook)
+			r := e.c.Login(satoID, "")
+			r.Expect(t, http.StatusBadGateway).Contains(t, "ログインを完了できませんでした")
+			if strings.Contains(r.SetCookies(), "naas_session=") && !strings.Contains(r.SetCookies(), "naas_session=;") {
+				t.Errorf("session issued: %s", r.SetCookies())
+			}
+			e.c.Get("/instances").Expect(t, http.StatusSeeOther)
+		})
+	}
+}
+
+func TestNextIsValidated(t *testing.T) {
+	cases := map[string]string{
+		"/instances/new":       "/instances/new",
+		"https://evil.example": "/instances",
+		"//evil.example/x":     "/instances",
+		"/\\evil.example":      "/instances",
+		"/login":               "/instances",
+		"/auth/callback?x=1":   "/instances",
+		"":                     "/instances",
+	}
+	for next, want := range cases {
+		e := setup(t)
+		r := e.c.Login(satoID, next)
+		if r.Status != http.StatusSeeOther || r.Location != want {
+			t.Errorf("next=%q: %d %q, want %q", next, r.Status, r.Location, want)
+		}
+	}
+}
+
+func TestUserinfo401EndsSession(t *testing.T) {
+	e := loggedIn(t)
+	e.c.Get("/instances").Expect(t, 200)
+	e.f.RevokeTokens(satoID) // auth でのログアウト・無効化・再設定など
+	// 30 秒のキャッシュが切れるまでは前の結果を使うので、時計を進める
+	later := time.Now().Add(31 * time.Second)
+	e.portal.Server.Now = func() time.Time { return later }
+	r := e.c.Get("/instances").Expect(t, http.StatusSeeOther)
+	if !strings.HasPrefix(r.Location, "/login") || !strings.Contains(r.SetCookies(), "naas_session=;") {
+		t.Errorf("after revoke: %q %s", r.Location, r.SetCookies())
+	}
+	e.c.Get("/instances").Expect(t, http.StatusSeeOther)
+}
+
+func TestUserinfoIsCached(t *testing.T) {
+	e := loggedIn(t)
+	base := callCount(e.f, "/userinfo") // ログインのときの 1 回
+	now := time.Now()
+	var mu sync.Mutex
+	e.portal.Server.Now = func() time.Time { mu.Lock(); defer mu.Unlock(); return now }
+	e.c.Get("/instances").Expect(t, 200)
+	e.c.Get("/instances/new").Expect(t, 200)
+	if got := callCount(e.f, "/userinfo") - base; got != 0 {
+		t.Errorf("userinfo called %d times within 30s", got)
+	}
+	mu.Lock()
+	now = now.Add(31 * time.Second)
+	mu.Unlock()
+	e.c.Get("/instances").Expect(t, 200)
+	if got := callCount(e.f, "/userinfo") - base; got != 1 {
+		t.Errorf("userinfo calls after 31s = %d, want 1", got)
+	}
+}
+
+func TestSessionCookieTampering(t *testing.T) {
+	e := loggedIn(t)
+	u, _ := url.Parse(e.portal.URL)
+	var val string
+	for _, c := range e.c.HTTP.Jar.Cookies(u) {
+		if c.Name == "naas_session" {
+			val = c.Value
+		}
+	}
+	if val == "" {
+		t.Fatal("no session cookie")
+	}
+	set := func(c *tu.Client, base, name, v string) {
+		bu, _ := url.Parse(base)
+		c.HTTP.Jar.SetCookies(bu, []*http.Cookie{{Name: name, Value: v, Path: "/"}})
+	}
+	// 1 文字変えたら通らない
+	b := []byte(val)
+	if b[len(b)/2] == 'A' {
+		b[len(b)/2] = 'B'
+	} else {
+		b[len(b)/2] = 'A'
+	}
+	c2 := tu.NewClient(t, e.portal.URL)
+	set(c2, e.portal.URL, "naas_session", string(b))
+	c2.Get("/instances").Expect(t, http.StatusSeeOther)
+	// ログイン前の状態の Cookie 名に入れ替えても使えない（名前を追加データに入れている）
+	c3 := tu.NewClient(t, e.portal.URL)
+	set(c3, e.portal.URL, "naas_login", val)
+	c3.Get("/auth/callback?code=x&state=y").Expect(t, http.StatusBadRequest)
+	// 別の鍵のポータルでは読めない
+	e2 := setupWith(t, func(o *web.Options) { o.SessionKey = []byte(tu.SessionKeyV2) })
+	set(e2.c, e2.portal.URL, "naas_session", val)
+	e2.c.Get("/instances").Expect(t, http.StatusSeeOther)
+}
+
+func TestSecureCookiesUseHostPrefix(t *testing.T) {
+	e := setupWith(t, func(o *web.Options) { o.CookieSecure = true })
+	r := e.c.Get("/login").Expect(t, http.StatusSeeOther)
+	sc := r.SetCookies()
+	for _, want := range []string{"__Host-naas_login=", "Secure", "HttpOnly", "SameSite=Lax", "Path=/"} {
+		if !strings.Contains(sc, want) {
+			t.Errorf("Set-Cookie lacks %q: %s", want, sc)
+		}
+	}
+	if strings.Contains(sc, "Domain=") {
+		t.Errorf("Domain must not be set: %s", sc)
+	}
+	if r := e.c.Get("/"); !strings.Contains(r.Header.Get("Strict-Transport-Security"), "max-age") {
+		t.Error("HSTS missing")
+	}
+	s, l, f := e.portal.Server.CookieNames()
+	if s != "__Host-naas_session" || l != "__Host-naas_login" || f != "__Host-naas_flash" {
+		t.Errorf("cookie names: %s %s %s", s, l, f)
+	}
+}
+
+func TestCSRFRejected(t *testing.T) {
+	e := loggedIn(t)
+	page := "/instances/" + running
+	e.c.Post(page+"/delete", url.Values{"confirm": {"lab-tokyo"}}).Expect(t, http.StatusForbidden)
+	e.c.Post(page+"/delete", url.Values{"confirm": {"lab-tokyo"}, "csrf": {"forged"}}).Expect(t, http.StatusForbidden)
+	e.c.Post("/logout", url.Values{}).Expect(t, http.StatusForbidden)
+
+	// 別のセッションのトークンは通らない
+	other := tu.NewClient(t, e.portal.URL)
+	other.MustLogin(fakeupstream.TanakaID)
+	tok := other.CSRF("/instances")
+	e.c.Post(page+"/delete", url.Values{"csrf": {tok}, "confirm": {"lab-tokyo"}}).Expect(t, http.StatusForbidden)
+	if e.f.Instance(running).Status != "running" {
+		t.Error("instance changed despite CSRF failure")
+	}
+	// Origin が違えば拒否
+	tok = e.c.CSRF("/instances")
+	req, _ := http.NewRequest(http.MethodPost, e.portal.URL+"/logout", strings.NewReader(url.Values{"csrf": {tok}}.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Origin", "https://evil.example")
+	res, err := e.c.HTTP.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusForbidden {
+		t.Errorf("cross-origin post: %d", res.StatusCode)
+	}
+}
+
+// accessTokenOf は佐藤さんに発行したアクセストークンを返す（ログインは 1 回だけしている前提）。
+func accessTokenOf(t *testing.T, e env) string {
+	t.Helper()
+	toks := e.f.TokensOf(satoID)
+	if len(toks) != 1 {
+		t.Fatalf("tokens: %d", len(toks))
+	}
+	return toks[0]
+}
+
+func TestLogout(t *testing.T) {
+	e := loggedIn(t)
+	tok := accessTokenOf(t, e)
+	r := e.c.PostForm("/instances", "/logout", nil).Expect(t, http.StatusSeeOther)
+	u, _ := url.Parse(r.Location)
+	q := u.Query()
+	// ID トークンは持たないので id_token_hint は付けない（auth は確認の画面を挟んで戻す）
+	if u.Scheme+"://"+u.Host+u.Path != e.f.Issuer()+"/end_session" || q.Has("id_token_hint") ||
+		q.Get("post_logout_redirect_uri") != e.portal.URL+"/" || q.Get("client_id") != fakeupstream.UserClientID {
+		t.Fatalf("logout location = %q", r.Location)
+	}
+	// end_session へ送る前に、アクセストークンを失効させている
+	if e.f.TokenValid(tok) || callCount(e.f, "POST /revoke") != 1 {
+		t.Errorf("token not revoked: valid=%v calls=%d", e.f.TokenValid(tok), callCount(e.f, "POST /revoke"))
+	}
+	if !strings.Contains(r.SetCookies(), "naas_session=;") {
+		t.Errorf("session not cleared: %s", r.SetCookies())
+	}
+	// auth の end_session を経て戻る
+	back := e.c.Get(r.Location).Expect(t, http.StatusFound)
+	if back.Location != e.portal.URL+"/" {
+		t.Errorf("end_session redirect = %q", back.Location)
+	}
+	e.c.Get("/").Expect(t, 200).Contains(t, "ログアウトしました")
+	e.c.Get("/instances").Expect(t, http.StatusSeeOther)
+	// ログインしていない状態の POST は、CSRF を見ずに戻すだけ
+	if r := e.c.Post("/logout", nil); r.Status != http.StatusSeeOther || r.Location != "/" {
+		t.Errorf("logout when logged out: %d %q", r.Status, r.Location)
+	}
+}
+
+// 失効の要求が失敗しても、ログアウトは続ける。
+func TestLogoutContinuesWhenRevokeFails(t *testing.T) {
+	e := loggedIn(t)
+	e.f.SetRevokeFails(true)
+	r := e.c.PostForm("/instances", "/logout", nil).Expect(t, http.StatusSeeOther)
+	if !strings.Contains(r.Location, "/end_session?") || !strings.Contains(r.SetCookies(), "naas_session=;") {
+		t.Errorf("logout: %q %s", r.Location, r.SetCookies())
+	}
+}
+
+// グループの多い利用者でも、セッションの Cookie が上限に収まる（ID トークンを Cookie に入れない）。
+func TestLoginWithManyGroups(t *testing.T) {
+	e := setup(t)
+	groups := make([]string, 50)
+	for i := range groups {
+		groups[i] = fmt.Sprintf("org-%02d-department-of-network-operations-and-infrastructure-engineering-tokyo-region", i)
+	}
+	e.f.UpdateUser(satoID, func(u *fakeupstream.User) { u.Groups = groups })
+	var idTokenLen int
+	e.f.SetIDTokenHook(func(c map[string]any) {
+		b, _ := json.Marshal(c)
+		idTokenLen = len(b)
+	})
+	r := e.c.Login(satoID, "").Expect(t, http.StatusSeeOther)
+	if idTokenLen < 4096 {
+		t.Fatalf("ID トークンが小さすぎて試験にならない: %d", idTokenLen)
+	}
+	for _, c := range r.Header.Values("Set-Cookie") {
+		if strings.HasPrefix(c, "naas_session=") && len(c) > 4000 {
+			t.Errorf("session cookie too large: %d", len(c))
+		}
+	}
+	e.c.Get("/instances").Expect(t, 200)
+}
+
+// それでも上限を超える（アクセストークンが長すぎる）ときは、理由を書いた画面を出す。
+func TestSessionTooLargeIsExplained(t *testing.T) {
+	e := setup(t)
+	e.f.SetAccessTokenLength(4000)
+	r := e.c.Login(satoID, "")
+	r.Expect(t, http.StatusInternalServerError).Contains(t, "ログインの情報が大きすぎて", `data-code="session_too_large"`)
+	if strings.Contains(r.SetCookies(), "naas_session=") && !strings.Contains(r.SetCookies(), "naas_session=;") {
+		t.Errorf("session issued: %.200s", r.SetCookies())
+	}
+}
+
+func TestInstancesShowsOnlyOwn(t *testing.T) {
+	e := loggedIn(t)
+	r := e.c.Get("/instances").Expect(t, 200)
+	r.Contains(t, "lab-tokyo", "dc-osaka", "稼働中", "構築中", "承認待ち")
+	r.NotContains(t, "noc-hq", "campus-net", "old-test")
+	r.Contains(t, `data-poll-url="/instances/status"`)
+	j := e.c.GetJSON("/instances/status").Expect(t, 200)
+	var body struct {
+		Sig      string            `json:"sig"`
+		Statuses map[string]string `json:"statuses"`
+	}
+	if err := json.Unmarshal([]byte(j.Body), &body); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := body.Statuses[othersID]; ok || body.Statuses[running] != "running" {
+		t.Errorf("statuses: %v", body.Statuses)
+	}
+}
+
+func TestOtherOwnersInstanceIs404(t *testing.T) {
+	e := loggedIn(t)
+	e.c.Get("/instances/"+othersID).Expect(t, 404).NotContains(t, "noc-hq")
+	e.c.Get("/instances/does-not-exist").Expect(t, 404)
+	r := e.c.GetJSON("/instances/" + othersID + "/status")
+	if strings.Contains(r.Body, "running") {
+		t.Errorf("status leaked: %s", r.Body)
+	}
+	tok := e.c.CSRF("/instances")
+	e.c.Post("/instances/"+othersID+"/delete", url.Values{"csrf": {tok}, "confirm": {"noc-hq"}}).Expect(t, 404)
+	e.c.Post("/instances/"+othersID+"/plugins", url.Values{"csrf": {tok}}).Expect(t, 404)
+	e.c.Post("/instances/"+othersID+"/extend", url.Values{"csrf": {tok}}).Expect(t, 404)
+	if e.f.Instance(othersID).Status != "running" {
+		t.Error("other owner's instance was changed")
+	}
+	for _, c := range e.f.CallsTo("/v1/instances/") {
+		if c.Method != http.MethodGet {
+			t.Errorf("tenant was asked to change: %s", c)
+		}
+	}
+}
+
+func TestTokenSeparation(t *testing.T) {
+	e := loggedIn(t)
+	e.c.Get("/instances").Expect(t, 200)
+	e.c.Get("/instances/new").Expect(t, 200)
+	e.c.GetJSON("/api/netbox-ids/lab-osaka").Expect(t, 200)
+	page := "/instances/" + running
+	e.c.PostForm(page, page+"/plugins", url.Values{"plugins": {"netbox_bgp"}}).Expect(t, http.StatusSeeOther)
+	page = "/instances/" + rejected
+	e.c.PostForm(page, page+"/delete", url.Values{"confirm": {"scratch"}}).Expect(t, http.StatusSeeOther)
+	e.f.Mu(func() {
+		for _, c := range e.f.Calls {
+			if c.Caller != fakeupstream.CallerTenantUser && c.Caller != fakeupstream.CallerOIDC {
+				t.Errorf("user-portal used %s: %s", c.Caller, c)
+			}
+			if strings.HasPrefix(c.Path, "/v1/users") || strings.HasPrefix(c.Path, "/v1/messages") {
+				t.Errorf("user-portal called %s", c)
+			}
+			if c.Method == http.MethodGet && c.Path == "/v1/instances" && !strings.Contains(c.Query, "owner_id="+satoID) {
+				t.Errorf("list without owner_id: %s?%s", c, c.Query)
+			}
+			if c.Method == http.MethodPut || c.Method == http.MethodDelete {
+				if c.Body["actor_role"] != "user" || c.Body["actor_id"] != satoID {
+					t.Errorf("%s body = %v", c, c.Body)
+				}
+			}
+		}
+	})
+}
+
+func TestInstanceStates(t *testing.T) {
+	e := loggedIn(t)
+	cases := []struct {
+		id   string
+		want []string
+		not  []string
+	}{
+		{running, []string{"NetBox を開く", `href="https://lab-tokyo.` + tu.BaseDomain + `"`, "初期パスワード", "変更を反映する", "元に戻せません", `data-testid="expiry"`}, []string{"data-poll-url", "元の組み合わせに戻しました"}},
+		{"01JINST000000000000DCOSAKA", []string{"構築しています", "数分かかります", `data-poll-url="/instances/01JINST000000000000DCOSAKA/status"`}, []string{"NetBox を開く", "順番を待っています"}},
+		{"01JINST0000000000BRANCH01A", []string{"構築の順番を待っています", `<span class="mono queue-n">2</span>`, "data-poll-url", `data-queue="2"`}, nil},
+		{"01JINST000000000000LABKYOT", []string{"変更の順番を待っています", `<span class="mono queue-n">1</span>`, "data-poll-url"}, nil},
+		{"01JINST0000000000000TMPLAB", []string{"削除の順番を待っています", `<span class="mono queue-n">3</span>`}, nil},
+		{"01JINST000000000000HOMENET", []string{"運営の承認をお待ちください", "申請を取り下げる"}, []string{"data-poll-url", "元に戻せません", `data-testid="expiry"`}},
+		{"01JINST00000000000COREWNET", []string{"プラグインの変更を反映しています", "data-poll-url"}, []string{"削除する", "順番を待っています"}},
+		{failed, []string{"構築がうまくいきませんでした", "運営に", `data-job="provision"`, `class="track"`}, []string{"password authentication failed", "プラグインの変更"}},
+		{fukuoka, []string{"プラグインの変更がうまくいかず", `data-job="reconfigure"`, "変更の受付", `data-testid="expiry"`}, []string{"構築がうまく", "netbox did not become healthy"}},
+		{rejected, []string{"却下されました", "用途の記載がなかったため"}, nil},
+		{"01JINST0000000000000OLDLAB", []string{"削除しています", "data-poll-url"}, []string{"確認のため", `data-testid="expiry"`}},
+		{sendai, []string{"元の組み合わせに戻しました", `data-testid="rolled-back"`}, []string{"ImproperlyConfigured"}},
+		// 稼働中に last_error が残っていても、巻き戻しの記録（last_rollback_at）がなければ巻き戻しとは言わない
+		{kobe, nil, []string{`data-testid="rolled-back"`}},
+	}
+	for _, tc := range cases {
+		r := e.c.Get("/instances/"+tc.id).Expect(t, 200)
+		r.Contains(t, tc.want...)
+		r.NotContains(t, tc.not...)
+	}
+	// 失敗したジョブの種類が分からないときは、中立な文言にして段階を出さない
+	e.f.Mu(func() { e.f.Instances[failed].FailedJobType = "" })
+	r := e.c.Get("/instances/"+failed).Expect(t, 200)
+	r.Contains(t, "構築・変更・削除のいずれかの処理がうまくいきませんでした")
+	r.NotContains(t, `class="track"`, "構築がうまくいきませんでした")
+	e.f.Mu(func() { e.f.Instances[failed].FailedJobType = "destroy" })
+	e.c.Get("/instances/"+failed).Contains(t, "削除がうまくいきませんでした", "削除の受付")
+	// 一覧にも順番待ちが出る
+	e.c.Get("/instances").Contains(t, "構築の順番待ち", "変更の順番待ち", "削除の順番待ち")
+}
+
+func TestPollSigChangesWithQueuePosition(t *testing.T) {
+	e := loggedIn(t)
+	id := "01JINST0000000000BRANCH01A"
+	sig := func() string {
+		var b struct {
+			Sig string `json:"sig"`
+		}
+		_ = json.Unmarshal([]byte(e.c.GetJSON("/instances/"+id+"/status").Body), &b)
+		return b.Sig
+	}
+	before := sig()
+	e.f.Mu(func() { e.f.Instances[id].QueuePosition = 1 })
+	if after := sig(); after == before || after == "" {
+		t.Errorf("sig did not change when the queue moved: %q", after)
+	}
+}
+
+func TestExpiry(t *testing.T) {
+	e := loggedIn(t)
+	// 45 日先：押せない
+	r := e.c.Get("/instances/"+running).Expect(t, 200)
+	r.Contains(t, `data-tone=""`, "あと 45 日", "30 日延長する", "有効期限の 10 日前、", "時</strong>から延長できます", ` disabled>`,
+		`data-testid="expires-at" datetime="`)
+	// 8 日先：押せる・注意
+	r = e.c.Get("/instances/"+kobe).Expect(t, 200)
+	r.Contains(t, `data-tone="warn"`, "延長すると、有効期限が")
+	r.NotContains(t, "から延長できます", ` disabled>`)
+	// 2 日先：強い注意
+	e.c.Get("/instances/"+nara).Expect(t, 200).Contains(t, `data-tone="bad"`, "あと 2 日")
+	// 一覧
+	e.c.Get("/instances").Expect(t, 200).Contains(t, `irow-exp exp-warn`, `irow-exp exp-bad`)
+
+	// 押せないものを偽造して送っても断られる
+	before := *e.f.Instance(running).ExpiresAt
+	e.c.PostForm("/instances/"+running, "/instances/"+running+"/extend", nil).Expect(t, http.StatusSeeOther)
+	e.c.Get("/instances/"+running).Contains(t, `data-flash="extend_not_available"`)
+	if !e.f.Instance(running).ExpiresAt.Equal(before) {
+		t.Error("extended despite not extendable")
+	}
+	// 押せるものは延びる
+	before = *e.f.Instance(kobe).ExpiresAt
+	e.c.PostForm("/instances/"+kobe, "/instances/"+kobe+"/extend", nil).Expect(t, http.StatusSeeOther)
+	after := *e.f.Instance(kobe).ExpiresAt
+	if after.Sub(before) != 30*24*time.Hour {
+		t.Errorf("extended by %v", after.Sub(before))
+	}
+	e.c.Get("/instances/"+kobe).Contains(t, `data-flash="extended"`, "有効期限を "+web.JPDate(after)+" まで延長しました")
+	for _, c := range e.f.CallsTo("/v1/instances/" + kobe + "/extend") {
+		if c.Caller != fakeupstream.CallerTenantUser || c.Body["actor_role"] != "user" {
+			t.Errorf("extend call: %s %v", c, c.Body)
+		}
+	}
+}
+
+// 日数は portal の設定ではなく、tenant がインスタンスごとに返す値を使う。
+func TestDaysComeFromTenant(t *testing.T) {
+	oldBy, oldWin := fakeupstream.ExtendBy, fakeupstream.ExtendWindow
+	fakeupstream.ExtendBy, fakeupstream.ExtendWindow = 14*24*time.Hour, 7*24*time.Hour
+	t.Cleanup(func() { fakeupstream.ExtendBy, fakeupstream.ExtendWindow = oldBy, oldWin })
+	e := loggedIn(t)
+	exp := *e.f.Instance(running).ExpiresAt
+	r := e.c.Get("/instances/"+running).Expect(t, 200)
+	r.Contains(t, "14 日延長する", "有効期限の 7 日前、", web.JPDateHour(exp.Add(-7*24*time.Hour)), "延長は 1 回につき 14 日です")
+	// 延長できる日の表示と、ボタンを押せる時刻が食い違わない：tenant の extendable_from の時刻を切り上げて出す
+	e.f.Mu(func() {
+		t := time.Now().Add(7*24*time.Hour + 30*time.Minute) // あと 30 分で延長できる
+		e.f.Instances[running].ExpiresAt = &t
+	})
+	r = e.c.Get("/instances/"+running).Expect(t, 200)
+	r.Contains(t, ` disabled>`, web.JPDateHour(time.Now().Add(30*time.Minute)))
+	// 申請の画面とトップには日数を書かない（インスタンスごとに tenant が決める）
+	e.c.Get("/instances/new").NotContains(t, "60 日", "30 日", "10 日前")
+}
+
+func TestExpiredDeletionIsExplained(t *testing.T) {
+	e := loggedIn(t)
+	e.c.Get("/instances/"+expired).Expect(t, 200).Contains(t, "有効期限（", "が切れたため、この NetBox は削除されました", "期限切れで削除")
+	// 自分で消したもの（期限の前）は 404 のまま
+	e.f.Mu(func() { e.f.Instances[rejected].Status, e.f.Instances[rejected].DeleteReason = "deleted", "withdrawn" })
+	e.c.Get("/instances/"+rejected).Expect(t, 404)
+	// 期限を過ぎてから自分で消したもの（更新日時は期限より後）も、理由が expired でなければ 404
+	e.f.Mu(func() {
+		in := e.f.Instances[kobe]
+		past := time.Now().Add(-time.Hour)
+		in.Status, in.DeleteReason, in.ExpiresAt, in.UpdatedAt = "deleted", "user", &past, time.Now()
+	})
+	e.c.Get("/instances/"+kobe).Expect(t, 404)
+	// 他人の期限切れは 404
+	e.f.Mu(func() { e.f.Instances[expired].OwnerID = fakeupstream.TanakaID })
+	e.c.Get("/instances/"+expired).Expect(t, 404)
+}
+
+func TestCreateInstanceUsesUserinfo(t *testing.T) {
+	e := loggedIn(t)
+	e.c.Get("/instances/new").Expect(t, 200).Contains(t, "Topology Views", "4.2.1", "."+tu.BaseDomain)
+	post := func(v url.Values) tu.Resp { return e.c.PostForm("/instances/new", "/instances/new", v) }
+	post(url.Values{"netbox_id": {"Admin"}}).Expect(t, 422).Contains(t, "予約されています", `id="netbox_id-error"`)
+	post(url.Values{"netbox_id": {"lab-tokyo"}}).Expect(t, 422).Contains(t, "すでに使われています")
+	post(url.Values{"netbox_id": {"lab-osaka"}, "plugins": {"evil_plugin"}}).Expect(t, 422).Contains(t, "一覧にないプラグイン")
+
+	r := post(url.Values{"netbox_id": {"Lab-Osaka"}, "plugins": {"netbox_bgp", "netbox_topology_views"}, "note": {"検証用"}})
+	r.Expect(t, http.StatusSeeOther)
+	var created fakeupstream.Instance
+	e.f.Mu(func() {
+		for _, it := range e.f.Instances {
+			if it.NetboxID == "lab-osaka" {
+				created = *it
+			}
+		}
+	})
+	if created.OwnerID != satoID || created.OwnerEmail != fakeupstream.DemoUserEmail || created.OwnerName != "佐藤 健" || created.Status != "pending" {
+		t.Fatalf("created: %+v", created)
+	}
+	if strings.Join(created.Plugins, ",") != "netbox_topology_views,netbox_bgp" {
+		t.Errorf("plugins = %v", created.Plugins)
+	}
+	e.c.Get(r.Location).Contains(t, "lab-osaka の申請を受け付けました")
+	e.f.Mu(func() { e.f.Quota = 1 })
+	post(url.Values{"netbox_id": {"another-one"}}).Expect(t, 422).Contains(t, "上限に達しています")
+}
+
+func TestAvailabilityEndpoint(t *testing.T) {
+	e := loggedIn(t)
+	cases := map[string]string{"lab-osaka": "", "lab-tokyo": "taken", "admin": "reserved", "x": "invalid_format", "Bad_ID": "invalid_format"}
+	for id, reason := range cases {
+		r := e.c.GetJSON("/api/netbox-ids/"+id).Expect(t, 200)
+		var body struct {
+			Available bool   `json:"available"`
+			Reason    string `json:"reason"`
+		}
+		_ = json.Unmarshal([]byte(r.Body), &body)
+		if body.Reason != reason || body.Available != (reason == "") {
+			t.Errorf("%s: %+v", id, body)
+		}
+	}
+}
+
+func TestDeleteRequiresConfirmation(t *testing.T) {
+	e := loggedIn(t)
+	page := "/instances/" + running
+	e.c.PostForm(page, page+"/delete", url.Values{"confirm": {"lab-tokyx"}}).Expect(t, 422).Contains(t, "一致しません")
+	if e.f.Instance(running).Status != "running" {
+		t.Fatal("deleted without confirmation")
+	}
+	r := e.c.PostForm(page, page+"/delete", url.Values{"confirm": {"lab-tokyo"}})
+	if r.Status != http.StatusSeeOther || r.Location != "/instances" {
+		t.Fatalf("delete: %d %q", r.Status, r.Location)
+	}
+	if e.f.Instance(running).Status != "deleting" {
+		t.Errorf("status = %s", e.f.Instance(running).Status)
+	}
+	page = "/instances/" + rejected
+	e.c.PostForm(page, page+"/delete", url.Values{"confirm": {"scratch"}}).Expect(t, http.StatusSeeOther)
+	e.c.Get("/instances").Contains(t, "scratch の申請を取り下げました")
+}
+
+func TestChangePlugins(t *testing.T) {
+	e := loggedIn(t)
+	page := "/instances/" + running
+	e.c.PostForm(page, page+"/plugins", url.Values{"plugins": {"netbox_floorplan"}}).Expect(t, http.StatusSeeOther)
+	got := e.f.Instance(running)
+	if got.Status != "updating" || strings.Join(got.Plugins, ",") != "netbox_floorplan" {
+		t.Errorf("after change: %s %v", got.Status, got.Plugins)
+	}
+	page = "/instances/" + failed
+	e.c.PostForm(page, page+"/plugins", url.Values{"plugins": {"netbox_bgp"}}).Expect(t, http.StatusSeeOther)
+	e.c.Get(page).Contains(t, "いまの状態ではこの操作はできません")
+}
+
+// 削除が終わったら、詳細の画面の取り直しは一覧へ戻す（tenant は削除済みも 200 で返す）。
+func TestPollAfterDeletionRedirects(t *testing.T) {
+	e := loggedIn(t)
+	id := "01JINST0000000000000OLDLAB" // 削除中
+	poll := func(id string) map[string]any {
+		r := e.c.GetJSON("/instances/"+id+"/status").Expect(t, 200)
+		var m map[string]any
+		if err := json.Unmarshal([]byte(r.Body), &m); err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	if m := poll(id); m["redirect"] != nil {
+		t.Fatalf("deleting: %v", m)
+	}
+	e.f.Mu(func() { e.f.Instances[id].Status = "deleted" })
+	if m := poll(id); m["redirect"] != "/instances" {
+		t.Errorf("deleted: %v", m)
+	}
+	// 削除が終わった直後に画面を開き直しても 404 になる（一覧へ戻すのは上の JSON）
+	e.c.Get("/instances/"+id).Expect(t, 404)
+	// 期限切れの削除は、理由を見せる画面のままにする
+	e.f.Mu(func() { e.f.Instances[id].DeleteReason = "expired" })
+	if m := poll(id); m["redirect"] != nil || m["sig"] == "" {
+		t.Errorf("expired: %v", m)
+	}
+	e.c.Get("/instances/"+id).Expect(t, 200).Contains(t, `data-testid="expired"`)
+	// 見つからないもの、他人のものも一覧へ
+	for _, other := range []string{"does-not-exist", othersID} {
+		if m := poll(other); m["redirect"] != "/instances" {
+			t.Errorf("%s: %v", other, m)
+		}
+	}
+	// 期限切れで削除中のものは、その旨を出す
+	e.f.Mu(func() { e.f.Instances[id].Status = "deleting" })
+	e.c.Get("/instances/"+id).Contains(t, "有効期限が切れたため、削除しています")
+}
+
+// 取り直しのエラーは JSON で返し、ログインが切れたら 401 の JSON を返す（app.js は読み直す）。
+func TestPollErrorsAreJSON(t *testing.T) {
+	e := loggedIn(t)
+	e.f.Mu(func() { e.f.FailNext["GET /v1/instances"] = fakeupstream.FakeError{Status: 503, Code: "unavailable"} })
+	r := e.c.GetJSON("/instances/status").Expect(t, http.StatusBadGateway)
+	if !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") || !strings.Contains(r.Body, `"code":"unavailable"`) {
+		t.Errorf("poll error: %s %s", r.Header.Get("Content-Type"), r.Body)
+	}
+	anon := tu.NewClient(t, e.portal.URL)
+	r = anon.GetJSON("/instances/status").Expect(t, http.StatusUnauthorized)
+	if !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
+		t.Errorf("401: %s", r.Header.Get("Content-Type"))
+	}
+}
+
+// プラグインの変更のエラーは項目のそばに出し、選んだ内容を残す。
+func TestPluginChangeErrorsAreShown(t *testing.T) {
+	e := loggedIn(t)
+	page := "/instances/" + running
+	e.f.Mu(func() {
+		e.f.FailNext["PUT /v1/instances/:id/plugins"] = fakeupstream.FakeError{Status: 422, Code: "validation_failed",
+			Fields: map[string]string{"plugins": "netbox_floorplan はこの NetBox の版では使えません"}}
+	})
+	r := e.c.PostForm(page, page+"/plugins", url.Values{"plugins": {"netbox_floorplan"}}).Expect(t, 422)
+	r.Contains(t, `data-testid="plugins-error"`, "netbox_floorplan はこの NetBox の版では使えません")
+	// 送った値（floorplan だけ）で描き、元の組み合わせ（topology_views、bgp）には戻さない
+	r.Contains(t, `value="netbox_floorplan" checked`)
+	r.NotContains(t, `value="netbox_bgp" checked`, `value="netbox_topology_views" checked`)
+	// 一覧にないキー（portal の検査）も同じ場所に出す
+	r = e.c.PostForm(page, page+"/plugins", url.Values{"plugins": {"netbox_bgp", "evil"}}).Expect(t, 422)
+	r.Contains(t, `data-testid="plugins-error"`, "一覧にないプラグイン", `value="netbox_bgp" checked`)
+	// 出す場所のない項目のエラーは、フォーム全体のメッセージにまとめる
+	e.f.Mu(func() {
+		e.f.FailNext["PUT /v1/instances/:id/plugins"] = fakeupstream.FakeError{Status: 422, Code: "validation_failed",
+			Fields: map[string]string{"actor_role": "必須です"}}
+	})
+	r = e.c.PostForm(page, page+"/plugins", url.Values{"plugins": {"netbox_bgp"}}).Expect(t, 422)
+	r.Contains(t, `data-testid="form-message"`, "入力内容（actor_role）：必須です")
+}
+
+// 申請の画面は、入力しない項目（userinfo から送るメールアドレスや表示名）のエラーも表示する。
+func TestCreateShowsOwnerFieldErrors(t *testing.T) {
+	e := loggedIn(t)
+	e.f.Mu(func() {
+		e.f.FailNext["POST /v1/instances"] = fakeupstream.FakeError{Status: 422, Code: "validation_failed",
+			Fields: map[string]string{"owner_email": "メールアドレスの形式が正しくありません", "owner_name": "200 文字以内にしてください"}}
+	})
+	r := e.c.PostForm("/instances/new", "/instances/new", url.Values{"netbox_id": {"lab-osaka"}, "plugins": {"netbox_bgp"}}).Expect(t, 422)
+	r.Contains(t, `data-testid="form-message"`, `data-code="validation_failed"`,
+		"アカウントのメールアドレス：メールアドレスの形式が正しくありません（アカウントの画面で確かめてください）",
+		"アカウントの表示名：200 文字以内にしてください", `value="lab-osaka"`, `value="netbox_bgp" checked`)
+}
+
+func TestUpstreamErrors(t *testing.T) {
+	e := loggedIn(t)
+	e.f.Mu(func() { e.f.FailNext["GET /v1/instances"] = fakeupstream.FakeError{Status: 403, Code: "forbidden"} })
+	e.c.Get("/instances").Expect(t, http.StatusForbidden).Contains(t, "この操作は許可されていません")
+	e.f.Mu(func() { e.f.FailNext["GET /v1/instances"] = fakeupstream.FakeError{Status: 503, Code: "unavailable"} })
+	e.c.Get("/instances").Expect(t, http.StatusBadGateway).Contains(t, "一時的に表示できません")
+}
+
+func TestAuthDown(t *testing.T) {
+	e := setupWith(t, func(o *web.Options) {
+		o.OIDC = oidcrp.New(oidcrp.Config{Issuer: "http://127.0.0.1:1", ClientID: "x", ClientSecret: "y"})
+	})
+	e.c.Get("/").Expect(t, 200)
+	e.c.Get("/login").Expect(t, http.StatusServiceUnavailable)
+	e.c.Get("/readyz").Expect(t, http.StatusServiceUnavailable)
+}
+
+func TestAuthDownWhileLoggedIn(t *testing.T) {
+	e := loggedIn(t)
+	// userinfo に届かないときはログアウト扱いにせず、一時的なエラーにする（セッションは消さない）
+	later := time.Now().Add(31 * time.Second)
+	e.portal.Server.Now = func() time.Time { return later }
+	e.portal.Server.OIDC = oidcrp.New(oidcrp.Config{Issuer: e.f.Issuer(), InternalURL: "http://127.0.0.1:1", ClientID: "x", ClientSecret: "y"})
+	r := e.c.Get("/instances").Expect(t, http.StatusServiceUnavailable)
+	if strings.Contains(r.SetCookies(), "naas_session=;") {
+		t.Error("session was cleared while auth was down")
+	}
+}
+
+// 登録したすべての経路を回し、例外として明示したもの以外はログインが要ることを確かめる。
+func TestEveryRouteRequiresLoginByDefault(t *testing.T) {
+	e := setup(t)
+	tenant := api.NewTenant("http://unused.invalid", tu.Tokens.TenantUser, nil)
+	routes := userportal.New(e.portal.Server, tenant).Routes()
+	public := map[string]bool{
+		"GET /healthz": true, "GET /readyz": true, "GET /static/": true, "GET /{$}": true, "GET /login": true,
+		"GET /auth/callback": true, "GET /logout": true, "POST /logout": true,
+		"GET /signup": true, "GET /account": true, "GET /forgot": true,
+	}
+	seen := map[string]bool{}
+	for _, rt := range routes {
+		seen[rt.Pattern] = true
+		if rt.Public != public[rt.Pattern] {
+			t.Errorf("%s: public=%v, want %v", rt.Pattern, rt.Public, public[rt.Pattern])
+		}
+		if rt.Public {
+			continue
+		}
+		method, path, _ := strings.Cut(rt.Pattern, " ")
+		path = strings.ReplaceAll(path, "{id}", running)
+		var r tu.Resp
+		if method == http.MethodPost {
+			r = e.c.Post(path, url.Values{"csrf": {"x"}})
+		} else {
+			r = e.c.Get(path)
+		}
+		switch {
+		case strings.HasPrefix(path, "/api/"):
+			if r.Status != http.StatusUnauthorized {
+				t.Errorf("%s: %d, want 401", rt.Pattern, r.Status)
+			}
+		case r.Status != http.StatusSeeOther || !strings.HasPrefix(r.Location, "/login"):
+			t.Errorf("%s: %d %q, want a redirect to /login", rt.Pattern, r.Status, r.Location)
+		}
+	}
+	for p := range public {
+		if !seen[p] {
+			t.Errorf("public route %s is not registered", p)
+		}
+	}
+	if len(routes) < 20 {
+		t.Errorf("routes: %d", len(routes))
+	}
+	for _, c := range e.f.CallLog() {
+		if strings.Contains(c, "/v1/") {
+			t.Errorf("tenant was called without login: %s", c)
+		}
+	}
+}

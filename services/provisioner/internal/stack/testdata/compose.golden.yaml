@@ -1,0 +1,190 @@
+# このファイルは provisioner が作る。手で書き換えない（次の provision / reconfigure で上書きされる）。
+# netbox_id: acme-net
+# 秘密は同じディレクトリの *.env にある。env_file は docker compose CLI が読むので、ホストのパスに依存しない。
+# depends_on は service_started にし、compose には healthy を待たせない（待つのは provisioner がまとめて行う）。
+name: "naas-t-acme-net"
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+x-netbox: &netbox
+  image: "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  pull_policy: never
+  user: "netbox:root"
+  restart: unless-stopped
+  logging: *logging
+  labels:
+    io.naas.tenant: "acme-net"
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  env_file:
+    - netbox.env
+  environment:
+    DB_HOST: postgres
+    DB_NAME: netbox
+    DB_USER: netbox
+    # postgres の起動を compose に待たせないので、初回の initdb に間に合うよう長めに待つ
+    MAX_DB_WAIT_TIME: "300"
+    REDIS_HOST: redis
+    REDIS_DATABASE: "0"
+    REDIS_CACHE_HOST: redis
+    REDIS_CACHE_DATABASE: "1"
+    ALLOWED_HOSTS: "acme-net.naas.example.com"
+    CSRF_TRUSTED_ORIGINS: "https://acme-net.naas.example.com"
+    SKIP_SUPERUSER: "true"
+    # メモリを抑える設定（1 テナントは小さく動かす）
+    GRANIAN_WORKERS: "1"
+    GRANIAN_BLOCKING_THREADS: "2"
+    GRANIAN_BACKPRESSURE: "2"
+    MALLOC_ARENA_MAX: "2"
+    NAAS_NETBOX_ID: "acme-net"
+    NAAS_PLUGINS: "netbox_bgp,netbox_dns"
+  volumes:
+    - netbox-media:/opt/netbox/netbox/media
+    - netbox-reports:/opt/netbox/netbox/reports
+    - netbox-scripts:/opt/netbox/netbox/scripts
+
+services:
+  netbox:
+    <<: *netbox
+    depends_on:
+      postgres:
+        condition: service_started
+      redis:
+        condition: service_started
+    mem_limit: "1024m"
+    mem_reservation: "320m"
+    cpus: "1.0"
+    pids_limit: 512
+    healthcheck:
+      test: ["CMD", "/opt/netbox/health.sh"]
+      start_period: 600s
+      start_interval: 5s
+      interval: 15s
+      timeout: 5s
+      retries: 3
+    networks:
+      default: {}
+      edge:
+        aliases:
+          - "naas-t-acme-net-netbox"
+
+  netbox-worker:
+    <<: *netbox
+    # netbox がマイグレーションを終えて応答するまで待ってから rqworker を起動する
+    command:
+      - /bin/sh
+      - -c
+      - "until curl -sf -H 'Host: localhost' http://netbox:8080/login/ >/dev/null; do sleep 5; done; exec /opt/netbox/venv/bin/python /opt/netbox/netbox/manage.py rqworker"
+    depends_on:
+      netbox:
+        condition: service_started
+    mem_limit: "512m"
+    mem_reservation: "192m"
+    memswap_limit: "1g"
+    cpus: "0.5"
+    pids_limit: 512
+    healthcheck:
+      # 待ち合わせの sh の引数にも rqworker の文字があるので、python が rqworker を動かしていることを確かめる
+      test: ["CMD-SHELL", "pgrep -f '^/opt/netbox/venv/bin/python /opt/netbox/netbox/manage.py rqworker' >/dev/null || exit 1"]
+      start_period: 600s
+      start_interval: 5s
+      interval: 15s
+      timeout: 3s
+    networks:
+      default: {}
+
+  postgres:
+    image: "docker.io/postgres:18-alpine@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71"
+    pull_policy: missing
+    # 非 root で動かす（データのディレクトリは image の postgres ユーザーのもの）。cap は要らない
+    user: "70:70"
+    restart: unless-stopped
+    logging: *logging
+    labels:
+      io.naas.tenant: "acme-net"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    env_file:
+      - postgres.env
+    environment:
+      POSTGRES_DB: netbox
+      POSTGRES_USER: netbox
+    # 小さなテナント向けの設定
+    command:
+      - postgres
+      - -c
+      - shared_buffers=32MB
+      - -c
+      - max_connections=30
+      - -c
+      - work_mem=2MB
+      - -c
+      - maintenance_work_mem=32MB
+    mem_limit: "256m"
+    mem_reservation: "64m"
+    cpus: "0.5"
+    pids_limit: 256
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -q -t 2 -d netbox -U netbox"]
+      start_period: 60s
+      start_interval: 2s
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    volumes:
+      - postgres:/var/lib/postgresql
+    networks:
+      default: {}
+
+  redis:
+    image: "docker.io/valkey/valkey:9.1-alpine@sha256:56729e68bdda139cbd3f6a2538683dc3523325fc5711ea1a379938f1b37893f0"
+    pull_policy: missing
+    # 既存のテナントのデータ（root の所有）を読めるよう root のまま動かす。cap はすべて落とす
+    restart: unless-stopped
+    logging: *logging
+    labels:
+      io.naas.tenant: "acme-net"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    env_file:
+      - redis.env
+    command:
+      - sh
+      - -c
+      - exec valkey-server --appendonly yes --requirepass "$$REDIS_PASSWORD" --maxmemory 48mb --maxmemory-policy volatile-lru
+    mem_limit: "96m"
+    cpus: "0.25"
+    pids_limit: 128
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$REDIS_PASSWORD\" valkey-cli ping | grep -q PONG"]
+      start_period: 30s
+      start_interval: 2s
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    volumes:
+      - redis:/data
+    networks:
+      default: {}
+
+networks:
+  default:
+    labels:
+      io.naas.tenant: "acme-net"
+    ipam:
+      config:
+        - subnet: "198.18.0.16/28"
+  edge:
+    name: "naas_tenant-edge"
+    external: true
+
+volumes:
+  netbox-media: {}
+  netbox-reports: {}
+  netbox-scripts: {}
+  postgres: {}
+  redis: {}

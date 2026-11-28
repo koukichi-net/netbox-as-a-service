@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.subject}}</title>
+</head>
+<body style="margin:0; padding:0; background-color:#f3f4f6;">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#f3f4f6;">
+<tr>
+<td align="center" style="padding:24px 12px;">
+<table role="presentation" width="600" cellpadding="0" cellspacing="0" border="0" style="width:100%; max-width:600px; background-color:#ffffff; border:1px solid #d9dde3;">
+<tr>
+<td style="padding:18px 32px; border-bottom:1px solid #d9dde3; font-family:'Hiragino Sans','Hiragino Kaku Gothic ProN',Meiryo,'Noto Sans JP',sans-serif; font-size:15px; font-weight:bold; color:#1f2937;">{{.brand}}</td>
+</tr>
+<tr>
+<td style="padding:28px 32px 32px 32px; font-family:'Hiragino Sans','Hiragino Kaku Gothic ProN',Meiryo,'Noto Sans JP',sans-serif; font-size:15px; line-height:1.8; color:#1f2937;">
+{{template "content" .}}
+</td>
+</tr>
+<tr>
+<td style="padding:16px 32px; border-top:1px solid #d9dde3; font-family:'Hiragino Sans','Hiragino Kaku Gothic ProN',Meiryo,'Noto Sans JP',sans-serif; font-size:12px; line-height:1.7; color:#6b7280;">{{.brand}} から自動で送信しています。<br>このメールは送信専用です。返信いただいてもお答えできません。</td>
+</tr>
+</table>
+</td>
+</tr>
+</table>
+</body>
+</html>

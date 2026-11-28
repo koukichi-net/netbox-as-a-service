@@ -1,0 +1,196 @@
+{{- define "limits"}}
+    mem_limit: {{cq .Mem}}
+{{- if .MemReservation}}
+    mem_reservation: {{cq .MemReservation}}
+{{- end}}
+{{- if .MemSwap}}
+    memswap_limit: {{cq .MemSwap}}
+{{- end}}
+    cpus: {{cq .CPUs}}
+    pids_limit: {{.Pids}}
+{{- end -}}
+# このファイルは provisioner が作る。手で書き換えない（次の provision / reconfigure で上書きされる）。
+# netbox_id: {{.NetboxID}}
+# 秘密は同じディレクトリの *.env にある。env_file は docker compose CLI が読むので、ホストのパスに依存しない。
+# depends_on は service_started にし、compose には healthy を待たせない（待つのは provisioner がまとめて行う）。
+name: {{cq .Project}}
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+x-netbox: &netbox
+  image: {{cq .Image}}
+  pull_policy: never
+  user: "netbox:root"
+  restart: unless-stopped
+  logging: *logging
+  labels:
+    {{.TenantLabel}}: {{cq .NetboxID}}
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  env_file:
+    - netbox.env
+  environment:
+    DB_HOST: postgres
+    DB_NAME: netbox
+    DB_USER: netbox
+    # postgres の起動を compose に待たせないので、初回の initdb に間に合うよう長めに待つ
+    MAX_DB_WAIT_TIME: "300"
+    REDIS_HOST: redis
+    REDIS_DATABASE: "0"
+    REDIS_CACHE_HOST: redis
+    REDIS_CACHE_DATABASE: "1"
+    ALLOWED_HOSTS: {{cq .FQDN}}
+    CSRF_TRUSTED_ORIGINS: {{cq .PublicURL}}
+    SKIP_SUPERUSER: "true"
+    # メモリを抑える設定（1 テナントは小さく動かす）
+    GRANIAN_WORKERS: {{cq .Tuning.WebWorkers}}
+    GRANIAN_BLOCKING_THREADS: {{cq .Tuning.WebThreads}}
+    GRANIAN_BACKPRESSURE: {{cq .Tuning.WebBackpressure}}
+{{- if .Tuning.MallocArenaMax}}
+    MALLOC_ARENA_MAX: {{cq .Tuning.MallocArenaMax}}
+{{- end}}
+    NAAS_NETBOX_ID: {{cq .NetboxID}}
+    NAAS_PLUGINS: {{cq .Plugins}}
+  volumes:
+    - netbox-media:/opt/netbox/netbox/media
+    - netbox-reports:/opt/netbox/netbox/reports
+    - netbox-scripts:/opt/netbox/netbox/scripts
+
+services:
+  netbox:
+    <<: *netbox
+    depends_on:
+      postgres:
+        condition: service_started
+      redis:
+        condition: service_started
+{{- template "limits" .Netbox}}
+    healthcheck:
+      test: ["CMD", "/opt/netbox/health.sh"]
+      start_period: 600s
+      start_interval: 5s
+      interval: 15s
+      timeout: 5s
+      retries: 3
+    networks:
+      default: {}
+      edge:
+        aliases:
+          - {{cq .EdgeAlias}}
+
+  netbox-worker:
+    <<: *netbox
+    # netbox がマイグレーションを終えて応答するまで待ってから rqworker を起動する
+    command:
+      - /bin/sh
+      - -c
+      - "until curl -sf -H 'Host: localhost' http://netbox:8080/login/ >/dev/null; do sleep 5; done; exec /opt/netbox/venv/bin/python /opt/netbox/netbox/manage.py rqworker"
+    depends_on:
+      netbox:
+        condition: service_started
+{{- template "limits" .Worker}}
+    healthcheck:
+      # 待ち合わせの sh の引数にも rqworker の文字があるので、python が rqworker を動かしていることを確かめる
+      test: ["CMD-SHELL", "pgrep -f '^/opt/netbox/venv/bin/python /opt/netbox/netbox/manage.py rqworker' >/dev/null || exit 1"]
+      start_period: 600s
+      start_interval: 5s
+      interval: 15s
+      timeout: 3s
+    networks:
+      default: {}
+
+  postgres:
+    image: {{cq .PostgresImage}}
+    pull_policy: missing
+    # 非 root で動かす（データのディレクトリは image の postgres ユーザーのもの）。cap は要らない
+    user: "70:70"
+    restart: unless-stopped
+    logging: *logging
+    labels:
+      {{.TenantLabel}}: {{cq .NetboxID}}
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    env_file:
+      - postgres.env
+    environment:
+      POSTGRES_DB: netbox
+      POSTGRES_USER: netbox
+    # 小さなテナント向けの設定
+    command:
+      - postgres
+      - -c
+      - shared_buffers={{.Tuning.PgSharedBuffers}}
+      - -c
+      - max_connections={{.Tuning.PgMaxConnections}}
+      - -c
+      - work_mem={{.Tuning.PgWorkMem}}
+      - -c
+      - maintenance_work_mem={{.Tuning.PgMaintenanceWorkMem}}
+{{- template "limits" .Postgres}}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -q -t 2 -d netbox -U netbox"]
+      start_period: 60s
+      start_interval: 2s
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    volumes:
+      - postgres:/var/lib/postgresql
+    networks:
+      default: {}
+
+  redis:
+    image: {{cq .RedisImage}}
+    pull_policy: missing
+    # 既存のテナントのデータ（root の所有）を読めるよう root のまま動かす。cap はすべて落とす
+    restart: unless-stopped
+    logging: *logging
+    labels:
+      {{.TenantLabel}}: {{cq .NetboxID}}
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    env_file:
+      - redis.env
+    command:
+      - sh
+      - -c
+      - exec valkey-server --appendonly yes --requirepass "$$REDIS_PASSWORD"{{if .RedisMaxMemory}} --maxmemory {{.RedisMaxMemory}} --maxmemory-policy {{.Tuning.RedisMaxMemoryPolicy}}{{end}}
+{{- template "limits" .Redis}}
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$REDIS_PASSWORD\" valkey-cli ping | grep -q PONG"]
+      start_period: 30s
+      start_interval: 2s
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    volumes:
+      - redis:/data
+    networks:
+      default: {}
+
+networks:
+{{- if .Subnet}}
+  default:
+    labels:
+      {{.TenantLabel}}: {{cq .NetboxID}}
+    ipam:
+      config:
+        - subnet: {{cq .Subnet}}
+{{- else}}
+  # この仕組みより前に作ったテナント。網を作り直さないよう、ラベルとアドレスを付けない
+  default: {}
+{{- end}}
+  edge:
+    name: {{cq .EdgeNetwork}}
+    external: true
+
+volumes:
+  netbox-media: {}
+  netbox-reports: {}
+  netbox-scripts: {}
+  postgres: {}
+  redis: {}

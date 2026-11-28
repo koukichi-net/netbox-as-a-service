@@ -1,0 +1,335 @@
+# NaaS の共通の定義（compose プロジェクト naas。開発は naas-dev）。
+# 開発は compose.dev.yaml、本番は compose.prod.yaml を重ね、設定は deploy/env/*.env から読む（Makefile を参照）。
+# 入口（Traefik）とメールの送信（mailserver / Mailpit）は共有基盤 platform/ にあり、先に起動しておく。
+#
+# 網（docs/design.md 13 章）
+#   internal  198.18.17.0/24  NaaS の内部（外へは出られない）。mysql、各サービス
+#   edge      外部（platform）。Traefik → user-portal、admin-portal、auth:8080。provisioner は経路の確認に使う
+#   mail      外部（platform）。notifier（198.18.19.10）→ mailserver:25
+#   naas-tenant-edge は provisioner がテナントの NetBox だけをつなぐ。NaaS のサービスはどれもつながない
+name: naas
+
+x-logging: &logging
+  driver: json-file
+  options: { max-size: "10m", max-file: "5" }
+
+# Go のサービスに共通。ルートを読み取り専用にし、cap を全部外す
+x-go: &go
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  logging: *logging
+
+x-healthcheck: &healthcheck
+  interval: 10s
+  timeout: 5s
+  retries: 3
+  start_period: 30s
+
+services:
+  mysql:
+    image: mysql:8.4.13@sha256:8c233bad33d520a7aae1c1e619c3a9775f4a1ba2d463d692fada04ec7f40be00
+    restart: unless-stopped
+    # バイナリログを無効にする（初期パスワードを含む行がログに残らないように）
+    command: ["--disable-log-bin", "--character-set-server=utf8mb4", "--collation-server=utf8mb4_0900_ai_ci"]
+    environment:
+      MYSQL_ROOT_PASSWORD_FILE: /run/secrets/mysql_root_password
+    secrets: [mysql_root_password, db_auth_password, db_tenant_password, db_notify_password]
+    volumes:
+      - mysql-data:/var/lib/mysql
+      - ./deploy/mysql/init:/docker-entrypoint-initdb.d:ro
+    networks: [internal]
+    mem_limit: 1g
+    # メモリが足りなくなったとき、テナントより先に殺されにくくする
+    oom_score_adj: -500
+    logging: *logging
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p\"$$(cat /run/secrets/mysql_root_password)\" --silent"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 60s
+
+  # NaaS の経路の設定を edge-dynamic に置いて終わる（起動のたびに置き直す）
+  traefik-config:
+    image: alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+    restart: "no"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    network_mode: none
+    entrypoint: ["/bin/sh", "/src/install.sh"]
+    environment:
+      BASE_DOMAIN: ${BASE_DOMAIN:?}
+      ID_HOST: ${ID_HOST:?}
+    volumes:
+      - ./deploy/traefik:/src:ro
+      - edge-dynamic:/dynamic
+    logging: *logging
+
+  auth:
+    <<: *go
+    build: ./services/auth
+    image: naas-auth:local
+    environment:
+      DB_DSN_FILE: /run/secrets/db_auth_dsn
+      INTERNAL_API_TOKEN_FILE: /run/secrets/internal_api_token
+      # 管理 API の Bearer。admin-portal と同じ値（admin_portal_api_token）
+      ADMIN_API_TOKEN_FILE: /run/secrets/admin_portal_api_token
+      MASTER_KEY_FILE: /run/secrets/auth_master_key
+      NOTIFIER_URL: http://notifier:8080
+      PUBLIC_URL: ${ID_URL:?}
+      OIDC_CLIENTS_FILE: /etc/auth/clients.yaml
+      DEFAULT_RETURN_URL: ${USER_PORTAL_URL:?}/
+      COOKIE_SECURE: ${COOKIE_SECURE:?}
+      BOOTSTRAP_ADMIN_EMAIL: ${NAAS_ADMIN_EMAIL:?}
+      BOOTSTRAP_ADMIN_PASSWORD_FILE: /run/secrets/bootstrap_admin_password
+      # 管理 API は内部網のアドレスだけで待つ（edge 網からは届かない）
+      ADMIN_LISTEN_ADDR: 198.18.17.3:8081
+      # X-Forwarded-For を信じるのは edge 網の Traefik だけ
+      TRUSTED_PROXIES: 198.18.18.2/32
+      RATE_LIMIT_LOGIN_PER_IP: ${AUTH_RATE_LIMIT_LOGIN_PER_IP:-60}
+      RATE_LIMIT_AUTHORIZE_PER_IP: ${AUTH_RATE_LIMIT_AUTHORIZE_PER_IP:-120}
+      RATE_LIMIT_MAIL_PER_IP: ${AUTH_RATE_LIMIT_MAIL_PER_IP:-20}
+      RATE_LIMIT_LOGIN_PER_EMAIL: ${AUTH_RATE_LIMIT_LOGIN_PER_EMAIL:-30}
+      RATE_LIMIT_MAIL_PER_EMAIL: ${AUTH_RATE_LIMIT_MAIL_PER_EMAIL:-5}
+    secrets:
+      - db_auth_dsn
+      - internal_api_token
+      - admin_portal_api_token
+      - auth_master_key
+      - bootstrap_admin_password
+      - oidc_user_portal_secret
+      - oidc_admin_portal_secret
+    networks:
+      internal:
+        ipv4_address: 198.18.17.3
+        # 管理 API は http://auth-admin:8081 で呼ぶ（この名前は内部網でだけ引ける）
+        aliases: [auth-admin]
+      edge: {}
+    # argon2id（1 回 19MiB、同時に数件）を使うので、ほかの Go のサービスより多めにする（E2E の実測で約 130MiB）
+    mem_limit: 256m
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD", "/auth", "healthcheck"]
+    depends_on:
+      mysql: { condition: service_healthy }
+      notifier: { condition: service_healthy }
+
+  tenant:
+    <<: *go
+    build: ./services/tenant
+    image: naas-tenant:local
+    environment:
+      DB_DSN_FILE: /run/secrets/db_tenant_dsn
+      # 受け口のトークン（呼び出し元ごとに別の値）
+      PROVISIONER_API_TOKEN_FILE: /run/secrets/provisioner_api_token
+      USER_PORTAL_API_TOKEN_FILE: /run/secrets/user_portal_api_token
+      ADMIN_PORTAL_API_TOKEN_FILE: /run/secrets/admin_portal_api_token
+      # notifier を呼ぶときのトークン
+      INTERNAL_API_TOKEN_FILE: /run/secrets/internal_api_token
+      NOTIFIER_URL: http://notifier:8080
+      BASE_DOMAIN: ${BASE_DOMAIN:?}
+      PUBLIC_SCHEME: ${PUBLIC_SCHEME:?}
+      PUBLIC_PORT: ${PUBLIC_PORT:-}
+      PLUGIN_CATALOG_FILE: /etc/naas/catalog.yaml
+      MAX_INSTANCES_PER_USER: ${MAX_INSTANCES_PER_USER:-3}
+      MAX_TOTAL_INSTANCES: ${MAX_TOTAL_INSTANCES:-16}
+      MAX_RUNNING_JOBS: "1"
+      INSTANCE_TTL_DAYS: ${INSTANCE_TTL_DAYS:-60}
+      EXTEND_DAYS: ${EXTEND_DAYS:-30}
+      EXTEND_WINDOW_DAYS: ${EXTEND_WINDOW_DAYS:-10}
+      USER_PORTAL_URL: ${USER_PORTAL_URL:?}
+      ADMIN_NOTIFY_EMAIL: ${NAAS_ADMIN_EMAIL:?}
+      ADMIN_PORTAL_URL: ${ADMIN_PORTAL_URL:?}
+    secrets: [db_tenant_dsn, provisioner_api_token, user_portal_api_token, admin_portal_api_token, internal_api_token]
+    volumes:
+      - ./plugins/catalog.yaml:/etc/naas/catalog.yaml:ro
+    networks: [internal]
+    mem_limit: 128m
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD", "/usr/local/bin/tenant", "healthcheck"]
+    depends_on:
+      mysql: { condition: service_healthy }
+      notifier: { condition: service_healthy }
+
+  notifier:
+    <<: *go
+    build: ./services/notifier
+    image: naas-notifier:local
+    environment:
+      DB_DSN_FILE: /run/secrets/db_notify_dsn
+      INTERNAL_API_TOKEN_FILE: /run/secrets/internal_api_token
+      # 一覧だけを読めるトークン。admin-portal と同じ値（admin_portal_api_token）
+      READONLY_API_TOKEN_FILE: /run/secrets/admin_portal_api_token
+      # 本番は platform の mailserver、開発は Mailpit（mail 網の別名 mailserver）
+      SMTP_HOST: mailserver
+      SMTP_PORT: "25"
+      MAIL_FROM: ${MAIL_FROM:?}
+      # エンベロープ From。本番は mailserver も BOUNCE_ADDRESS に書き換える。空なら MAIL_FROM のアドレス
+      MAIL_ENVELOPE_FROM: ${BOUNCE_ADDRESS:-}
+      ALLOWED_URL_HOSTS: ${ALLOWED_URL_HOSTS:?}
+      REQUIRE_HTTPS_URLS: ${REQUIRE_HTTPS_URLS:-false}
+    secrets: [db_notify_dsn, internal_api_token, admin_portal_api_token]
+    networks:
+      internal: {}
+      mail:
+        # mailserver はこのアドレス（RELAY_NETWORKS）からの中継だけを受ける
+        ipv4_address: 198.18.19.10
+    mem_limit: 128m
+    # 送信中の 1 通を SMTP_TIMEOUT（60s）まで待ってから止まる
+    stop_grace_period: 90s
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD", "/notifier", "healthcheck"]
+    depends_on:
+      mysql: { condition: service_healthy }
+
+  provisioner:
+    <<: *go
+    build: ./services/provisioner
+    image: naas-provisioner:local
+    environment:
+      TENANT_URL: http://tenant:8080
+      NOTIFIER_URL: http://notifier:8080
+      INTERNAL_API_TOKEN_FILE: /run/secrets/internal_api_token
+      PROVISIONER_API_TOKEN_FILE: /run/secrets/provisioner_api_token
+      BASE_DOMAIN: ${BASE_DOMAIN:?}
+      PUBLIC_SCHEME: ${PUBLIC_SCHEME:?}
+      PUBLIC_PORT: ${PUBLIC_PORT:-}
+      STATE_DIR: /var/lib/naas/tenants
+      TRAEFIK_DYNAMIC_DIR: /dynamic
+      TENANT_EDGE_NETWORK: naas-tenant-edge
+      TENANT_SUBNET_POOL: 198.18.0.0/20
+      NETBOX_IMAGE: ${NETBOX_IMAGE:-naas-netbox:current}
+      PLUGIN_CATALOG_FILE: /etc/naas/catalog.yaml
+      MAX_CONCURRENT_JOBS: "1"
+      WORKER_ID: provisioner-1
+      # ルートが読み取り専用なので、docker CLI の設定の置き場を tmpfs にする
+      DOCKER_CONFIG: /tmp/docker
+    secrets: [internal_api_token, provisioner_api_token]
+    volumes:
+      # docker.sock を持つのは provisioner だけ（テナントの compose を動かす）
+      - /var/run/docker.sock:/var/run/docker.sock
+      - provisioner-state:/var/lib/naas/tenants
+      - edge-dynamic:/dynamic
+      - ./plugins/catalog.yaml:/etc/naas/catalog.yaml:ro
+    tmpfs:
+      - /tmp:size=16m
+    # 経路の確認のため edge にもつなぐ。naas-tenant-edge にはつながない（テナントから届いてしまうため）
+    networks: [internal, edge]
+    mem_limit: 256m
+    # 止めるときは実行中のジョブを止めて tenant に返す
+    stop_grace_period: 30s
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8080/healthz || exit 1"]
+    depends_on:
+      tenant: { condition: service_healthy }
+      notifier: { condition: service_healthy }
+
+  user-portal:
+    <<: *go
+    build:
+      context: ./services/portal
+      target: user-portal
+    image: naas-user-portal:local
+    environment:
+      PUBLIC_URL: ${USER_PORTAL_URL:?}
+      TENANT_URL: http://tenant:8080
+      TENANT_API_TOKEN_FILE: /run/secrets/user_portal_api_token
+      OIDC_ISSUER: ${ID_URL:?}
+      OIDC_INTERNAL_URL: http://auth:8080
+      OIDC_CLIENT_ID: naas-user-portal
+      OIDC_CLIENT_SECRET_FILE: /run/secrets/oidc_user_portal_secret
+      SESSION_KEY_FILE: /run/secrets/user_portal_session_key
+      BASE_DOMAIN: ${BASE_DOMAIN:?}
+      COOKIE_SECURE: ${COOKIE_SECURE:?}
+      SUPPORT_EMAIL: ${SUPPORT_EMAIL:-}
+      # 有効期限の日数は渡さない（portal は tenant がインスタンスごとに返す値を表示する）
+    secrets: [user_portal_api_token, oidc_user_portal_secret, user_portal_session_key]
+    networks: [internal, edge]
+    mem_limit: 128m
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD", "/app", "healthcheck"]
+    depends_on:
+      auth: { condition: service_healthy }
+      tenant: { condition: service_healthy }
+      traefik-config: { condition: service_completed_successfully }
+
+  admin-portal:
+    <<: *go
+    build:
+      context: ./services/portal
+      target: admin-portal
+    image: naas-admin-portal:local
+    environment:
+      PUBLIC_URL: ${ADMIN_PORTAL_URL:?}
+      TENANT_URL: http://tenant:8080
+      TENANT_API_TOKEN_FILE: /run/secrets/admin_portal_api_token
+      OIDC_ISSUER: ${ID_URL:?}
+      OIDC_INTERNAL_URL: http://auth:8080
+      OIDC_CLIENT_ID: naas-admin-portal
+      OIDC_CLIENT_SECRET_FILE: /run/secrets/oidc_admin_portal_secret
+      SESSION_KEY_FILE: /run/secrets/admin_portal_session_key
+      AUTH_ADMIN_URL: http://auth-admin:8081
+      AUTH_ADMIN_TOKEN_FILE: /run/secrets/admin_portal_api_token
+      NOTIFIER_URL: http://notifier:8080
+      NOTIFIER_API_TOKEN_FILE: /run/secrets/admin_portal_api_token
+      BASE_DOMAIN: ${BASE_DOMAIN:?}
+      COOKIE_SECURE: ${COOKIE_SECURE:?}
+      SUPPORT_EMAIL: ${SUPPORT_EMAIL:-}
+      # 有効期限の日数は渡さない（portal は tenant がインスタンスごとに返す値を表示する）
+    secrets: [admin_portal_api_token, oidc_admin_portal_secret, admin_portal_session_key]
+    networks: [internal, edge]
+    mem_limit: 128m
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD", "/app", "healthcheck"]
+    depends_on:
+      auth: { condition: service_healthy }
+      tenant: { condition: service_healthy }
+      notifier: { condition: service_healthy }
+      traefik-config: { condition: service_completed_successfully }
+
+networks:
+  internal:
+    # 外へは出られない網。NaaS のサービスどうしだけが話す
+    internal: true
+    ipam:
+      config:
+        - subnet: 198.18.17.0/24
+          gateway: 198.18.17.1
+          ip_range: 198.18.17.128/25   # 固定アドレス（auth の .3 など）は前半
+  edge:
+    external: true
+  mail:
+    external: true
+
+volumes:
+  mysql-data:
+  provisioner-state:
+  edge-dynamic:
+    external: true
+
+secrets:
+  mysql_root_password: { file: "${SECRETS_DIR:?}/mysql_root_password" }
+  db_auth_password: { file: "${SECRETS_DIR}/db_auth_password" }
+  db_tenant_password: { file: "${SECRETS_DIR}/db_tenant_password" }
+  db_notify_password: { file: "${SECRETS_DIR}/db_notify_password" }
+  db_auth_dsn: { file: "${SECRETS_DIR}/db_auth_dsn" }
+  db_tenant_dsn: { file: "${SECRETS_DIR}/db_tenant_dsn" }
+  db_notify_dsn: { file: "${SECRETS_DIR}/db_notify_dsn" }
+  internal_api_token: { file: "${SECRETS_DIR}/internal_api_token" }
+  user_portal_api_token: { file: "${SECRETS_DIR}/user_portal_api_token" }
+  admin_portal_api_token: { file: "${SECRETS_DIR}/admin_portal_api_token" }
+  provisioner_api_token: { file: "${SECRETS_DIR}/provisioner_api_token" }
+  oidc_user_portal_secret: { file: "${SECRETS_DIR}/oidc_user_portal_secret" }
+  oidc_admin_portal_secret: { file: "${SECRETS_DIR}/oidc_admin_portal_secret" }
+  user_portal_session_key: { file: "${SECRETS_DIR}/user_portal_session_key" }
+  admin_portal_session_key: { file: "${SECRETS_DIR}/admin_portal_session_key" }
+  auth_master_key: { file: "${SECRETS_DIR}/auth_master_key" }
+  bootstrap_admin_password: { file: "${SECRETS_DIR}/bootstrap_admin_password" }
