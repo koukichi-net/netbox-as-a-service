@@ -62,3 +62,14 @@ plugins:
     summary: パスワードなどの秘密の情報を暗号化して機器に結び付けて保存します
     homepage: https://github.com/Onemind-Services-LLC/netbox-secrets
     config: {}
+  - key: netbox_proxbox
+    name: Proxbox
+    package: netbox-proxbox==0.0.33
+    summary: Proxmox のクラスターや仮想マシンを NetBox に取り込みます（別途、インターネットから届く proxbox-api が必要です）
+    homepage: https://github.com/emersonfelipesp/netbox-proxbox
+    # 同期は別プロセスのバックエンド proxbox-api（同じ版の 0.0.33）が行う。NetBox → proxbox-api → Proxmox と、proxbox-api → NetBox の API。
+    # テナントからはプライベートアドレスに届かないので、proxbox-api はインターネットから届く場所に利用者が置き、画面で登録する。
+    # automatic_background_tasks: false で、起動時のバックエンド探しと、1 分ごとのサービス監視のジョブ
+    # （netbox-rpc が無いと何もしないが、ジョブの記録が 1 分に 1 件増える）を止める。同期と画面・API はそのまま使える
+    config:
+      automatic_background_tasks: false

@@ -233,8 +233,8 @@ func Load(getenv func(string) string) (*Config, error) {
 		return l
 	}
 	c.Limits = Limits{
-		// netbox の上限は、プラグイン 10 個の初回マイグレーションの最大（約 1160MiB）に余裕を足した値。定常は 320〜410MiB
-		Netbox:   limits("NETBOX", "1280m", "384m", "1.0", 512),
+		// netbox の上限は、プラグイン 11 個の初回マイグレーションの最大（ページキャッシュ込みで 1140〜1295MiB）に余裕を足した値。定常は 320〜410MiB
+		Netbox:   limits("NETBOX", "1536m", "384m", "1.0", 512),
 		Worker:   limits("WORKER", "512m", "320m", "0.5", 512),
 		Postgres: limits("POSTGRES", "256m", "96m", "0.5", 256),
 		Redis:    limits("REDIS", "96m", "16m", "0.25", 128),

@@ -6,7 +6,7 @@ services:
     image: ${NETBOX_IMAGE:-naas-netbox:current}
     pull_policy: never
     user: "netbox:root"
-    mem_limit: 1280m
+    mem_limit: 1536m
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     environment:

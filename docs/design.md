@@ -361,10 +361,12 @@ http:
 ホストにスワップがある場合は `*_MEMSWAP_LIMIT`（メモリとスワップの合計。compose の `memswap_limit`）でスワップの量を決める（既定は付けない。付けないと、ホストにスワップがあれば Docker の既定で上限と同じ量までスワップを使う）。
 既定値は実測（NetBox 4.7.6、arm64）から決めた：初回の provision の最大は netbox 約 1020MiB（プラグイン 0 個）〜1160MiB（10 個）、worker 約 340MiB、postgres 約 80MiB。
 定常（放置 5 分と、画面を数ページ開いたあと）は netbox 320〜410MiB、worker 270〜310MiB、postgres 60〜85MiB、valkey 11〜16MiB で、1 テナントの合計は 0 個で約 710MiB、10 個で約 810MiB。
+プラグインを 11 個（Proxbox を足した）にしたときの測り直し（NetBox 4.7.6、arm64。上限を外して cgroup の `memory.peak` で測った）では、初回の netbox の最大は 0 個・Proxbox だけ・10 個・11 個のどれでも 1140〜1295MiB と回ごとのばらつきが大きく、以前の既定の上限 1280m にはほとんど余裕がなかった（上限 1280m で 11 個を動かした 1 回は上限に達し、ページキャッシュを捨てて続いた。OOM で落ちた回はない）。そのため既定の上限を 1536m に上げた。構築は同時に 1 件だけなので、上限に近づくテナントも同時に 1 つで、全体の容量の見積もり（定常の合計）は変わらない。
+初回の起動（ログイン画面が返るまで）は 0 個で約 140 秒、10 個で約 215 秒、11 個で約 400 秒（Proxbox のマイグレーションが 100 件を超えるため）。起動の直後の netbox は 11 個で約 405MiB、worker は約 345MiB。
 
 | サービス | メモリの上限 | メモリの目安 | CPU | プロセス数 |
 |---|---|---|---|---|
-| netbox | `NETBOX_MEM_LIMIT`（1280m） | `NETBOX_MEM_RESERVATION`（384m） | `NETBOX_CPUS`（1.0） | `NETBOX_PIDS_LIMIT`（512） |
+| netbox | `NETBOX_MEM_LIMIT`（1536m） | `NETBOX_MEM_RESERVATION`（384m） | `NETBOX_CPUS`（1.0） | `NETBOX_PIDS_LIMIT`（512） |
 | netbox-worker | `WORKER_MEM_LIMIT`（512m） | `WORKER_MEM_RESERVATION`（320m） | `WORKER_CPUS`（0.5） | `WORKER_PIDS_LIMIT`（512） |
 | postgres | `POSTGRES_MEM_LIMIT`（256m） | `POSTGRES_MEM_RESERVATION`（96m） | `POSTGRES_CPUS`（0.5） | `POSTGRES_PIDS_LIMIT`（256） |
 | redis | `REDIS_MEM_LIMIT`（96m） | `REDIS_MEM_RESERVATION`（16m） | `REDIS_CPUS`（0.25） | `REDIS_PIDS_LIMIT`（128） |
