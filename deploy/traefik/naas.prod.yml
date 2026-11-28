@@ -57,12 +57,17 @@ http:
       headers:
         stsSeconds: 31536000
         contentTypeNosniff: true
-    # 接続元 IP ごとの回数の上限（auth は自分でもログインなどに上限を持つ）
+    # 接続元 IP ごとの回数の上限（auth は自分でもログインなどに上限を持つ）。
+    # IPv6 は /64 ごとに数える（利用者は /64 をまるごと持つことが多く、アドレスを替えれば上限をすり抜けられるため）。
+    # ipStrategy の depth と excludedIPs は書かない（直接の接続元を使う。X-Forwarded-For は見ない）
     naas-ratelimit:
       rateLimit:
         average: 20
         period: 1s
         burst: 60
+        sourceCriterion:
+          ipStrategy:
+            ipv6Subnet: 64
     naas-admin-allow:
       ipAllowList:
         sourceRange: [${ADMIN_ALLOW_CIDRS_YAML}]
@@ -80,4 +85,7 @@ http:
         average: 50
         period: 1s
         burst: 200
+        sourceCriterion:
+          ipStrategy:
+            ipv6Subnet: 64
 # TLS の最低版（既定で 1.2）など、全サービスに効く設定はここに書かない

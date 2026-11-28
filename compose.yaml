@@ -4,7 +4,8 @@
 #
 # 網（docs/design.md 13 章）
 #   internal  198.18.17.0/24  NaaS の内部（外へは出られない）。mysql、各サービス
-#   edge      外部（platform）。Traefik → user-portal、admin-portal、auth:8080。provisioner は経路の確認に使う
+#   edge      外部（platform）。Traefik → user-portal、admin-portal、auth:8080。provisioner は経路の確認に使う。
+#             IPv4 と IPv6（fd00:198:18:18::/64）を持つ
 #   mail      外部（platform）。notifier（198.18.19.10）→ mailserver:25
 #   naas-tenant-edge は provisioner がテナントの NetBox だけをつなぐ。NaaS のサービスはどれもつながない
 name: naas
@@ -87,8 +88,9 @@ services:
       BOOTSTRAP_ADMIN_PASSWORD_FILE: /run/secrets/bootstrap_admin_password
       # 管理 API は内部網のアドレスだけで待つ（edge 網からは届かない）
       ADMIN_LISTEN_ADDR: 198.18.17.3:8081
-      # X-Forwarded-For を信じるのは edge 網の Traefik だけ
-      TRUSTED_PROXIES: 198.18.18.2/32
+      # X-Forwarded-For を信じるのは edge 網の Traefik だけ。edge は IPv6 も持ち、Traefik が IPv6 でつないでくる
+      # こともあるので両方を書く（platform/compose.yaml の Traefik の ipv4_address と ipv6_address）
+      TRUSTED_PROXIES: 198.18.18.2/32,fd00:198:18:18::2/128
       RATE_LIMIT_LOGIN_PER_IP: ${AUTH_RATE_LIMIT_LOGIN_PER_IP:-60}
       RATE_LIMIT_AUTHORIZE_PER_IP: ${AUTH_RATE_LIMIT_AUTHORIZE_PER_IP:-120}
       RATE_LIMIT_MAIL_PER_IP: ${AUTH_RATE_LIMIT_MAIL_PER_IP:-20}

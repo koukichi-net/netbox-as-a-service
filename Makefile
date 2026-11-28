@@ -13,14 +13,24 @@ PROD          := docker compose -p naas --env-file $(PROD_ENV) -f compose.yaml -
 
 NETBOX_IMAGE ?= naas-netbox:current
 
-.PHONY: help netbox-image dev-up dev-down dev-logs dev-reset prod-up prod-down prod-logs print-dns e2e \
-	guard-dev guard-prod
+.PHONY: help netbox-image dev-up dev-down dev-logs dev-reset prod-up prod-down prod-logs print-dns print-web-dns e2e \
+	guard-dev guard-prod guard-edge
 
 help: ## 使える操作の一覧
 	@grep -E '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | sed -e 's/:.*## /\t/'
 
 netbox-image: ## プラグイン入りの NetBox イメージを組む（同じ土台とカタログなら組み直さない）
 	$(MAKE) -C services/provisioner netbox-image
+
+# 網 edge が IPv6 を持たない古い形で残っていれば止める。そのまま up すると、compose は網を作り直そうとして
+# Traefik を止め、つながっているコンテナがあるので網を消せずに失敗する（Traefik は止まったままになる）
+guard-edge:
+	@if docker network inspect edge >/dev/null 2>&1 && \
+	   [ "$$(docker network inspect -f '{{.EnableIPv6}}' edge)" != true ]; then \
+	  echo "エラー: 網 edge に IPv6 がありません。いったん止めて網を作り直してから起動してください" >&2; \
+	  echo "  開発：make dev-down → docker network rm edge（残っていれば）→ make dev-up" >&2; \
+	  echo "  本番：docs/operations.md「IPv6 に切り替える」" >&2; exit 1; \
+	fi
 
 # ---- 開発 ----
 
@@ -35,7 +45,7 @@ guard-dev:
 	  echo "エラー: 本番のデータ（ボリューム naas_mysql-data）があります。このホストでは dev-* を使えません" >&2; exit 1; \
 	fi
 
-dev-up: guard-dev ## 開発環境を起動する（platform-dev → naas-dev）
+dev-up: guard-dev guard-edge ## 開発環境を起動する（platform-dev → naas-dev）
 	deploy/gen-secrets.sh ./secrets/dev
 	$(DEV_PLATFORM) up -d --wait
 	$(DEV) up -d --build --wait
@@ -65,7 +75,7 @@ guard-prod:
 	done
 	@test -f $(PROD_ENV) || { echo "エラー: $(PROD_ENV) がありません（$(PROD_ENV).example を写して作る）" >&2; exit 1; }
 
-prod-up: guard-prod ## 本番を起動・更新する（NetBox のイメージ → 秘密 → platform → naas）
+prod-up: guard-prod guard-edge ## 本番を起動・更新する（NetBox のイメージ → 秘密 → platform → naas）
 	@test -s secrets/cf_dns_api_token || { echo "エラー: secrets/cf_dns_api_token がありません（docs/operations.md）" >&2; exit 1; }
 	@docker image inspect $(NETBOX_IMAGE) >/dev/null 2>&1 || $(MAKE) netbox-image
 	deploy/gen-secrets.sh ./secrets
@@ -81,6 +91,16 @@ prod-logs: guard-prod ## 本番のログを追う
 
 print-dns: guard-prod ## メールのために登録する DNS レコードを表示する
 	$(PROD_PLATFORM) exec mailserver print-dns
+
+# 値は prod.env の PUBLIC_IP、PUBLIC_IPV6、BASE_DOMAIN、ID_HOST（Cloudflare ではどれも DNS only にする）
+print-web-dns: ## 入口（利用者、ID 基盤、テナント）のために登録する DNS レコード（A と AAAA）を表示する
+	@test -f $(PROD_ENV) || { echo "エラー: $(PROD_ENV) がありません（$(PROD_ENV).example を写して作る）" >&2; exit 1; }
+	@v() { sed -n "s/^$$1=//p" $(PROD_ENV) | tail -n 1; }; \
+	ip4=$$(v PUBLIC_IP); ip6=$$(v PUBLIC_IPV6); base=$$(v BASE_DOMAIN); id=$$(v ID_HOST); \
+	for n in "$$base" "*.$$base" "$$id"; do \
+	  printf '%s\tA\t%s\n' "$$n" "$$ip4"; \
+	  if [ -n "$$ip6" ]; then printf '%s\tAAAA\t%s\n' "$$n" "$$ip6"; fi; \
+	done
 
 # ---- 試験 ----
 

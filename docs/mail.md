@@ -61,7 +61,8 @@ docker compose -p platform --env-file deploy/env/prod.env -f platform/compose.ya
 
 - PTR は Cloudflare ではなく、103.202.216.12 を割り当てた事業者（VPS など）の管理画面で `mail.naas.iikanzi.com` に設定する。
 - 正引きと逆引きが一致していること（103.202.216.12 → mail.naas.iikanzi.com → 103.202.216.12）を確かめる。Gmail などは一致しない送信元を強く疑う。
-- mailserver は IPv4 だけで送るので（`inet_protocols=ipv4`）、IPv6 の逆引きは要らない。
+- mailserver は IPv4 だけで送るので（`inet_protocols=ipv4`）、IPv6 の逆引きは要らない。Web の入口（80/443）は IPv6 にも対応したが、メールの送受信は IPv4 だけのまま（`docs/design.md` 13 章「IPv6」）。
+- 将来 IPv6 でも送る場合に要るもの：公開 IPv6（2403:bd80:c000::30）の逆引き（PTR → `mail.naas.iikanzi.com`。事業者で設定する）と、`mail.naas.iikanzi.com` の AAAA（正引きと逆引きを一致させる）、SPF への `ip6:2403:bd80:c000::30` の追加（naas.iikanzi.com と iikanzi.com の両方）。そのうえで `inet_protocols` を変え、25 番を IPv6 でも公開する（docker-proxy を通さないよう `mail` 網にも IPv6 を持たせる。6 章）。
 
 ## 4. iikanzi.com に既存のメール設定がある場合
 

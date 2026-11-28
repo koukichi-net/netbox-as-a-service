@@ -506,7 +506,7 @@ DMARC は DKIM（d=iikanzi.com、厳密一致）と SPF（naas.iikanzi.com、組
 
 | 網 | 作るもの | つながるもの |
 |---|---|---|
-| `edge` | platform | Traefik（198.18.18.2）、user-portal、admin-portal、auth（公開側 :8080 だけを Traefik につなぐ）、provisioner（経路の確認） |
+| `edge`（IPv4 と IPv6） | platform | Traefik（198.18.18.2、fd00:198:18:18::2）、user-portal、admin-portal、auth（公開側 :8080 だけを Traefik につなぐ）、provisioner（経路の確認） |
 | `naas-tenant-edge`（ブリッジ `naas-tedge`） | platform | Traefik（198.18.16.2）、各テナントの netbox |
 | `mail` | platform | mailserver（198.18.19.2。開発は Mailpit が同じアドレスと別名 `mailserver` で受ける）、notifier（198.18.19.10） |
 | `naas_internal`（`internal: true`。外へ出られない） | naas | mysql、auth、tenant、notifier、provisioner、user-portal、admin-portal |
@@ -523,6 +523,8 @@ DMARC は DKIM（d=iikanzi.com、厳密一致）と SPF（naas.iikanzi.com、組
 | 開発 | http://naas.localhost:8080 | http://id.localhost:8080 | http://naas.localhost:8081 | http://&lt;id&gt;.naas.localhost:8080 |
 
 開発では Traefik の web（:80）を 127.0.0.1:8080 に、admin（:8443）を 127.0.0.1:8081 に、Mailpit を 127.0.0.1:8025 に公開する。
+
+本番の公開：80/443 は IPv4 と IPv6、8443（管理者ポータル）と 25（mailserver）は IPv4 だけ。利用者ポータル、ID 基盤、テナントの NetBox には IPv6 のクライアントからもつながり、Traefik と各サービスから見た接続元はクライアントの実際の IPv6 アドレスになる。何が IPv6 に対応し、何が IPv4 だけかは 13 章の「IPv6」。
 
 ## 11. リポジトリの構成
 
@@ -692,7 +694,7 @@ URL 型の項目（verify_url、reset_url、account_url、login_url）は必ず 
 
 - 超えたら 429 と `Retry-After` を返す。画面には「しばらく時間をおいてください」と待つ時間（分）を出し、`/passkeys/` には JSON の `too_many_requests` を返す
 - メールアドレスごとの上限は登録の有無にかかわらず同じように数えるので、応答から登録の有無は分からない。DB にはメールアドレスや IP アドレスをそのまま残さず、「用途と値」の SHA-256 で数える
-- 接続元 IP は、直接の接続元が `TRUSTED_PROXIES` に入っているときだけ、X-Forwarded-For を右端からたどって、信頼するプロキシーでない最初のアドレスを使う。それ以外は直接の接続元を使う。IPv6 は /64 ごとに数える
+- 接続元 IP は、直接の接続元が `TRUSTED_PROXIES` に入っているときだけ、X-Forwarded-For を右端からたどって、信頼するプロキシーでない最初のアドレスを使う。それ以外は直接の接続元を使う。IPv6 は /64 ごとに数える（Traefik の回数の上限も IPv6 は /64 ごと。13 章「IPv6」）
 
 ### 鍵
 
@@ -737,11 +739,40 @@ Docker の既定のアドレスプール（172.17〜31、192.168）とも、Tail
 
 | 網 | 範囲 | 備考 |
 |---|---|---|
-| `edge` | 198.18.18.0/24 | |
+| `edge` | 198.18.18.0/24、fd00:198:18:18::/64 | Traefik は 198.18.18.2 と fd00:198:18:18::2 に固定。IPv6 を持つのはこの網だけ |
 | `naas-tenant-edge` | 198.18.16.0/24 | Traefik は 198.18.16.2 に固定。ブリッジ名は `naas-tedge` |
 | `naas_internal` | 198.18.17.0/24 | |
 | `mail` | 198.18.19.0/24 | mailserver は 198.18.19.2。notifier は 198.18.19.10 に固定 |
 | テナントごとの網 | 198.18.0.0/20 を /28 ずつ | provisioner が割り当てる |
+
+### IPv6
+
+本番のサーバーは公開 IPv4（`PUBLIC_IP`）と公開 IPv6（`PUBLIC_IPV6`）を持つ。IPv6 に対応させるのは、利用者に見える入口（80/443）だけにする。
+
+| もの | IPv6 | 理由 |
+|---|---|---|
+| 利用者ポータル、ID 基盤、テナントの NetBox（80/443） | 対応する | 公開 DNS に AAAA を置く（`naas.iikanzi.com`、`*.naas.iikanzi.com`、`id.iikanzi.com`） |
+| 管理者ポータル（8443） | IPv4 だけ | 下の「管理者ポータルの接続元」 |
+| メールの送信と、バウンスの受け口（mailserver の 25） | IPv4 だけ | IPv6 の逆引きを用意していない（`docs/mail.md`） |
+| テナントの NetBox からの外向きの通信 | IPv4 だけ | 今回は対象外。テナントの網と `naas-tenant-edge` は IPv4 だけのまま |
+| `naas_internal`、`mail`、テナントの網 | IPv4 だけ | |
+
+接続元を保つしくみ：
+
+- Docker は、公開したポートに IPv6 で来た接続を、宛先のコンテナの網が IPv6 を持っていれば ip6tables の DNAT でそのコンテナへ送る。接続元はクライアントのアドレスのまま届く
+- 網が IPv4 だけだと、Docker の中継プロセス（docker-proxy）が IPv6 で受けて IPv4 でつなぎ直す。このとき接続元はその網のゲートウェイ（edge なら 198.18.18.1）に変わり、回数の上限や接続元の制限が意味を持たなくなる。以前の本番が 80/443 を IPv4 だけで公開していたのはこのため
+- そこで `edge` に IPv6（ULA の fd00:198:18:18::/64）を持たせ、Traefik を `[::]:80` と `[::]:443` でも公開する（`platform/compose.prod.yaml`）。待つアドレスを `PUBLIC_IPV6` に絞らないのは、起動の時点でそのアドレスがまだ使えないと待ち受けに失敗するおそれがあるため
+- Docker Engine 29.10 で確かめた（DinD）。edge が IPv4 だけのときは、IPv6 で来た接続の接続元が 198.18.18.1 に見えた。edge に IPv6 を持たせると、Traefik のアクセスログ、auth のログ、テナントに届く X-Forwarded-For のどれでもクライアントの IPv6 アドレスになった
+- edge から外への IPv6 は Docker が NAT する（ブリッジの既定の gateway mode `nat`）
+- Docker は IPv6 の網を作るときに `net.ipv6.conf.all.forwarding=1` にし、ip6tables の FORWARD の既定を DROP にする。ホストの IPv6 の既定経路をルーター広告（RA）で受けている場合の注意は運用の手引き 2.1
+
+回数の上限と接続元：
+
+- Traefik の回数の上限（`naas-ratelimit`、`naas-tenant-ratelimit`）は IPv6 を /64 ごとに数える（`sourceCriterion.ipStrategy.ipv6Subnet: 64`。1 つの /64 からアドレスを替えて上限をすり抜けられないようにする）。`depth` と `excludedIPs` は書かないので、直接の接続元を使う。同じ /64 の別のアドレスが上限を共有し、別の /64 は共有しないことを DinD で確かめた
+- auth の回数の上限も IPv6 は /64 ごと（12 章「回数の上限」）。auth の `TRUSTED_PROXIES` には Traefik の IPv4 と IPv6 の両方（198.18.18.2/32、fd00:198:18:18::2/128）を入れる。Traefik から auth へは今は IPv4 でつなぐが、IPv6 でつないだときに全員の接続元が Traefik に見えないようにする
+- auth は X-Forwarded-For の IPv6 のアドレスをそのまま読める（`netip.ParseAddr`）。portal は接続元のアドレスを使わない。テナントの NetBox には X-Forwarded-For と X-Real-Ip でクライアントの IPv6 アドレスが渡る
+
+開発環境の `edge` も同じ IPv6 を持つ（Docker Desktop で動く。本番と同じ形の網で試験するため）。IPv6 での公開は本番だけ（開発は 127.0.0.1 にだけ公開する）。
 
 ### テナントからの通信を絞る（ホストのファイアウォール）
 
@@ -751,6 +782,7 @@ Docker の既定のアドレスプール（172.17〜31、192.168）とも、Tail
 - テナントの網（198.18.0.0/20、198.18.16.0/24）から外向きの 25/tcp を落とす（サーバーの IP がスパムの送信元にならないようにする）
 - テナントの網から、ホスト自身、ほかのプライベートアドレス、100.64.0.0/10（Tailscale）、169.254.0.0/16 への通信を落とす
 - `naas-tenant-edge` の中では Traefik（198.18.16.2）との通信だけを通し、テナント同士の通信を落とす
+- IPv6 では 8443/tcp を `tailscale0` 以外から落とす規則だけを入れる（8443 は IPv6 で公開しないので、誤って公開したときの備え）。80/443 の IPv6 は Docker の規則が通す。テナントは IPv6 を持たないので、テナント向けの IPv6 の規則は要らない。テナントの網に IPv6 を足すときは、IPv4 と同じ規則（25/tcp、ホスト自身、ULA など）を IPv6 にも足す
 
 ### トークンを呼び出し元ごとに分ける
 
@@ -778,6 +810,7 @@ Docker の既定のアドレスプール（172.17〜31、192.168）とも、Tail
 - 本番の `ADMIN_ALLOW_CIDRS` は `100.64.0.0/10,fd7a:115c:a1e0::/48,198.18.18.1/32`。Tailscale から来た接続（`tailscale0` から入り、Docker が公開する 8443 番に届く）は Docker の中継プロセス（docker-proxy）を通るので、Traefik からは接続元が edge 網のゲートウェイ `198.18.18.1` に見え、Tailscale の範囲だけでは 403 になる。公開 IP から来た接続は、実際の接続元のまま Traefik に届く
 - `198.18.18.1` を許してよいのは、ファイアウォールが次の 2 つを落としているから：公開 IP など `tailscale0` 以外から 8443 番に届く接続と、テナントの網からホストのアドレスへの接続。このとき `198.18.18.1` に見えるのは、Tailscale 経由の接続とホスト自身からの接続だけになる。ファイアウォールを入れる前は、この前提が成り立たない（運用の手引き 1.4）
 - 利用者ポータルと別のホスト名になるので、管理者の Cookie は利用者ポータルやテナントと共有されない
+- 8443 は IPv4 だけで公開する。管理者は Tailscale の IPv4（100.64.0.0/10）で入れれば足りる。IPv6 でも公開すると、ファイアウォールと `ipAllowList` で守る口が増えるだけで、得るものがない。そのため `ADMIN_ALLOW_CIDRS` に edge 網の IPv6 のゲートウェイ（fd00:198:18:18::1）は入れない
 
 ### 資源
 

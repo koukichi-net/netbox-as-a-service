@@ -5,11 +5,16 @@
 #
 # ほかのプロジェクトと共有するもの（ここで作り、ほかは external: true で使う）
 #   網 edge              198.18.18.0/24  Traefik ↔ 公開するサービス（Traefik は 198.18.18.2）
+#                        fd00:198:18:18::/64（IPv6。Traefik は fd00:198:18:18::2）
 #   網 naas-tenant-edge  198.18.16.0/24  Traefik ↔ テナントの NetBox（Traefik は 198.18.16.2、ブリッジ名 naas-tedge）
 #   網 mail              198.18.19.0/24  mailserver ↔ メールを送るサービス（mailserver は 198.18.19.2）
 #   ボリューム edge-dynamic                Traefik の動的設定（各サービスが 1 ファイルずつ置く）
 # ゲートウェイ（ホスト側）は各網の .1。固定アドレスは前半（.2〜.127）に置き、自動の割り当ては後半（.128〜）にする。
 # （gateway を書かないと、Docker は ip_range の先頭をゲートウェイにする）
+# IPv6 を持つのは edge だけ（ULA。外へは Docker が NAT する）。本番で IPv6 の 80/443 を公開するため（compose.prod.yaml）。
+# 網が IPv4 だけだと、IPv6 の接続は docker-proxy が中継し、Traefik から見た接続元がゲートウェイになる。
+# 網に IPv6 があれば ip6tables の DNAT で届き、接続元はクライアントのアドレスのまま（docs/design.md 13 章）。
+# テナントの網と naas-tenant-edge、mail は IPv4 だけ（テナントからの IPv6 の外向きは扱わない）。
 name: platform
 
 x-logging: &logging
@@ -53,6 +58,8 @@ services:
     networks:
       edge:
         ipv4_address: 198.18.18.2
+        # auth の TRUSTED_PROXIES（compose.yaml）に入れてある。変えるときは両方を直す
+        ipv6_address: fd00:198:18:18::2
         # 既定経路（ACME などの外向き）は edge 側にする。テナントの網からの通信として絞られないように
         gw_priority: 1
       tenant-edge:
@@ -68,11 +75,16 @@ services:
 networks:
   edge:
     name: edge
+    # 既存の網に IPv6 を足すには網を作り直す（docs/operations.md「IPv6 に切り替える」）
+    enable_ipv6: true
     ipam:
       config:
         - subnet: 198.18.18.0/24
           gateway: 198.18.18.1
           ip_range: 198.18.18.128/25
+        - subnet: fd00:198:18:18::/64
+          gateway: fd00:198:18:18::1
+          ip_range: fd00:198:18:18:8000::/65
   tenant-edge:
     name: naas-tenant-edge
     driver_opts:

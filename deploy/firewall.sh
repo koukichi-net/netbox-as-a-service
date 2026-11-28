@@ -12,7 +12,12 @@
 # チェーン
 #   NAAS-FW   （IPv4、DOCKER-USER から飛ぶ）コンテナを通る転送。テナントの網からの通信と、8443 の接続元
 #   NAAS-IN   （IPv4、INPUT から飛ぶ）ホスト自身に届く通信
-#   NAAS-FW6 / NAAS-IN6（IPv6）8443 の接続元だけ（テナントの網は IPv4 だけ）
+#   NAAS-FW6 / NAAS-IN6（IPv6）8443 を tailscale0 以外から落とすだけ
+#
+# IPv6 について：公開するのは 80/443 だけで、8443 と 25 は IPv4 だけで待つ（platform/compose.prod.yaml）。
+# 80/443 の IPv6 は Docker が自分の規則（ip6tables の DNAT と DOCKER-FORWARD）で通すので、ここでは何も足さない。
+# 8443 の IPv6 の規則は、誤って [::]:8443 を公開したときやホストのプログラムが待ったときの備えとして残す。
+# テナントの網と naas-tenant-edge は IPv4 だけなので、テナント向けの IPv6 の規則は要らない
 set -eu
 
 # ---- 設定（compose と合わせる）----
@@ -117,6 +122,8 @@ apply_v4() {
 
 apply_v6() {
   has_ip6 || { log "ip6tables が使えないので IPv6 の規則は入れません"; return 0; }
+  # DOCKER-USER は Docker の ip6tables（既定で有効）が作る。無いのは ip6tables を切っているときで、
+  # そのときは IPv6 のポートの公開も DNAT にならない（docs/operations.md「IPv6 に切り替える」）
   if $IPT6 -S DOCKER-USER >/dev/null 2>&1; then
     reset_chain "$IPT6" NAAS-FW6
     $IPT6 -A NAAS-FW6 -m conntrack --ctstate RELATED,ESTABLISHED -j RETURN

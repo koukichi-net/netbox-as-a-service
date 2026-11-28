@@ -1,14 +1,18 @@
 # 共有基盤の本番用（プロジェクト名 platform）。
-#   80    web（https へ転送）       443   websecure（利用者、ID 基盤、テナント）
-#   8443  admin（管理者ポータル。ホストのファイアウォールで tailscale0 からだけ通す）
-#   25    mailserver（PUBLIC_IP。バウンスの受け口）
+#   80    web（https へ転送）       443   websecure（利用者、ID 基盤、テナント）。IPv4 と IPv6
+#   8443  admin（管理者ポータル。ホストのファイアウォールで tailscale0 からだけ通す）。IPv4 だけ
+#   25    mailserver（PUBLIC_IP。バウンスの受け口）。IPv4 だけ
 services:
   traefik:
-    # IPv4 だけで待つ。IPv6 の接続は docker-proxy を通って送信元が網のゲートウェイに変わり、
-    # 回数の上限や ipAllowList が正しく効かないため（公開 DNS にも AAAA は載せない）
     ports:
       - "0.0.0.0:80:80"
       - "0.0.0.0:443:443"
+      # IPv6 の接続は edge 網の IPv6（platform/compose.yaml）へ ip6tables の DNAT で届くので、
+      # Traefik から見た接続元はクライアントの IPv6 アドレスのまま（docker-proxy を通らない）
+      - "[::]:80:80"
+      - "[::]:443:443"
+      # 8443 は IPv4 だけ。管理者は Tailscale の IPv4 で入れれば足り、IPv6 でも開くと、
+      # ファイアウォールと ipAllowList で守る口が 1 つ増えるだけになるため
       - "0.0.0.0:8443:8443"
     environment:
       # エントリーポイント。web は https へ転送し、websecure と admin は TLS だけ
