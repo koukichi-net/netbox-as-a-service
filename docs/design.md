@@ -39,7 +39,7 @@
 | NaaS の DB | MySQL 8.4（1 コンテナ、サービスごとに DB とユーザーを分ける） | 要件。サービス間で DB を共有しない |
 | NetBox の DB | PostgreSQL + Valkey（テナントごと） | NetBox は PostgreSQL しか対応していない |
 | 入口 | Traefik v3、file provider。共有基盤（`platform`）に置き、各サービスは自分の経路のファイルを `edge-dynamic` に置く | テナントごとに設定ファイルを1個置くだけで経路が増える。docker.sock を Traefik に渡さずに済む。同じサーバーのほかのサービスも同じ入口を使える |
-| 証明書 | 利用者向け：Let's Encrypt（DNS-01、Cloudflare）。`naas.iikanzi.com` と `*.naas.iikanzi.com` のワイルドカード、`id.iikanzi.com`。管理者ポータル：Tailscale の証明書（Traefik の `tailscale` リゾルバー） | テナントが増えても発行が要らない。管理者ポータルは公開 DNS に載せない |
+| 証明書 | 利用者向け：Let's Encrypt（DNS-01、Cloudflare）。`naas.iikanzi.com` と `*.naas.iikanzi.com` のワイルドカード、`id.iikanzi.com`。管理者ポータル：Tailscale の証明書（ホストの `deploy/tailscale-cert.sh` が取り、Traefik にファイルで渡す） | テナントが増えても発行が要らない。管理者ポータルは公開 DNS に載せない |
 | DNS | `naas.iikanzi.com`、`*.naas.iikanzi.com`、`id.iikanzi.com` の A レコード（DNS only） | テナントごとの DNS 操作が要らない。Cloudflare の無料証明書は2階層下のワイルドカードを扱えないため、プロキシは使わない |
 | ログイン | 独立した ID 基盤（auth。OpenID Connect とパスキー。12 章） | 同じサーバーのほかのサービスも同じアカウントで使える |
 | メール | Postfix + OpenDKIM（送信専用）。共有基盤（`platform`）に置く。開発時は Mailpit | SPF・DKIM・DMARC を自前で満たす。ほかのサービスも `mail` 網から送れる |
@@ -282,6 +282,11 @@ tenant を呼ぶときは `PROVISIONER_API_TOKEN`、notifier を呼ぶときは 
    - コンテナとテナント専用の網に、ラベル `io.naas.tenant=<netbox_id>` を付ける
    - 有効にするプラグインは環境変数 `NAAS_PLUGINS`（カンマ区切り）で渡す。プラグインの設定はイメージに焼き込んだカタログから NetBox が読む（provisioner は渡さない）
    - `ALLOWED_HOSTS` と `CSRF_TRUSTED_ORIGINS` に FQDN を入れる
+   - 公開 URL が https（本番）のときだけ `SESSION_COOKIE_SECURE=true` と `CSRF_COOKIE_SECURE=true` を渡し、Cookie（`sessionid`、`csrftoken`）に Secure を付ける。
+     netbox-docker の `configuration.py`（5.1.2）はこの 2 つを環境変数から読まないので、イメージに焼き込んだ `/etc/netbox/config/naas_security.py` が読む。
+     このファイルが入る前のイメージで動いているテナントでは効かない（イメージを記録しているため。版上げの操作で新しいイメージに移したときから効く）
+   - NetBox の API のスキーマ（`/api/schema/`）は未ログインでも読める。NetBox は drf-spectacular の `SPECTACULAR_SETTINGS` を settings.py に直に書いており（`SERVE_PERMISSIONS` は既定の `AllowAny`）、
+     `LOGIN_REQUIRED`（既定 True）もこの画面には効かない。設定では閉じられず、Traefik で塞ぐとログイン済みの利用者の API ドキュメント（swagger-ui、redoc）まで壊れるので、そのままにする
    - 4 つのサービスすべてに、メモリ（`mem_limit`、`mem_reservation`、任意で `memswap_limit`）、CPU（`cpus`）、プロセス数（`pids_limit`）の上限と `security_opt: [no-new-privileges:true]`、`cap_drop: [ALL]` を付ける（戻す cap は無い。postgres は uid 70 で、netbox と netbox-worker はイメージの netbox ユーザーで動かす。valkey は既存のデータを読めるよう root のまま、cap なしで動かす）
    - 1 つのサーバーに多く載せるため、テナントは小さく動かす（下の「テナントを小さく動かす設定」）
    - postgres と valkey のイメージはタグに加えて digest で固定する
@@ -321,7 +326,7 @@ Traefik の設定を消す → `docker compose down -v` → ラベルで残っ�
 - 組む前に土台を pull して digest に固定し、その中の NetBox の版を読んで表示する
 - できたイメージに、変わらないタグ `naas-netbox:<NetBox の版>-<カタログのハッシュ先頭 12 桁>` と `naas-netbox:current` の両方を付ける
 - 同じ土台とカタログで組んだイメージが既にあれば組み直さない（組み直すと同じタグが別のイメージ ID に移るため。`REBUILD=1` で組み直す）。テナントはイメージ ID で固定しているので、タグが移っても動き続ける。使われなくなった古いイメージはそのイメージを使うテナントが無いことを確かめてから消す
-- ラベル `io.naas.netbox-version`（NetBox の版）、`io.naas.catalog-sha256`（カタログのハッシュ）、`io.naas.base-image`（土台の digest）を付ける
+- ラベル `io.naas.netbox-version`（NetBox の版）、`io.naas.catalog-sha256`（カタログのハッシュ）、`io.naas.base-image`（土台の digest）、`io.naas.image-src-sha256`（イメージに焼き込む NaaS のファイル：Dockerfile、plugins.py、naas_security.py など）を付ける。この 4 つが同じなら組み直さない
 - provisioner の `NETBOX_IMAGE` の既定は `naas-netbox:current`。組み直しても、既存のテナントは記録したイメージのまま動く（新しいイメージは、新しく構築するテナントから使われる）
 
 一覧に載せるのは、最新の NetBox で実際に起動とマイグレーションが通ると確かめたプラグインだけにする（`make verify-catalog`）。
@@ -343,6 +348,8 @@ http:
         servers:
           - url: http://naas-t-<id>-netbox:8080
 ```
+
+`tenant-headers` は `deploy/traefik/naas.*.yml` にある。HSTS、nosniff、Referrer-Policy を付け、NetBox の Web サーバー（granian）が付ける `Server` ヘッダーを消す（`customResponseHeaders` で空にする）。
 
 ### 環境変数
 
@@ -531,7 +538,7 @@ DMARC は DKIM（d=iikanzi.com、厳密一致）と SPF（naas.iikanzi.com、組
 ```
 platform/compose.yaml        共有基盤（Traefik、共有の網とボリューム）
 platform/compose.dev.yaml    開発（平文 HTTP、Mailpit、127.0.0.1 だけに公開）
-platform/compose.prod.yaml   本番（Let's Encrypt と Tailscale の証明書、mailserver、25/tcp）
+platform/compose.prod.yaml   本番（Let's Encrypt、Tailscale の証明書のファイル、mailserver、25/tcp）
 compose.yaml                 NaaS の共通の定義
 compose.dev.yaml             NaaS の開発
 compose.prod.yaml            NaaS の本番
@@ -680,6 +687,10 @@ URL 型の項目（verify_url、reset_url、account_url、login_url）は必ず 
 - メール確認が済まないまま 7 日たったアカウントは、定期の掃除で消す（他人のアドレスで登録されたまま放置されたアカウントが、本人の登録を妨げ続けないように）
 - `prompt=none` で、ログイン済みでも利用側の `required_group` を満たさないときは、画面を出さずに利用側へ `error=access_denied` を返す
 - `/oauth/token` と `/userinfo` の応答には `Cache-Control: no-store` を付ける
+- 画面の CSP の `form-action` には、`'self'` と、その画面のフォームを送ったあとに転送されうる先のオリジンだけを載せる（ブラウザーは転送先も `form-action` で検査する）。
+  認可要求の途中のログイン画面はその要求の `redirect_uri` のオリジン、end_session の確認画面はその要求の戻り先のオリジン、直接開いたログイン画面は既定の戻り先（`DEFAULT_RETURN_URL`＝利用者ポータル）のオリジン。
+  それ以外の画面（登録、再設定、アカウント、権限がありません など）は `'self'` だけ。登録済みのクライアントを全部並べると、関係のない人に管理者ポータルのホスト名（Tailscale の中だけの名前）を見せてしまうため。
+  公開側の応答（画面、discovery、jwks、エラー画面、静的ファイル）にほかのクライアントの URL が出ないことは、`leak_integration_test.go` で確かめる
 
 ### 回数の上限
 
@@ -721,7 +732,7 @@ URL 型の項目（verify_url、reset_url、account_url、login_url）は必ず 
 
 - 2 つは外部ネットワークと外部ボリュームでつながる：ネットワーク `edge`（Traefik ↔ 公開するサービス）、`naas-tenant-edge`（Traefik ↔ テナントの NetBox）、`mail`（mailserver ↔ メールを送るサービス）、ボリューム `edge-dynamic`（Traefik の動的設定）
 - 各サービスは自分の経路を書いた設定ファイルを `edge-dynamic` に置く。NaaS は起動のたびに小さな初期化コンテナで `deploy/traefik/*.yml` を写す。テナントの分は provisioner が書く
-- 証明書のドメインは静的設定ではなく各サービスのルーター（`tls.domains`）で宣言する。Traefik の静的設定にはエントリーポイント（web、websecure、admin=8443）と証明書リゾルバー（`le`、`tailscale`）だけを書く
+- 証明書のドメインは静的設定ではなく各サービスのルーター（`tls.domains`）で宣言する。Traefik の静的設定にはエントリーポイント（web、websecure、admin=8443）と証明書リゾルバー（`le`）だけを書く
 - Traefik の ping は `127.0.0.1` だけで待ち受ける
 
 ### 別のサービスからメールを送る
@@ -805,7 +816,11 @@ Docker の既定のアドレスプール（172.17〜31、192.168）とも、Tail
 管理者ポータルには Tailscale からだけ入れる。
 
 - URL はサーバーの MagicDNS の名前を使う：`https://koukichi-test.snow-kardashev.ts.net:8443`（`ADMIN_PORTAL_URL`）。公開 DNS にレコードは作らない
-- 証明書は Tailscale が出すものを使う。Traefik の証明書リゾルバー `tailscale` がホストの `tailscaled` のソケット経由で取得・更新する（tailnet で HTTPS 証明書を有効にしておく）
+- 証明書は Tailscale が出すもの（Let's Encrypt）を使う。ホストの `deploy/tailscale-cert.sh`（systemd のタイマーで 1 日 1 回）が `tailscale cert` で取り、`/var/lib/naas/tailscale-cert/`（root の 0700、鍵は 0600）に置く。
+  Traefik はそこを `/certs` として読み取り専用でマウントし、file provider の `tls.certificates`（ボリューム `edge-dynamic` の `naas-admin-tls.yml`。スクリプトが置く）で読む。tailnet で HTTPS 証明書を有効にしておく
+  - インターネットに面した Traefik に `tailscaled` のソケットを渡さない。渡すと、Traefik が乗っ取られたときにホストの Tailscale の LocalAPI を操作される
+  - Traefik は証明書のファイルが変わっただけでは読み直さない。スクリプトは証明書が変わったときだけ `naas-admin-tls.yml`（証明書の sha256 を書いてある）を書き換え、Traefik に読み直させる
+  - 証明書のファイルが無くても Traefik は起動し、80/443 は動く。8443 だけが Traefik の既定の証明書になる
 - 接続元は二重に絞る：Traefik の `ipAllowList`（`ADMIN_ALLOW_CIDRS`。必須で、既定値は持たせない）と、ホストのファイアウォール（`deploy/firewall.sh`。8443/tcp は `tailscale0` から来たものだけ通す）
 - 本番の `ADMIN_ALLOW_CIDRS` は `100.64.0.0/10,fd7a:115c:a1e0::/48,198.18.18.1/32`。Tailscale から来た接続（`tailscale0` から入り、Docker が公開する 8443 番に届く）は Docker の中継プロセス（docker-proxy）を通るので、Traefik からは接続元が edge 網のゲートウェイ `198.18.18.1` に見え、Tailscale の範囲だけでは 403 になる。公開 IP から来た接続は、実際の接続元のまま Traefik に届く
 - `198.18.18.1` を許してよいのは、ファイアウォールが次の 2 つを落としているから：公開 IP など `tailscale0` 以外から 8443 番に届く接続と、テナントの網からホストのアドレスへの接続。このとき `198.18.18.1` に見えるのは、Tailscale 経由の接続とホスト自身からの接続だけになる。ファイアウォールを入れる前は、この前提が成り立たない（運用の手引き 1.4）
@@ -817,6 +832,9 @@ Docker の既定のアドレスプール（172.17〜31、192.168）とも、Tail
 - NaaS の各サービスに `mem_limit` を付け、MySQL は OOM のときに殺されにくくする
 - 全体のインスタンス数の上限を `MAX_TOTAL_INSTANCES` で決める（承認のときに検査する）
 - Go のサービスと Traefik は `read_only`、`cap_drop: [ALL]`、`no-new-privileges` で動かす
+- mysql は `user: 999:999`（イメージの mysql ユーザー）、`cap_drop: [ALL]`、`no-new-privileges` で動かす。root で始めないので entrypoint は gosu を使わず、cap は 1 つも要らない
+- mailserver は `cap_drop: [ALL]`、`no-new-privileges` に、root の entrypoint と OpenDKIM・Postfix がユーザーを落とすのに要る cap だけを戻す（CHOWN、DAC_OVERRIDE、FOWNER、FSETID、KILL、SETGID、SETUID。理由は `platform/compose.prod.yaml`）
+- すべてのサービスに `pids_limit` を付ける：Go のサービス 128（provisioner はジョブで docker compose を動かすので 256）、mysql 512、Traefik 256、mailserver 256、Mailpit（開発）128、traefik-config 32
 
 ### 運用上の決まり
 

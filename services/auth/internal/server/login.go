@@ -11,6 +11,7 @@ import (
 	"github.com/zitadel/oidc/v3/pkg/oidc"
 	"github.com/zitadel/oidc/v3/pkg/op"
 
+	"github.com/koukichi-net/netbox-as-a-service/services/auth/internal/clients"
 	"github.com/koukichi-net/netbox-as-a-service/services/auth/internal/oidcop"
 	"github.com/koukichi-net/netbox-as-a-service/services/auth/internal/store"
 	"github.com/koukichi-net/netbox-as-a-service/services/auth/internal/validate"
@@ -141,10 +142,15 @@ func (s *Server) renderLogin(w http.ResponseWriter, r *http.Request, status int,
 	data := map[string]string{}
 	if a != nil {
 		p.Client = s.clientView(a.ClientID)
+		// ログインのあと、この認可要求の redirect_uri（登録済みと照合済み）へ転送される
+		p.formAction = []string{clients.Origin(a.RedirectURI)}
 		data["AR"] = a.ID
 		if p.Form.Get("email") == "" && a.LoginHint != "" {
 			p.Form.Values["email"] = validate.NormalizeEmail(a.LoginHint)
 		}
+	} else {
+		// 利用側を経由しないログインは、ログインのあと既定の戻り先（利用者ポータル）へ転送される
+		p.formAction = []string{clients.Origin(s.afterLogin())}
 	}
 	p.Data = data
 	s.render(w, r, status, "login", p)

@@ -49,7 +49,9 @@ const (
 	itSecretB = "it-secret-admin-0123456789abcdef01234567"
 	itSecretS = "it-secret-short-0123456789abcdef01234567"
 	itMaster  = "it-master-key-0123456789abcdef0123456789"
-	goodPW    = "correct horse battery"
+	// itHiddenOrigin は、ほかのクライアントの画面に出てはいけないクライアント（本番の管理者ポータルにあたる）のオリジン
+	itHiddenOrigin = "https://hidden-admin.example:8443"
+	goodPW         = "correct horse battery"
 )
 
 // itLimits は結合テストの既定の回数の上限。ほかの試験の邪魔にならないよう大きくしておく
@@ -230,7 +232,13 @@ func writeClients(t *testing.T) *clients.Registry {
     secret_file: s
     redirect_uris: ["%[1]s/short/cb"]
     access_token_ttl: 5m
-`, itRPBase)
+  - id: hidden
+    name: 隠れた管理画面
+    secret_file: b
+    redirect_uris: ["%[2]s/auth/callback"]
+    post_logout_redirect_uris: ["%[2]s/login"]
+    required_group: naas-admin
+`, itRPBase, itHiddenOrigin)
 	p := filepath.Join(dir, "clients.yaml")
 	if err := os.WriteFile(p, []byte(src), 0o600); err != nil {
 		t.Fatal(err)

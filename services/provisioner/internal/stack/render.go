@@ -69,16 +69,18 @@ type Tuning struct {
 }
 
 type ComposeData struct {
-	Project     string
-	NetboxID    string
-	FQDN        string
-	PublicURL   string
-	Image       string
-	EdgeNetwork string
-	EdgeAlias   string
-	Plugins     string // カンマ区切り
-	Subnet      string // 空なら網の設定を描かない（この仕組みより前に作ったテナントの網を作り直さないため）
-	TenantLabel string
+	Project   string
+	NetboxID  string
+	FQDN      string
+	PublicURL string
+	// SecureCookies は NetBox の Cookie（sessionid、csrftoken）に Secure を付けるか。公開 URL が https のときだけ
+	SecureCookies bool
+	Image         string
+	EdgeNetwork   string
+	EdgeAlias     string
+	Plugins       string // カンマ区切り
+	Subnet        string // 空なら網の設定を描かない（この仕組みより前に作ったテナントの網を作り直さないため）
+	TenantLabel   string
 
 	Netbox, Worker, Postgres, Redis Limits
 	Tuning                          Tuning
@@ -128,6 +130,7 @@ func NewComposeData(p Params) (*ComposeData, error) {
 		NetboxID:       p.NetboxID,
 		FQDN:           p.FQDN,
 		PublicURL:      p.PublicURL,
+		SecureCookies:  strings.HasPrefix(p.PublicURL, "https://"),
 		Image:          p.Image,
 		EdgeNetwork:    p.EdgeNetwork,
 		EdgeAlias:      EdgeAlias(p.NetboxID),

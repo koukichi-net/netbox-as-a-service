@@ -49,6 +49,19 @@ fi
 echo "ok   discard のログ $n 件"
 grep -E 'Relay access denied|Recipient address rejected' <<<"$logs" | head -3 | sed 's/^/     /'
 
+echo "== 権限を絞っても（cap_drop ALL、no-new-privileges）Postfix の補助プログラムの権限が崩れない"
+caps="$(docker inspect -f '{{.HostConfig.CapDrop}} {{.HostConfig.SecurityOpt}}' "$("${C[@]}" ps -q mailserver)")"
+if [[ "$caps" != *ALL* || "$caps" != *no-new-privileges* ]]; then
+  echo "FAIL mailserver の権限が絞られていない: $caps"; exit 1
+fi
+if grep -q 'not set-gid' <<<"$logs"; then
+  echo "FAIL postdrop / postqueue の set-gid が外れた（cap FSETID がない）"; grep 'not set-gid' <<<"$logs" | head -3; exit 1
+fi
+if ! "${C[@]}" exec -T mailserver postqueue -p >/dev/null; then
+  echo "FAIL postqueue -p が動かない"; exit 1
+fi
+echo "ok   ${caps}、postqueue -p が動く"
+
 echo "== Postfix のキューに本文が残る期間"
 lifetimes="$("${C[@]}" exec -T mailserver postconf -h maximal_queue_lifetime bounce_queue_lifetime | tr '\n' ' ')"
 if [[ "$lifetimes" != "1d 1d " ]]; then

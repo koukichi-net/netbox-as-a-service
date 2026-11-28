@@ -187,31 +187,13 @@ func New(o Options) (*Server, error) {
 		return nil, fmt.Errorf("WebAuthn の設定が正しくありません: %w", err)
 	}
 
-	s.ui, err = newUI(o.BrandName, s.formActionOrigins())
+	s.ui, err = newUI(o.BrandName)
 	if err != nil {
 		return nil, err
 	}
 	s.bgCtx, s.bgCancel = context.WithCancel(context.Background())
 	s.routes()
 	return s, nil
-}
-
-// formActionOrigins は CSP の form-action に足すオリジン。ログインのフォームを送ったあと、
-// 利用側の redirect_uri へ転送されるため、その行き先も許しておく必要がある。
-func (s *Server) formActionOrigins() []string {
-	seen := map[string]bool{}
-	var out []string
-	add := func(o string) {
-		if o != "" && !seen[o] {
-			seen[o] = true
-			out = append(out, o)
-		}
-	}
-	for _, o := range s.opts.Clients.Origins() {
-		add(o)
-	}
-	add(clients.Origin(s.opts.DefaultReturnURL))
-	return out
 }
 
 // now は現在時刻を返す。MySQL の DATETIME(6) は端数を丸めるため、マイクロ秒に切り捨てておく。

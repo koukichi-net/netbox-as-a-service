@@ -3,6 +3,8 @@ package server
 import (
 	"net/http"
 	"net/url"
+
+	"github.com/koukichi-net/netbox-as-a-service/services/auth/internal/clients"
 )
 
 // ---- ログアウト ----
@@ -48,8 +50,10 @@ func (s *Server) handleLogoutPage(w http.ResponseWriter, r *http.Request) {
 	}
 	p := s.newPage(w, r, "ログアウト", "auth", &u)
 	data := map[string]string{"RP": "", "Next": ""}
-	if _, valid := s.postLogoutTarget(q.Get("rp")); valid {
+	if to, valid := s.postLogoutTarget(q.Get("rp")); valid {
 		data["RP"] = q.Get("rp")
+		// ログアウトのあと、この要求の戻り先（登録済みの post_logout_redirect_uri）へ転送される
+		p.formAction = []string{clients.Origin(to)}
 	}
 	p.Data = data
 	s.render(w, r, http.StatusOK, "logout", p)

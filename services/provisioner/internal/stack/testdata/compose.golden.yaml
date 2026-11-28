@@ -34,6 +34,9 @@ x-netbox: &netbox
     REDIS_CACHE_DATABASE: "1"
     ALLOWED_HOSTS: "acme-net.naas.example.com"
     CSRF_TRUSTED_ORIGINS: "https://acme-net.naas.example.com"
+    # 公開 URL が https のときだけ Cookie に Secure を付ける（イメージの /etc/netbox/config/naas_security.py が読む）
+    SESSION_COOKIE_SECURE: "true"
+    CSRF_COOKIE_SECURE: "true"
     SKIP_SUPERUSER: "true"
     # メモリを抑える設定（1 テナントは小さく動かす）。同時に処理する要求はスレッド数で抑え、接続の数は絞らない
     GRANIAN_WORKERS: "1"

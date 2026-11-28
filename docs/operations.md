@@ -47,11 +47,25 @@ chmod 644 secrets/cf_dns_api_token   # コンテナの中から読めるよう�
 
 ### 1.3 Tailscale の HTTPS 証明書
 
-管理者ポータル（`https://koukichi-test.snow-kardashev.ts.net:8443`）の証明書は、Traefik がホストの `tailscaled` から取る。
+管理者ポータル（`https://koukichi-test.snow-kardashev.ts.net:8443`）の証明書は、ホストの `deploy/tailscale-cert.sh` が `tailscale cert` で取り、
+ファイルとして Traefik に読み取り専用で渡す。インターネットに面した Traefik には `tailscaled` のソケットを渡さない（渡すと、Traefik が乗っ取られたときにホストの Tailscale を操作される）。
 
 1. Tailscale の管理画面の「DNS」で MagicDNS と「HTTPS Certificates」を有効にする
 2. ホストで `tailscale status` を見て、マシン名が `koukichi-test`、tailnet の名前が `snow-kardashev.ts.net` であることを確かめる（違えば `prod.env` の `ADMIN_HOST` と `deploy/auth/clients.prod.yaml` を直す）
-3. `/var/run/tailscale/tailscaled.sock` があることを確かめる（Traefik のコンテナにマウントする）
+3. 証明書の取得と更新の仕組みを入れる（`prod.env` を作ってから。名前は `prod.env` の `ADMIN_HOST` から読む）：
+
+```sh
+sudo deploy/tailscale-cert.sh install   # /usr/local/sbin/naas-tailscale-cert に写し、systemd のタイマー（1 日 1 回）を有効にして、初回の取得を行う
+sudo deploy/tailscale-cert.sh status    # 名前、証明書の期限、Traefik の設定、タイマー
+```
+
+- 証明書は `/var/lib/naas/tailscale-cert/`（root だけが入れる 0700。鍵は 0600）に置き、Traefik のコンテナに `/certs` として読み取り専用でマウントする
+- `tailscale cert` は `tailscaled` が持っている証明書を返し、残りの有効期間が `--min-validity`（240h＝10 日）を切ったときだけ取り直す。変わらなければファイルも書き換えない。
+  Tailscale の文書は、`tailscale cert` で作った証明書の更新は利用者の責任としている（`tailscale.com/kb/1153/enabling-https`）。そのため毎日タイマーで動かす
+- 証明書が変わったら、スクリプトは Traefik の動的設定（ボリューム `edge-dynamic` の `naas-admin-tls.yml`。証明書の sha256 を書いてある）を書き換える。
+  Traefik は証明書のファイルが変わっただけでは読み直さず、動的設定のファイルが変わったときに証明書も読み直すため（実機で確かめた）
+- 初めての配備で `make prod-up` より前に `install` すると、まだボリューム `edge-dynamic` が無いので、Traefik の設定は置かれない（そう表示される）。1.6 の `make prod-up` のあとに `sudo deploy/tailscale-cert.sh renew` を 1 回実行する
+- `deploy/tailscale-cert.sh` を直したら `install` し直す。止めるときは `sudo deploy/tailscale-cert.sh remove`（タイマーと Traefik の設定を消す。証明書のファイルは残す）
 
 ### 1.4 ファイアウォール
 
@@ -70,6 +84,9 @@ sudo deploy/firewall.sh status     # 規則と当たった回数
 - Tailscale の外（携帯の回線など）から `https://<公開 IP>:8443/` につなぐと、応答がなく時間切れになる
 - Tailscale の外から IPv6 で `https://[<公開 IPv6>]:8443/` につなぐと、つながらない（8443 は IPv6 で公開しない）
 - Tailscale につないだ端末から `https://koukichi-test.snow-kardashev.ts.net:8443` を開くと、403 にならずにログインの画面へ進む（1.6 の起動のあと）
+- Tailscale につないだ端末で、8443 の証明書が Tailscale のもの（Let's Encrypt が `koukichi-test.snow-kardashev.ts.net` に出したもの）になっている：
+  `echo | openssl s_client -connect koukichi-test.snow-kardashev.ts.net:8443 -servername koukichi-test.snow-kardashev.ts.net 2>/dev/null | openssl x509 -noout -subject -issuer -enddate`。
+  `TRAEFIK DEFAULT CERT` なら、証明書のファイルか Traefik の設定がまだ無い（6 章）
 
 規則の中身：
 
@@ -199,6 +216,42 @@ make prod-up                                           # edge が IPv4 だけで
 - `prod.env` の `PUBLIC_IPV6` は残しておいてよい（古い compose は読まない）
 - ファイアウォールはそのままでよい（規則は前と同じ）
 
+### 2.2 管理者ポータルの証明書をホスト側で取るように切り替える（Traefik の `tailscale` リゾルバーで動いている本番を切り替える）
+
+前は Traefik にホストの `tailscaled.sock` をマウントし、Traefik の証明書リゾルバー `tailscale` で取っていた。新しい compose はソケットを渡さず、
+ホストの `deploy/tailscale-cert.sh` が置いたファイルを読む。証明書のファイルを先に用意してから Traefik を作り直す（逆にすると、そのあいだ 8443 が Traefik の既定の証明書になる）。
+
+```sh
+cd <置き場所>
+git pull                                   # 1. 新しいコードを取る（make prod-up はまだ。動いているコンテナは変わらない）
+sudo deploy/tailscale-cert.sh install      # 2. タイマーを入れて、初回の取得を行う
+sudo deploy/tailscale-cert.sh status       # 3. 証明書（koukichi-test.snow-kardashev.ts.net、期限）と「いまの証明書を指しています」を確かめる
+sudo ls -l /var/lib/naas/tailscale-cert/   #    admin.crt（0644）と admin.key（0600）が root の持ち物である
+make prod-up                               # 4. Traefik を作り直す（ソケットのマウントとリゾルバーが外れ、/certs をマウントする）
+```
+
+5. Tailscale につないだ端末で 8443 の証明書を確かめる（1.4 の最後の `openssl s_client`）。発行者が Let's Encrypt で、`TRAEFIK DEFAULT CERT` でないこと。
+   ログイン画面まで進めること。`docker inspect platform-traefik-1 -f '{{range .Mounts}}{{.Source}} {{end}}'` に `tailscaled.sock` が無いこと
+
+- 手順 2 から 4 までのあいだ、古い Traefik は置かれた `naas-admin-tls.yml` を読むが、`/certs` をマウントしていないので `Unable to parse certificate /certs/admin.crt` をログに出す。これは無視してよい（8443 はリゾルバーの証明書のまま）
+- 手順 4 で Traefik を作り直すあいだ、80/443/8443 は数秒つながらない。同じ `make prod-up` で、2.3 の変更（mysql などの作り直し）も入る
+- 戻すときは、前の版を `git checkout` して `make prod-up`（Traefik のリゾルバーで取り直す）。タイマーは `sudo deploy/tailscale-cert.sh remove` で消す
+
+### 2.3 コンテナの権限とプロセス数の上限を足した版に上げるとき
+
+- `make prod-up` で、`pids_limit` などを足したサービスはすべて作り直される（mysql、各 Go のサービス、Traefik、mailserver）。数秒〜数十秒つながらない時間がある
+- mysql は最初から mysql ユーザー（uid 999）で動くようになり、cap をすべて外す。データのボリュームはこれまでも mysqld（uid 999）が書いてきたので、そのまま使える。
+  作り直すときに MySQL は止まって起動し直す（版は 8.4.13 のままで、データの変換は起きない）。上げる前に 3 章の方法で `mysqldump` を取っておく
+- mysql が起動しないとき：`docker logs naas-mysql-1` に `Permission denied` があれば、データのボリュームに uid 999 以外の持ち物のファイルがある。
+  `docker run --rm -v naas_mysql-data:/v alpine find /v ! -user 999` で探し、`chown 999:999` で直す（root で動いていたころの entrypoint は起動のたびに直していた）
+- mailserver は組むときにパッケージを最新にする。セキュリティの修正を取り込むには `docker compose -p platform --env-file deploy/env/prod.env -f platform/compose.yaml -f platform/compose.prod.yaml build --pull --no-cache mailserver` で組み直してから `make prod-up`
+
+### 2.4 土台のイメージの既知の脆弱性（直せずに残るもの）
+
+trivy（修正版のあるもの、HIGH 以上）で残るのは、公式イメージに同梱された `gosu`（古い Go の標準ライブラリで組まれている）、MySQL のイメージの MySQL Shell の Python パッケージ（cryptography、urllib3、certifi、pyOpenSSL）、テナントの PostgreSQL（Alpine）の libxml2。どれもいちばん新しいパッチ版のイメージ（mysql 8.4.13、postgres 18.7-alpine）にも入っており、こちらでは直せない。
+実害は小さい：mysql は uid 999 で動かすので `gosu` を実行しない。テナントの postgres も uid 70 で動かすので `gosu` を使わない。MySQL Shell は使わない（ネットワークから届かず、起動もしない）。libxml2 は PostgreSQL の XML 関数から使われうるが、テナントの postgres に届くのはテナント自身の NetBox だけ。
+公式イメージが新しくなったら、`docker buildx imagetools inspect` で digest を調べて固定し直す（mysql は compose.yaml、postgres は `services/provisioner/internal/stack/render.go`）。
+
 ## 3. バックアップ
 
 消すと戻せないもの：
@@ -210,7 +263,7 @@ make prod-up                                           # edge が IPv4 だけで
 | テナントの記録 | ボリューム `naas_provisioner-state` | テナントごとの秘密、網のアドレス、イメージの記録 |
 | テナントのデータ | ボリューム `naas-t-<id>_postgres` など | テナントごとの NetBox の DB とファイル |
 | DKIM の鍵 | ボリューム `platform_dkim-keys` | 失うと DNS の登録をやり直す |
-| 証明書 | ボリューム `platform_letsencrypt` | 失っても取り直せるが、発行の回数の上限に注意 |
+| 証明書 | ボリューム `platform_letsencrypt`、`/var/lib/naas/tailscale-cert/` | 失っても取り直せるが、発行の回数の上限に注意 |
 | 設定 | `deploy/env/prod.env` | |
 
 ボリュームの写しは、止めてから取るのが確実（`docker run --rm -v <ボリューム>:/v:ro -v $PWD:/out alpine tar czf /out/<名前>.tgz -C /v .`）。
@@ -252,7 +305,8 @@ make prod-up                                           # edge が IPv4 だけで
 | 症状 | 見るところ |
 |---|---|
 | どの画面も開けない | `docker ps` で `platform-traefik-1` が healthy か（`make prod-up` が `edge` の作り直しで失敗して止まっていないか。2.1）。`make prod-logs` の Traefik のエラー。`sudo deploy/firewall.sh status` |
-| 証明書のエラー | Traefik のログの `Unable to obtain ACME certificate`（Cloudflare のトークンの権限、DNS の A レコード）。管理者ポータルなら `tailscale cert` がホストで動くか、`tailscaled.sock` のマウント |
+| 証明書のエラー | Traefik のログの `Unable to obtain ACME certificate`（Cloudflare のトークンの権限、DNS の A レコード）。管理者ポータルは次の行 |
+| 管理者ポータルの証明書が `TRAEFIK DEFAULT CERT`（ブラウザーが「安全ではない」と出す） | 証明書のファイルか Traefik の設定（`naas-admin-tls.yml`）が無い。80/443 の入口は影響を受けず、8443 だけが Traefik の既定の証明書になる。`sudo deploy/tailscale-cert.sh status`、`journalctl -u naas-tailscale-cert.service`（`tailscale cert` が失敗していないか。HTTPS Certificates が有効か）。直したら `sudo deploy/tailscale-cert.sh renew`。Traefik のログの `Unable to parse certificate /certs/admin.crt` はファイルが無いか読めないとき |
 | 管理者ポータルが 403 | Tailscale を経由していない（`ipAllowList`）。Tailscale からでも 403 なら、`ADMIN_ALLOW_CIDRS` に `198.18.18.1/32` があるか（1.1）。IPv6 で来ていないか（8443 は IPv4 だけで待つ。管理者ポータルの名前は MagicDNS で、Tailscale の IPv4 で開く） |
 | テナントの NetBox のページの読み込みが終わらない | 静的ファイルの一部が返っていない。テナントの `compose.yaml`（`STATE_DIR` の下）に小さな `GRANIAN_BACKPRESSURE` が入っていないか（`docs/design.md` 6 章）。provisioner の `NETBOX_WEB_BACKPRESSURE` を外す。既存のテナントの compose は、次の reconfigure（プラグインの変更）か provision のときに今の設定で作り直される |
 | ログインで「しばらく時間をおいてください」 | auth の回数の上限（`RATE_LIMIT_*`。IPv6 は /64 ごと）。Traefik の後ろなので `TRUSTED_PROXIES`（198.18.18.2/32、fd00:198:18:18::2/128）が効いているか。auth のログの `remote` が Traefik のアドレスになっていないか |

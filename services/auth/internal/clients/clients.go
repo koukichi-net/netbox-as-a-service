@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strings"
 	"time"
 
@@ -69,22 +68,6 @@ func (r *Registry) Get(id string) (*Client, bool) {
 // All は登録順のクライアントを返す。
 func (r *Registry) All() []*Client { return r.list }
 
-// Origins は戻り先（redirect_uris と post_logout_redirect_uris）のオリジンを重複なく返す。CSP の form-action に使う。
-func (r *Registry) Origins() []string {
-	seen := map[string]bool{}
-	var out []string
-	for _, c := range r.list {
-		for _, raw := range append(append([]string{}, c.RedirectURIs...), c.PostLogoutRedirectURIs...) {
-			if o := Origin(raw); o != "" && !seen[o] {
-				seen[o] = true
-				out = append(out, o)
-			}
-		}
-	}
-	sort.Strings(out)
-	return out
-}
-
 // IsPostLogoutURI は、いずれかのクライアントに登録されたログアウト後の戻り先かを返す。
 func (r *Registry) IsPostLogoutURI(u string) bool {
 	for _, c := range r.list {
@@ -97,7 +80,7 @@ func (r *Registry) IsPostLogoutURI(u string) bool {
 	return false
 }
 
-// Origin は URL の scheme://host[:port] を返す。解釈できなければ空文字。
+// Origin は URL の scheme://host[:port] を返す。解釈できなければ空文字。CSP の form-action に使う。
 func Origin(raw string) string {
 	u, err := url.Parse(raw)
 	if err != nil || u.Scheme == "" || u.Host == "" {

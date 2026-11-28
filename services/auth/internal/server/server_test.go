@@ -243,11 +243,19 @@ func TestPagesRenderWithSecurityHeaders(t *testing.T) {
 			t.Errorf("%s: content-type %q", path, hd.Get("Content-Type"))
 		}
 		csp := hd.Get("Content-Security-Policy")
-		for _, want := range []string{"default-src 'none'", "script-src 'self'", "frame-ancestors 'none'",
-			"form-action 'self' https://app.example.com https://portal.example.com"} {
+		// 認可要求のない画面の form-action は 'self' だけ。直接開いたログインだけは、ログイン後に転送される
+		// 既定の戻り先（DefaultReturnURL）を足す。登録済みのクライアント（app.example.com）は載せない
+		formAction := "form-action 'self';"
+		if path == "/login" {
+			formAction = "form-action 'self' https://portal.example.com;"
+		}
+		for _, want := range []string{"default-src 'none'", "script-src 'self'", "frame-ancestors 'none'", formAction} {
 			if !strings.Contains(csp, want) {
 				t.Errorf("%s: CSP に %q がありません: %s", path, want, csp)
 			}
+		}
+		if strings.Contains(csp, "app.example.com") || strings.Contains(rec.Body.String(), "app.example.com") {
+			t.Errorf("%s: 登録済みのクライアントのオリジンが見えています: %s", path, csp)
 		}
 		if hd.Get("X-Frame-Options") != "DENY" || hd.Get("X-Content-Type-Options") != "nosniff" ||
 			hd.Get("Referrer-Policy") != "same-origin" || hd.Get("Cache-Control") != "no-store" {

@@ -20,6 +20,8 @@ x-go: &go
   read_only: true
   cap_drop: [ALL]
   security_opt: [no-new-privileges:true]
+  # Go のランタイムのスレッドを含めたプロセス数の上限（定常は 10〜20 程度）
+  pids_limit: 128
   logging: *logging
 
 x-healthcheck: &healthcheck
@@ -32,6 +34,15 @@ services:
   mysql:
     image: mysql:8.4.13@sha256:8c233bad33d520a7aae1c1e619c3a9775f4a1ba2d463d692fada04ec7f40be00
     restart: unless-stopped
+    # 最初から mysql ユーザー（イメージの uid 999）で動かす。公式イメージの entrypoint は root で始まると
+    # データの所有者を直してから gosu で mysql に落ちるが、uid を指定すればその手順を飛ばし、cap は 1 つも要らない
+    # （初回の初期化と通常の起動の両方を確かめた）。データのボリュームは、これまでも mysqld（uid 999）が書いてきたので
+    # 所有者はそのまま使える。秘密のファイルは 0644 で作るので（deploy/gen-secrets.sh）、uid 999 からも読める
+    user: "999:999"
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    # 接続ごとにスレッドを使う（定常で約 40）
+    pids_limit: 512
     # バイナリログを無効にする（初期パスワードを含む行がログに残らないように）
     command: ["--disable-log-bin", "--character-set-server=utf8mb4", "--collation-server=utf8mb4_0900_ai_ci"]
     environment:
@@ -60,6 +71,7 @@ services:
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     network_mode: none
+    pids_limit: 32
     entrypoint: ["/bin/sh", "/src/install.sh"]
     environment:
       BASE_DOMAIN: ${BASE_DOMAIN:?}
@@ -220,6 +232,8 @@ services:
       - ./plugins/catalog.yaml:/etc/naas/catalog.yaml:ro
     tmpfs:
       - /tmp:size=16m
+    # ジョブの間は docker compose（子プロセスとそのスレッド）を動かすので、ほかの Go のサービスより多くする
+    pids_limit: 256
     # 経路の確認のため edge にもつなぐ。naas-tenant-edge にはつながない（テナントから届いてしまうため）
     networks: [internal, edge]
     mem_limit: 256m

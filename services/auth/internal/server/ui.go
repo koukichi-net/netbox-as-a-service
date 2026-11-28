@@ -9,6 +9,7 @@ import (
 	"html/template"
 	"io/fs"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -27,10 +28,9 @@ type ui struct {
 	pages  map[string]*template.Template
 	static fs.FS
 	assetV string
-	csp    string
 }
 
-func newUI(brand string, formActionOrigins []string) (*ui, error) {
+func newUI(brand string) (*ui, error) {
 	u := &ui{brand: brand}
 	st, err := fs.Sub(assets, "assets/static")
 	if err != nil {
@@ -40,23 +40,33 @@ func newUI(brand string, formActionOrigins []string) (*ui, error) {
 	if u.assetV, err = hashFS(st); err != nil {
 		return nil, err
 	}
-	// 自分のオリジンのものだけを読み込む。フォームの送信先には、ログイン後に転送される利用側のオリジンも含める
-	formAction := append([]string{"'self'"}, formActionOrigins...)
-	u.csp = strings.Join([]string{
+	if err := u.parse(); err != nil {
+		return nil, err
+	}
+	return u, nil
+}
+
+// cspFor は画面の CSP を返す。自分のオリジンのものだけを読み込む。
+// form-action には 'self' のほか、その画面のフォームを送ったあとに転送されうるオリジン（formAction）だけを足す。
+// 登録済みのクライアントを全部並べると、関係のない人に管理者ポータルなどのホスト名を見せてしまうため。
+func cspFor(formAction []string) string {
+	fa := []string{"'self'"}
+	for _, o := range formAction {
+		if o != "" && !slices.Contains(fa, o) {
+			fa = append(fa, o)
+		}
+	}
+	return strings.Join([]string{
 		"default-src 'none'",
 		"script-src 'self'",
 		"style-src 'self'",
 		"img-src 'self' data:",
 		"font-src 'self'",
 		"connect-src 'self'",
-		"form-action " + strings.Join(formAction, " "),
+		"form-action " + strings.Join(fa, " "),
 		"frame-ancestors 'none'",
 		"base-uri 'none'",
 	}, "; ")
-	if err := u.parse(); err != nil {
-		return nil, err
-	}
-	return u, nil
 }
 
 func hashFS(f fs.FS) (string, error) {
@@ -188,6 +198,9 @@ type Page struct {
 	Client *Client
 	Form   *Form
 	Data   any
+	// formAction は CSP の form-action に足すオリジン（'self' のほか）。認可要求やログアウトの戻り先など、
+	// この画面のフォームを送ったあとに転送される先のオリジンだけを入れる
+	formAction []string
 }
 
 func (u *ui) render(w http.ResponseWriter, status int, name string, p *Page) error {
@@ -206,7 +219,7 @@ func (u *ui) render(w http.ResponseWriter, status int, name string, p *Page) err
 	h := w.Header()
 	h.Set("Content-Type", "text/html; charset=utf-8")
 	h.Set("Cache-Control", "no-store")
-	h.Set("Content-Security-Policy", u.csp)
+	h.Set("Content-Security-Policy", cspFor(p.formAction))
 	w.WriteHeader(status)
 	_, _ = w.Write(buf.Bytes())
 	return nil

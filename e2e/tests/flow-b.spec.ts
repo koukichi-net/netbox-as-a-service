@@ -152,6 +152,11 @@ test("流れ B：構築して NetBox にログインし、プラグインを変�
       expect(statics.length).toBeGreaterThan(0);
       await expect(np.locator('input[name="username"]')).toBeVisible();
       await expect(np.locator('input[name="password"]')).toBeVisible();
+      // Traefik（tenant-headers）が granian の Server ヘッダーを消す
+      expect(res?.headers()["server"]).toBeUndefined();
+      // 開発（http）では NetBox の Cookie に Secure を付けない（付けるとログインできない）
+      const cookies = await nb.cookies(base);
+      expect(cookies.find((c) => c.name === "csrftoken")?.secure).toBe(false);
     });
 
     await test.step("ログイン画面に 8 本同時に要求を送っても、全部 200 が返る", async () => {

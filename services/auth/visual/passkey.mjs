@@ -298,6 +298,37 @@ export async function runPasskeyTests(browser) {
       await page.click('form[data-login-form] button[type="submit"]');
       await page.waitForURL(`${RP}/`);
     });
+
+    // CSP の form-action は、その画面が扱う認可要求・ログアウトの戻り先のオリジンだけを許す。
+    // フォームを送ったあとの利用側への転送が CSP に止められないことを、実際のブラウザーで確かめる
+    await step("パスワードで利用側からログインし、ログアウト（end_session）で戻る。CSP に止められない", async () => {
+      const violations = [];
+      const onConsole = (m) => { if (/Content Security Policy/.test(m.text())) violations.push(m.text()); };
+      page.on("console", onConsole);
+      try {
+        await page.goto(`${PUBLIC}/logout`);
+        await page.click('button:has-text("ログアウトする")');
+        const a = authorizeURL(CLIENTS.app);
+        const res = await page.goto(a.url);
+        const fa = (res.headers()["content-security-policy"] || "").match(/form-action ([^;]*)/)?.[1];
+        assert.equal(fa, `'self' ${RP}`);
+        await page.fill("#email", email);
+        await page.fill("#password", "another-password-1");
+        await page.click('form[data-login-form] button[type="submit"]');
+        await page.waitForURL(`${CLIENTS.app.cb}?**`);
+        assert.equal(callbacks.at(-1).state, a.state);
+        const q = new URLSearchParams({ client_id: CLIENTS.app.id, post_logout_redirect_uri: `${RP}/`, state: "bye" });
+        await page.goto(`${PUBLIC}/end_session?${q}`);
+        await page.click('button:has-text("ログアウトする")');
+        await page.waitForURL(`${RP}/?state=bye`);
+        // 認可要求のない画面は 'self' だけ
+        const signup = await page.goto(`${PUBLIC}/signup`);
+        assert.equal(signup.headers()["content-security-policy"].match(/form-action ([^;]*)/)[1], "'self'");
+        assert.deepEqual(violations, []);
+      } finally {
+        page.off("console", onConsole);
+      }
+    });
   } finally {
     await ctx.close();
   }

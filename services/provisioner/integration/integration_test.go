@@ -246,6 +246,8 @@ const commonTraefik = `http:
       headers:
         customResponseHeaders:
           X-NaaS-Test: "1"
+          # deploy/traefik/naas.*.yml と同じく、granian の Server ヘッダーを消す
+          Server: ""
 `
 
 // missingPlugin はカタログにあるがイメージには入っていないプラグイン（reconfigure の巻き戻しを起こすのに使う）
@@ -595,6 +597,7 @@ func TestProvisionLifecycle(t *testing.T) {
 		t.Errorf("plugins after provision: %v", plugins)
 	}
 	provisionToken(t, id, password)
+	checkHeadersAndCookies(t, id, project)
 
 	// keep-alive の接続を開いたままでも、新しい接続を受け付ける（backpressure で接続が絞られていない）
 	checkKeepAliveDirect(t, id)
@@ -719,6 +722,44 @@ func TestProvisionLifecycle(t *testing.T) {
 	if !r.Completed {
 		t.Fatalf("second destroy failed: %s", r.Error)
 	}
+}
+
+// checkHeadersAndCookies は、Traefik 経由の応答に Server ヘッダーがないこと、http の公開 URL では Cookie に Secure が
+// 付かないこと、SESSION_COOKIE_SECURE・CSRF_COOKIE_SECURE を渡せば NetBox の設定が Secure になること（https の本番で
+// provisioner が渡す値）を確かめる。
+func checkHeadersAndCookies(t *testing.T, id, project string) {
+	t.Helper()
+	resp, err := tenantClient().Get(origin(id) + "/login/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if v := resp.Header.Get("Server"); v != "" {
+		t.Errorf("Server header is exposed: %q", v)
+	}
+	if resp.Header.Get("X-NaaS-Test") != "1" {
+		t.Error("tenant-headers middleware is not applied")
+	}
+	for _, c := range resp.Header.Values("Set-Cookie") {
+		if strings.Contains(strings.ToLower(c), "secure") {
+			t.Errorf("cookie over http must not be Secure: %s", c)
+		}
+	}
+	nb := netboxContainerID(t, project)
+	py := "from django.conf import settings; print(settings.SESSION_COOKIE_SECURE, settings.CSRF_COOKIE_SECURE)"
+	manage := []string{"/opt/netbox/venv/bin/python", "/opt/netbox/netbox/manage.py", "shell", "-c", py}
+	if out := lastLine(mustDocker(t, append([]string{"exec", nb}, manage...)...)); out != "False False" {
+		t.Errorf("cookie secure settings over http = %q", out)
+	}
+	args := append([]string{"exec", "-e", "SESSION_COOKIE_SECURE=true", "-e", "CSRF_COOKIE_SECURE=true", nb}, manage...)
+	if out := lastLine(mustDocker(t, args...)); out != "True True" {
+		t.Errorf("cookie secure settings with env = %q", out)
+	}
+}
+
+func lastLine(s string) string {
+	lines := strings.Split(strings.TrimSpace(s), "\n")
+	return strings.TrimSpace(lines[len(lines)-1])
 }
 
 func firstLine(s string) string {

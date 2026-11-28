@@ -26,6 +26,8 @@ RUN chmod 0755 /opt/netbox/naas \
        fi
 
 COPY --chmod=0644 plugins.py /etc/netbox/config/plugins.py
+# Cookie の Secure を環境変数で切り替える（netbox-docker の configuration.py は読まない）
+COPY --chmod=0644 naas_security.py /etc/netbox/config/naas_security.py
 
 # プラグインの静的ファイルを集める。INSTALLED_APPS に入っているものだけが集まるので、全プラグインを有効にして実行する
 RUN NAAS_PLUGINS="$(/opt/netbox/venv/bin/python -c 'import json; print(",".join(json.load(open("/opt/netbox/naas/allowed-plugins.json"))["plugins"]))')" \

@@ -27,6 +27,7 @@ services:
         ipv4_address: 198.18.19.2
         aliases: [mailserver]
     mem_limit: 256m
+    pids_limit: 128
     logging:
       driver: json-file
       options: { max-size: "10m", max-file: "3" }

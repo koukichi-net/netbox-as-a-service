@@ -26,14 +26,15 @@ http:
         certResolver: le
         domains:
           - main: "${ID_HOST}"
-    # 管理者ポータル。Tailscale の名前で、証明書は tailscaled から取る。接続元は Tailscale の範囲だけ
+    # 管理者ポータル。Tailscale の名前で、接続元は Tailscale の範囲だけ。
+    # 証明書はホストの deploy/tailscale-cert.sh が置くファイル（edge-dynamic の naas-admin-tls.yml が tls.certificates で読む）。
+    # SNI で名前が合う証明書が選ばれる。まだ無ければ Traefik の既定の証明書になる
     naas-admin-portal:
       rule: Host(`${ADMIN_HOST}`)
       entryPoints: [admin]
       service: naas-admin-portal
       middlewares: [naas-admin-allow, naas-headers, naas-ratelimit]
-      tls:
-        certResolver: tailscale
+      tls: {}
 
   services:
     naas-user-portal:
@@ -80,6 +81,9 @@ http:
         stsSeconds: 31536000
         contentTypeNosniff: true
         referrerPolicy: same-origin
+        # NetBox の Web サーバー（granian）が付ける Server ヘッダーを消す（空の値はヘッダーを消す指定）
+        customResponseHeaders:
+          Server: ""
     naas-tenant-ratelimit:
       rateLimit:
         average: 50

@@ -4,7 +4,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 )
@@ -59,9 +58,15 @@ func TestParseOK(t *testing.T) {
 	if _, ok := r.Get("nope"); ok {
 		t.Error("未知のクライアントは見つからないはず")
 	}
-	got := strings.Join(r.Origins(), " ")
-	if got != "http://naas.localhost:8081 https://naas.iikanzi.com https://naas.iikanzi.com:8443" {
-		t.Errorf("origins: %q", got)
+	for raw, want := range map[string]string{
+		"https://naas.iikanzi.com:8443/auth/callback?x=1": "https://naas.iikanzi.com:8443",
+		"http://naas.localhost:8081/":                     "http://naas.localhost:8081",
+		"/account":                                        "",
+		"":                                                "",
+	} {
+		if got := Origin(raw); got != want {
+			t.Errorf("Origin(%q) = %q, want %q", raw, got, want)
+		}
 	}
 	if !r.IsPostLogoutURI("https://naas.iikanzi.com/") || r.IsPostLogoutURI("https://evil.example/") {
 		t.Error("IsPostLogoutURI")

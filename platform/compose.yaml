@@ -31,6 +31,7 @@ services:
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     mem_limit: 256m
+    pids_limit: 256
     logging: *logging
     # 静的設定は環境変数（TRAEFIK_*）で渡す。compose の変数を展開でき、開発と本番の差分（エントリーポイントと
     # 証明書リゾルバー）を compose.dev.yaml / compose.prod.yaml で足せるため。

@@ -69,6 +69,31 @@ func TestRenderComposeBackpressure(t *testing.T) {
 	}
 }
 
+// NetBox の Cookie の Secure は、公開 URL が https のときだけ付ける（開発の http で付けるとログインできない）
+func TestRenderComposeSecureCookies(t *testing.T) {
+	for _, tc := range []struct {
+		url  string
+		want bool
+	}{{"https://acme-net.naas.example.com", true}, {"http://acme-net.naas.localhost:8080", false}} {
+		p := testParams()
+		p.PublicURL = tc.url
+		d, err := NewComposeData(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := RenderCompose(d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, k := range []string{"SESSION_COOKIE_SECURE", "CSRF_COOKIE_SECURE"} {
+			has := strings.Contains(string(got), "    "+k+": \"true\"\n")
+			if has != tc.want {
+				t.Errorf("%s: %s = %v（期待 %v）", tc.url, k, has, tc.want)
+			}
+		}
+	}
+}
+
 func TestRenderComposeGolden(t *testing.T) {
 	d, err := NewComposeData(testParams())
 	if err != nil {

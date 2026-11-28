@@ -45,3 +45,6 @@ http:
       headers:
         contentTypeNosniff: true
         referrerPolicy: same-origin
+        # NetBox の Web サーバー（granian）が付ける Server ヘッダーを消す（空の値はヘッダーを消す指定）
+        customResponseHeaders:
+          Server: ""

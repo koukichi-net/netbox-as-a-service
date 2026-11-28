@@ -81,6 +81,8 @@ prod-up: guard-prod guard-edge ## 本番を起動・更新する（NetBox のイ
 	deploy/gen-secrets.sh ./secrets
 	$(PROD_PLATFORM) up -d --build --wait
 	$(PROD) up -d --build --wait
+	@test -f /etc/systemd/system/naas-tailscale-cert.timer || \
+	  echo "注意: 管理者ポータルの証明書の仕組みが入っていません（sudo deploy/tailscale-cert.sh install。docs/operations.md 1.3）"
 
 prod-down: guard-prod ## 本番を止める（naas → platform。データとテナントは残す）
 	$(PROD) down

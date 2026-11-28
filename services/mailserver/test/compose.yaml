@@ -19,6 +19,13 @@ volumes:
   dkim:
   queue:
 
+# 本番（platform/compose.prod.yaml）の mailserver と同じ権限で動かす。理由はそちらのコメントを参照
+x-mailserver-hardening: &hardening
+  security_opt: [no-new-privileges:true]
+  cap_drop: [ALL]
+  cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, FSETID, KILL, SETGID, SETUID]
+  pids_limit: 256
+
 services:
   mysql:
     image: mysql:8.4
@@ -41,6 +48,7 @@ services:
     networks: [relay]
 
   mailserver:
+    <<: *hardening
     build: ..
     image: naas-mail-test-mailserver:dev
     hostname: mail
@@ -85,6 +93,7 @@ services:
 
   # BOUNCE_ADDRESS と PUBLIC_IP を設定しない mailserver（外からは何も受けないこと、print-dns の警告を確かめる）
   mailserver-nobounce:
+    <<: *hardening
     image: naas-mail-test-mailserver:dev
     profiles: [tools]
     hostname: mail

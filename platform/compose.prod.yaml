@@ -32,15 +32,17 @@ services:
       TRAEFIK_CERTIFICATESRESOLVERS_LE_ACME_STORAGE: /letsencrypt/acme.json
       TRAEFIK_CERTIFICATESRESOLVERS_LE_ACME_DNSCHALLENGE_PROVIDER: cloudflare
       TRAEFIK_CERTIFICATESRESOLVERS_LE_ACME_DNSCHALLENGE_RESOLVERS: 1.1.1.1:53,1.0.0.1:53
-      # 証明書リゾルバー tailscale：*.ts.net の証明書をホストの tailscaled から取る（tailnet で HTTPS 証明書を有効にしておく）
-      TRAEFIK_CERTIFICATESRESOLVERS_TAILSCALE_TAILSCALE: "true"
+      # 管理者ポータル（*.ts.net）の証明書はリゾルバーで取らない。ホストの deploy/tailscale-cert.sh が tailscaled から取り、
+      # /certs に置いたファイルを file provider の tls.certificates（edge-dynamic の naas-admin-tls.yml）で読む。
+      # インターネットに面した Traefik に tailscaled のソケット（LocalAPI）を渡さないため
       # Cloudflare の API トークン（lego は *_FILE を読む）
       CF_DNS_API_TOKEN_FILE: /run/secrets/cf_dns_api_token
     secrets: [cf_dns_api_token]
     volumes:
       - letsencrypt:/letsencrypt
-      # Tailscale の証明書は、ホストの tailscaled からソケット経由で取る
-      - /var/run/tailscale/tailscaled.sock:/var/run/tailscale/tailscaled.sock
+      # 管理者ポータルの証明書（deploy/tailscale-cert.sh が置く。root の 0700、鍵は 0600。Traefik は root で動くので読める）。
+      # まだ無くても起動でき、そのあいだ 8443 は Traefik の既定の証明書になる（80/443 には影響しない）
+      - /var/lib/naas/tailscale-cert:/certs:ro
 
   mailserver:
     build: ../services/mailserver
@@ -49,6 +51,21 @@ services:
     hostname: mail
     stop_grace_period: 30s
     mem_limit: 256m
+    # Postfix の smtpd などの子プロセス（既定の上限 100）に余裕を持たせる
+    pids_limit: 256
+    # entrypoint は root で設定を書き、OpenDKIM と Postfix の子プロセスは専用のユーザーに落ちる。戻す cap はその分だけ
+    # （実際に起動して 1 つずつ外して確かめた。services/mailserver/test/compose.yaml も同じにして make test で確かめる）
+    #   CHOWN、FOWNER     DKIM の鍵の置き場と Postfix のキュー（ボリューム）の所有者とモードを直す
+    #   DAC_OVERRIDE      root が opendkim や postfix の持つ 0700 の置き場に入る（opendkim-genkey、Postfix の master）
+    #   FSETID            postfix set-permissions が postdrop・postqueue の set-gid を外さないように
+    #   SETUID、SETGID    OpenDKIM と Postfix の子プロセスが専用のユーザーに落ちる
+    #   KILL              root から opendkim のプロセスへのシグナル（ヘルスチェックの kill -0 と停止）
+    # 25 番の待ち受けに NET_BIND_SERVICE は要らない（Docker はコンテナの中で ip_unprivileged_port_start=0 にする）。
+    # no-new-privileges では set-gid のプログラム（postdrop、postqueue）が postdrop グループを得られないが、
+    # 送信は SMTP で受けるので使わない（root で docker exec して postqueue -p を打つのは動く）
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, FSETID, KILL, SETGID, SETUID]
     environment:
       MAIL_DOMAIN: ${MAIL_DOMAIN:?MAIL_DOMAIN を prod.env に書いてください}
       MAIL_HOSTNAME: ${MAIL_HOSTNAME:?}
