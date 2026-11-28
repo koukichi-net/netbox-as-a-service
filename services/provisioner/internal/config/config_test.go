@@ -49,7 +49,7 @@ func TestLoadDefaults(t *testing.T) {
 		t.Errorf("limits = %+v", l)
 	}
 	tu := c.Tuning
-	if tu.WebWorkers != 1 || tu.WebBackpressure != tu.WebThreads || tu.PgSharedBuffers != "32MB" || tu.PgMaxConnections != 30 ||
+	if tu.WebWorkers != 1 || tu.WebThreads != 2 || tu.WebBackpressure != 0 || tu.PgSharedBuffers != "32MB" || tu.PgMaxConnections != 30 ||
 		tu.RedisMaxMemory != "48m" || tu.RedisMaxMemoryPolicy != "volatile-lru" {
 		t.Errorf("tuning = %+v", tu)
 	}
@@ -103,6 +103,25 @@ func TestLoadTokenFile(t *testing.T) {
 	}
 	if c.InternalAPIToken != "from-file" {
 		t.Errorf("token = %q", c.InternalAPIToken)
+	}
+}
+
+func TestLoadWebBackpressure(t *testing.T) {
+	m := base()
+	m["NETBOX_WEB_BACKPRESSURE"] = "512"
+	c, err := Load(envMap(m))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Tuning.WebBackpressure != 512 {
+		t.Errorf("WebBackpressure = %d", c.Tuning.WebBackpressure)
+	}
+	// Traefik が開いたままにする接続で埋まる小さな値は断る（本番で起きた 2 も）
+	for _, v := range []string{"2", "64", "255"} {
+		m["NETBOX_WEB_BACKPRESSURE"] = v
+		if _, err := Load(envMap(m)); err == nil || !strings.Contains(err.Error(), "NETBOX_WEB_BACKPRESSURE") {
+			t.Errorf("NETBOX_WEB_BACKPRESSURE=%s: err = %v", v, err)
+		}
 	}
 }
 

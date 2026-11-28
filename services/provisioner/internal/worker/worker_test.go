@@ -354,7 +354,7 @@ func newEnv(t *testing.T) *env {
 		HealthTimeout:     5 * time.Second,
 		ProbeTimeout:      time.Second,
 		Limits:            testLimits(),
-		Tuning: stack.Tuning{WebWorkers: 1, WebThreads: 2, WebBackpressure: 2, PgSharedBuffers: "32MB", PgMaxConnections: 30,
+		Tuning: stack.Tuning{WebWorkers: 1, WebThreads: 2, PgSharedBuffers: "32MB", PgMaxConnections: 30,
 			PgWorkMem: "2MB", PgMaintenanceWorkMem: "32MB", RedisMaxMemoryPolicy: "volatile-lru"},
 	}
 	os.MkdirAll(cfg.StateDir, 0o700)

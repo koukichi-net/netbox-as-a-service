@@ -56,7 +56,7 @@ type Limits struct {
 type Tuning struct {
 	WebWorkers      int // GRANIAN_WORKERS
 	WebThreads      int // GRANIAN_BLOCKING_THREADS
-	WebBackpressure int // GRANIAN_BACKPRESSURE
+	WebBackpressure int // GRANIAN_BACKPRESSURE（0 なら付けず、Granian の既定に任せる）
 	MallocArenaMax  int // MALLOC_ARENA_MAX（0 なら付けない）
 
 	PgSharedBuffers      string
@@ -120,7 +120,7 @@ func NewComposeData(p Params) (*ComposeData, error) {
 			return nil, fmt.Errorf("%s: resource limits are required", name)
 		}
 	}
-	if p.Tuning.WebWorkers < 1 || p.Tuning.WebThreads < 1 || p.Tuning.WebBackpressure < 1 || p.Tuning.PgMaxConnections < 1 {
+	if p.Tuning.WebWorkers < 1 || p.Tuning.WebThreads < 1 || p.Tuning.WebBackpressure < 0 || p.Tuning.PgMaxConnections < 1 {
 		return nil, fmt.Errorf("tuning values are required")
 	}
 	return &ComposeData{

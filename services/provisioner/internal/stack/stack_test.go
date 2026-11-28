@@ -47,9 +47,25 @@ func testParams() Params {
 		Worker:      Limits{Mem: "512m", MemReservation: "192m", MemSwap: "1g", CPUs: "0.5", Pids: 512},
 		Postgres:    Limits{Mem: "256m", MemReservation: "64m", CPUs: "0.5", Pids: 256},
 		Redis:       Limits{Mem: "96m", CPUs: "0.25", Pids: 128},
-		Tuning: Tuning{WebWorkers: 1, WebThreads: 2, WebBackpressure: 2, MallocArenaMax: 2,
+		Tuning: Tuning{WebWorkers: 1, WebThreads: 2, MallocArenaMax: 2,
 			PgSharedBuffers: "32MB", PgMaxConnections: 30, PgWorkMem: "2MB", PgMaintenanceWorkMem: "32MB",
 			RedisMaxMemory: "48m", RedisMaxMemoryPolicy: "volatile-lru"},
+	}
+}
+
+func TestRenderComposeBackpressure(t *testing.T) {
+	p := testParams()
+	p.Tuning.WebBackpressure = 512
+	d, err := NewComposeData(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := RenderCompose(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(got), "    GRANIAN_BACKPRESSURE: \"512\"\n") {
+		t.Errorf("GRANIAN_BACKPRESSURE is not rendered:\n%s", got)
 	}
 }
 
@@ -122,6 +138,10 @@ func TestRenderComposeGolden(t *testing.T) {
 	}
 	if nb.Environment["GRANIAN_WORKERS"] != "1" || nb.Environment["GRANIAN_BLOCKING_THREADS"] != "2" || nb.Environment["MALLOC_ARENA_MAX"] != "2" {
 		t.Errorf("tuning env = %v", nb.Environment)
+	}
+	// backpressure は接続の数を絞るので、既定では渡さない（Granian の既定に任せる）
+	if _, ok := nb.Environment["GRANIAN_BACKPRESSURE"]; ok {
+		t.Errorf("GRANIAN_BACKPRESSURE must not be rendered by default: %v", nb.Environment)
 	}
 	if pg := doc.Services["postgres"]; !strings.Contains(strings.Join(pg.Command, " "), "-c shared_buffers=32MB -c max_connections=30") {
 		t.Errorf("postgres command = %v", pg.Command)

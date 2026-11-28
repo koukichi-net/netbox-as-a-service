@@ -206,9 +206,6 @@ services:
       NETBOX_IMAGE: ${NETBOX_IMAGE:-naas-netbox:current}
       PLUGIN_CATALOG_FILE: /etc/naas/catalog.yaml
       MAX_CONCURRENT_JOBS: "1"
-      # NetBox（Granian）が同時に受け付ける接続の上限。小さくしすぎると、Traefik が開いたままにする接続だけで
-      # 上限が埋まり、それ以降の接続が受け付けられなくなる（本番で実際に起きた）
-      NETBOX_WEB_BACKPRESSURE: "64"
       WORKER_ID: provisioner-1
       # ルートが読み取り専用なので、docker CLI の設定の置き場を tmpfs にする
       DOCKER_CONFIG: /tmp/docker

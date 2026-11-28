@@ -64,6 +64,10 @@ var (
 	policyRe   = regexp.MustCompile(`^(noeviction|allkeys-lru|allkeys-lfu|allkeys-random|volatile-lru|volatile-lfu|volatile-random|volatile-ttl)$`)
 )
 
+// minWebBackpressure は NETBOX_WEB_BACKPRESSURE に指定できる最小の値。Traefik は上流ごとに
+// 開いたままの接続を最大 200 本（maxIdleConnsPerHost の既定）持つので、それより大きくする。
+const minWebBackpressure = 256
+
 // Load は環境変数を読み、検査した設定を返す。getenv は os.Getenv を差し替えられるようにしたもの。
 func Load(getenv func(string) string) (*Config, error) {
 	if getenv == nil {
@@ -242,6 +246,9 @@ func Load(getenv func(string) string) (*Config, error) {
 		}
 		return v
 	}
+	// NETBOX_WEB_BACKPRESSURE が 0（既定）なら GRANIAN_BACKPRESSURE を渡さず、Granian の既定（backlog / workers = 1024）に
+	// 任せる。backpressure は同時に受け付ける「接続」の上限で、Traefik が開いたままにする接続も数えるため、小さくすると
+	// 新しい接続を受け付けなくなる。同時に処理する要求は NETBOX_WEB_THREADS で抑える（docs/design.md 6 章）
 	c.Tuning = stack.Tuning{
 		WebWorkers:           integer("NETBOX_WEB_WORKERS", 1, 1),
 		WebThreads:           integer("NETBOX_WEB_THREADS", 2, 1),
@@ -254,8 +261,8 @@ func Load(getenv func(string) string) (*Config, error) {
 		RedisMaxMemory:       mem("REDIS_MAXMEMORY", "48m", true),
 		RedisMaxMemoryPolicy: get("REDIS_MAXMEMORY_POLICY", "volatile-lru"),
 	}
-	if c.Tuning.WebBackpressure == 0 {
-		c.Tuning.WebBackpressure = c.Tuning.WebThreads
+	if n := c.Tuning.WebBackpressure; n != 0 && n < minWebBackpressure {
+		errs = append(errs, fmt.Errorf("NETBOX_WEB_BACKPRESSURE: %d is too small (未設定にするか、%d 以上にする)", n, minWebBackpressure))
 	}
 	if !policyRe.MatchString(c.Tuning.RedisMaxMemoryPolicy) {
 		errs = append(errs, fmt.Errorf("REDIS_MAXMEMORY_POLICY: invalid value %q", c.Tuning.RedisMaxMemoryPolicy))

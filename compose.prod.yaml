@@ -8,7 +8,7 @@ services:
     environment:
       NAAS_TRAEFIK_FILE: naas.prod.yml
       ADMIN_HOST: ${ADMIN_HOST:?}
-      # 必須で既定値なし。Tailscale の範囲（100.64.0.0/10,fd7a:115c:a1e0::/48）
+      # 必須で既定値なし。値と理由は deploy/env/prod.env.example を参照
       ADMIN_ALLOW_CIDRS: ${ADMIN_ALLOW_CIDRS:?ADMIN_ALLOW_CIDRS を prod.env に書いてください}
 
   auth:

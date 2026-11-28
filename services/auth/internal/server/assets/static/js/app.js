@@ -81,15 +81,25 @@
     return (data && data.error && data.error.message) || "うまくいきませんでした。しばらくしてから、もう一度お試しください。";
   }
 
-  function domMessage(err, creating) {
+  // ブラウザーが断ったときの文。kind は "create"（登録）、"login"、"reauth"（本人確認）。
+  // 取り消し（NotAllowedError）は利用者の操作なので、赤字にせず控えめに出す。
+  function domStatus(err, kind) {
+    var creating = kind === "create";
     switch (err && err.name) {
-      case "AbortError": return "";
-      case "NotAllowedError": return "パスキーの操作が取り消されたか、時間切れになりました。";
-      case "InvalidStateError": return creating ? "この端末のパスキーはすでに登録されています。" : "パスキーを使えませんでした。";
-      case "SecurityError": return "このページではパスキーを使えません。";
-      case "NotSupportedError": return "この端末ではパスキーを作れません。";
+      case "AbortError": return { text: "" };
+      case "NotAllowedError": return { text: "パスキーの操作が取り消されたか、時間切れになりました。", tone: creating ? "bad" : "" };
+      case "InvalidStateError": return { text: creating ? "この端末のパスキーはすでに登録されています。" : "パスキーを使えませんでした。", tone: "bad" };
+      case "SecurityError": return { text: "このページではパスキーを使えません。", tone: "bad" };
+      case "NotSupportedError":
+        if (creating) return { text: "この端末ではパスキーを作れません。", tone: "bad" };
+        return { text: kind === "reauth" ? "この端末またはブラウザーは、パスキーでの確認に対応していません。"
+          : "この端末またはブラウザーは、パスキーでのログインに対応していません。", tone: "bad" };
     }
-    return "パスキーを使えませんでした。もう一度お試しください。";
+    return { text: "パスキーを使えませんでした。もう一度お試しください。", tone: "bad" };
+  }
+  function showError(scope, err, kind) {
+    var st = domStatus(err, kind);
+    showStatus(scope, st.text, st.tone);
   }
 
   function statusEl(scope) {
@@ -125,9 +135,10 @@
   }
 
   // 認証（ログイン・本人確認）の一連。begin → navigator.credentials.get → finish
+  // begin で失敗したときは、結果に beginFailed を付けて返す。
   function assert(beginURL, beginBody, finishURL, extra, mediation, signal) {
     return post(beginURL, beginBody).then(function (begin) {
-      if (!begin.ok) return begin;
+      if (!begin.ok) { begin.beginFailed = true; return begin; }
       var opts = { publicKey: requestOptions(begin.data.options.publicKey) };
       if (mediation) opts.mediation = mediation;
       if (signal) opts.signal = signal;
@@ -150,16 +161,23 @@
       return false;
     };
 
+    // 自動入力の候補（conditional UI）。ページを開いただけで始めるので、始められない・対応していない・
+    // 中断されたときは黙って何もしない（パスワードとボタンで使える）。文を出すのは、候補からパスキーを
+    // 選んだあとにサーバーが断ったときだけ。
     var startConditional = function () {
       if (!PublicKeyCredential.isConditionalMediationAvailable) return;
       PublicKeyCredential.isConditionalMediationAvailable().then(function (ok) {
         if (!ok) return;
-        conditional = new AbortController();
-        assert("/passkeys/login/begin", { mediation: "conditional" }, "/passkeys/login/finish", { ar: ar }, "conditional", conditional.signal)
-          .then(function (res) { if (!finish(res)) startConditional(); })
-          .catch(function (err) {
-            var m = domMessage(err, false);
-            if (m && err.name !== "NotAllowedError") showStatus(scope, m, "bad");
+        var ctl = new AbortController();
+        conditional = ctl;
+        assert("/passkeys/login/begin", { mediation: "conditional" }, "/passkeys/login/finish", { ar: ar }, "conditional", ctl.signal)
+          .then(function (res) {
+            if (conditional === ctl) conditional = null;
+            if (res.beginFailed) return;
+            if (!finish(res)) startConditional();
+          })
+          .catch(function () {
+            if (conditional === ctl) conditional = null;
           });
       }).catch(function () {});
     };
@@ -174,7 +192,7 @@
         })
         .catch(function (err) {
           busy(loginBtn, false);
-          showStatus(scope, domMessage(err, false), "bad");
+          showError(scope, err, "login");
           startConditional();
         });
     });
@@ -198,7 +216,7 @@
         })
         .catch(function (err) {
           busy(reauthBtn, false);
-          showStatus(rscope, domMessage(err, false), "bad");
+          showError(rscope, err, "reauth");
         });
     });
   }
@@ -227,7 +245,8 @@
         showStatus(pscope, errorMessage(res.data), "bad");
       }).catch(function (err) {
         busy(regBtn, false);
-        showStatus(pscope, err && err.server ? errorMessage(err.server) : domMessage(err, true), "bad");
+        if (err && err.server) showStatus(pscope, errorMessage(err.server), "bad");
+        else showError(pscope, err, "create");
       });
     });
   }

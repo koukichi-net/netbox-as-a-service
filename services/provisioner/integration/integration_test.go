@@ -596,6 +596,10 @@ func TestProvisionLifecycle(t *testing.T) {
 	}
 	provisionToken(t, id, password)
 
+	// keep-alive の接続を開いたままでも、新しい接続を受け付ける（backpressure で接続が絞られていない）
+	checkKeepAliveDirect(t, id)
+	checkConcurrentViaTraefik(t, id)
+
 	// 秘密、compose、イメージと網の記録が STATE_DIR に 0600 で置かれ、Traefik の設定がある
 	ls := volumeExec(t, "", "stat -c '%a %n' /state/"+id+"/* && ls /dynamic && cat /state/"+id+"/network.json /state/"+id+"/image.json")
 	t.Logf("state:\n%s", ls)

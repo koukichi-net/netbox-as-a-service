@@ -46,10 +46,12 @@ x-netbox: &netbox
     ALLOWED_HOSTS: {{cq .FQDN}}
     CSRF_TRUSTED_ORIGINS: {{cq .PublicURL}}
     SKIP_SUPERUSER: "true"
-    # メモリを抑える設定（1 テナントは小さく動かす）
+    # メモリを抑える設定（1 テナントは小さく動かす）。同時に処理する要求はスレッド数で抑え、接続の数は絞らない
     GRANIAN_WORKERS: {{cq .Tuning.WebWorkers}}
     GRANIAN_BLOCKING_THREADS: {{cq .Tuning.WebThreads}}
+{{- if .Tuning.WebBackpressure}}
     GRANIAN_BACKPRESSURE: {{cq .Tuning.WebBackpressure}}
+{{- end}}
 {{- if .Tuning.MallocArenaMax}}
     MALLOC_ARENA_MAX: {{cq .Tuning.MallocArenaMax}}
 {{- end}}

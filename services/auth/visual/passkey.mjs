@@ -39,8 +39,41 @@ async function waitStatus(page, re) {
   return (await page.locator("[data-passkey-status]").textContent()).trim();
 }
 
+// 認証器のない Chromium（仮想認証器を付けない）でログイン画面を開く。自動入力の候補（conditional UI）は
+// 始められずに失敗するが、何も操作していないので、エラーの文は出さない。
+async function noAuthenticatorTests(browser) {
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  const page = await ctx.newPage();
+  try {
+    await step("認証器なしでログイン画面を開いても、エラーの文が出ない", async () => {
+      let begun = false;
+      page.on("request", (r) => { if (r.url().endsWith("/passkeys/login/begin")) begun = true; });
+      await page.goto(`${PUBLIC}/login`, { waitUntil: "networkidle" });
+      assert.equal(await page.locator("[data-passkey-login]").isVisible(), true);
+      // 候補の要求（begin → navigator.credentials.get）が終わるのを待ってから確かめる
+      await page.waitForTimeout(1500);
+      const st = page.locator("[data-passkey-status]");
+      assert.equal(await st.isHidden(), true, `状態の文が出ている：${await st.textContent()}`);
+      assert.equal(((await st.textContent()) || "").trim(), "");
+      console.log(`       （conditional UI の begin を呼んだか：${begun}）`);
+    });
+
+    await step("認証器なしで「パスキーでログイン」を押して失敗すると、状況に合った文が出る", async () => {
+      // 認証器がないと Chromium は NotSupportedError か NotAllowedError で断る。どちらにしても「作れません」は出さない
+      await page.click("[data-passkey-login]");
+      const text = await waitStatus(page, /対応していません|取り消されたか|使えませんでした/);
+      assert.doesNotMatch(text, /作れません/);
+      assert.equal(await page.locator("[data-passkey-login]").isEnabled(), true);
+      console.log(`       （表示：${text}）`);
+    });
+  } finally {
+    await ctx.close();
+  }
+}
+
 export async function runPasskeyTests(browser) {
   console.log("パスキーのブラウザー試験");
+  await noAuthenticatorTests(browser);
   const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
   const page = await ctx.newPage();
   const cdp = await ctx.newCDPSession(page);
@@ -130,7 +163,7 @@ export async function runPasskeyTests(browser) {
       await page.goto(`${PUBLIC}/account`);
       await page.getByText(email).first().waitFor();
       // 最後に使った日時が入る
-      await page.getByText("最後に使用").first().waitFor();
+      await page.getByText("最後に使った日").first().waitFor();
     });
 
     await step("2 個目のパスキーを登録する", async () => {

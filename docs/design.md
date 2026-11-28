@@ -366,11 +366,18 @@ http:
 
 | 対象 | 環境変数（既定） | 渡し方 |
 |---|---|---|
-| NetBox の Web | `NETBOX_WEB_WORKERS`（1）、`NETBOX_WEB_THREADS`（2）、`NETBOX_WEB_BACKPRESSURE`（スレッド数と同じ） | `GRANIAN_WORKERS`、`GRANIAN_BLOCKING_THREADS`、`GRANIAN_BACKPRESSURE`（同時に処理する要求をスレッド数に抑え、あふれた分は待たせる） |
+| NetBox の Web | `NETBOX_WEB_WORKERS`（1）、`NETBOX_WEB_THREADS`（2）、`NETBOX_WEB_BACKPRESSURE`（未設定） | `GRANIAN_WORKERS`、`GRANIAN_BLOCKING_THREADS`（Python で同時に処理する要求をスレッド数に抑え、あふれた分は待たせる）。`GRANIAN_BACKPRESSURE` は `NETBOX_WEB_BACKPRESSURE` を設定したときだけ渡す（下の注） |
 | netbox と netbox-worker の Python | `NETBOX_MALLOC_ARENA_MAX`（2。0 なら付けない） | `MALLOC_ARENA_MAX`（glibc のメモリ領域の数を抑える） |
 | netbox-worker | — | rqworker を 1 つ。netbox が応答するまで待ってから起動する |
 | postgres | `POSTGRES_SHARED_BUFFERS`（32MB）、`POSTGRES_MAX_CONNECTIONS`（30）、`POSTGRES_WORK_MEM`（2MB）、`POSTGRES_MAINTENANCE_WORK_MEM`（32MB） | `command` の `-c`。NetBox 側は `DB_CONN_MAX_AGE` の既定（0＝要求ごとに接続を閉じる）のままにし、接続数を Web のスレッド数＋worker に抑える |
 | valkey | `REDIS_MAXMEMORY`（48m。空なら付けない）、`REDIS_MAXMEMORY_POLICY`（volatile-lru） | `--maxmemory`、`--maxmemory-policy`。DB 0 がタスクのキュー、DB 1 がキャッシュで、同じインスタンスにある。期限付きのキー（キャッシュと終わったジョブの結果）だけを追い出し、期限の無いキューは追い出さない |
+
+Granian の backpressure（`GRANIAN_BACKPRESSURE`）は、要求の数ではなく、ワーカーが同時に受け付ける**接続**の数を絞る（Granian の README の「Backpressure」の節。接続を受け付けるときに上限の枠を 1 つ取り、接続が閉じるまで返さない）。
+Traefik は上流への接続を開いたまま（keep-alive）使い回すので、上限を小さくすると開いたままの接続だけで枠が埋まり、新しい接続を受け付けなくなる。
+本番で上限を 2 にしていたとき、ブラウザーが静的ファイルを並行して取りにいくと一部が返らず、ページの読み込みが終わらなかった。
+そのため既定では `GRANIAN_BACKPRESSURE` を渡さず、Granian の既定（backlog ÷ ワーカー数 ＝ 1024）に任せる。
+同時に処理する要求はスレッド数（`GRANIAN_BLOCKING_THREADS`）で抑えられ、メモリもスレッド数とワーカー数で決まるので、接続の数は絞らない。
+`NETBOX_WEB_BACKPRESSURE` を設定するときは、Traefik が上流ごとに開いたまま持つ接続の上限（`maxIdleConnsPerHost` の既定 200）より大きくする必要があり、256 未満の値は provisioner が起動時に断る。
 
 ## 7. notifier
 
@@ -767,7 +774,9 @@ Docker の既定のアドレスプール（172.17〜31、192.168）とも、Tail
 
 - URL はサーバーの MagicDNS の名前を使う：`https://koukichi-test.snow-kardashev.ts.net:8443`（`ADMIN_PORTAL_URL`）。公開 DNS にレコードは作らない
 - 証明書は Tailscale が出すものを使う。Traefik の証明書リゾルバー `tailscale` がホストの `tailscaled` のソケット経由で取得・更新する（tailnet で HTTPS 証明書を有効にしておく）
-- 接続元は二重に絞る：Traefik の `ipAllowList`（`ADMIN_ALLOW_CIDRS`。本番は `100.64.0.0/10,fd7a:115c:a1e0::/48`。必須で、既定値は持たせない）と、ホストのファイアウォール（8443/tcp は `tailscale0` から来たものだけ通す）
+- 接続元は二重に絞る：Traefik の `ipAllowList`（`ADMIN_ALLOW_CIDRS`。必須で、既定値は持たせない）と、ホストのファイアウォール（`deploy/firewall.sh`。8443/tcp は `tailscale0` から来たものだけ通す）
+- 本番の `ADMIN_ALLOW_CIDRS` は `100.64.0.0/10,fd7a:115c:a1e0::/48,198.18.18.1/32`。Tailscale から来た接続（`tailscale0` から入り、Docker が公開する 8443 番に届く）は Docker の中継プロセス（docker-proxy）を通るので、Traefik からは接続元が edge 網のゲートウェイ `198.18.18.1` に見え、Tailscale の範囲だけでは 403 になる。公開 IP から来た接続は、実際の接続元のまま Traefik に届く
+- `198.18.18.1` を許してよいのは、ファイアウォールが次の 2 つを落としているから：公開 IP など `tailscale0` 以外から 8443 番に届く接続と、テナントの網からホストのアドレスへの接続。このとき `198.18.18.1` に見えるのは、Tailscale 経由の接続とホスト自身からの接続だけになる。ファイアウォールを入れる前は、この前提が成り立たない（運用の手引き 1.4）
 - 利用者ポータルと別のホスト名になるので、管理者の Cookie は利用者ポータルやテナントと共有されない
 
 ### 資源

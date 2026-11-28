@@ -1,6 +1,8 @@
 // 流れ B：申請 → 承認 → 構築 → 稼働 → NetBox にログイン → プラグインの変更 → 削除
 // provisioner が動いていないときは skip する（E2E_PROVISIONER=1 で強制的に流せる）。
-import type { APIRequestContext, Page } from "@playwright/test";
+import { get as httpGet } from "node:http";
+import { get as httpsGet } from "node:https";
+import type { APIRequestContext, Page, Request, Response } from "@playwright/test";
 import { test, expect, provisionerAvailable } from "../helpers/fixtures";
 import { adminLogin, login, signupVerified } from "../helpers/auth";
 import { USER_URL, newNetboxId, tenantURL } from "../helpers/env";
@@ -33,6 +35,19 @@ async function waitStatus(page: Page, id: string, want: string, timeout: number)
       { timeout, intervals: [5_000, 10_000] },
     )
     .toBe(want);
+}
+
+// 毎回新しい接続（keep-alive なし）で GET し、状態コードを返す。返らなければ timeout で失敗にする。
+function getStatus(url: string, timeout: number): Promise<number | string> {
+  return new Promise((resolve) => {
+    const get = url.startsWith("https:") ? httpsGet : httpGet;
+    const req = get(url, { agent: false, timeout }, (res) => {
+      res.resume();
+      res.on("end", () => resolve(res.statusCode ?? 0));
+    });
+    req.on("timeout", () => req.destroy(new Error(`timeout after ${timeout}ms`)));
+    req.on("error", (e) => resolve(String(e)));
+  });
 }
 
 // NetBox に入っているプラグインのモジュール名（/api/status/ の plugins のキー）。
@@ -117,11 +132,35 @@ test("流れ B：構築して NetBox にログインし、プラグインを変�
   try {
     const np = await nb.newPage();
 
-    await test.step("公開 URL が NetBox のログイン画面を返す", async () => {
-      const res = await np.goto(`${base}/login/`);
+    await test.step("公開 URL が NetBox のログイン画面を返し、静的ファイルも全部返る", async () => {
+      // 静的ファイルが 1 つでも返らないと networkidle にならず、ここで時間切れになる
+      const statics: string[] = [];
+      const bad: string[] = [];
+      const onResponse = (r: Response) => {
+        if (!r.url().startsWith(`${base}/static/`)) return;
+        statics.push(r.url());
+        if (r.status() >= 400) bad.push(`${r.status()} ${r.url()}`);
+      };
+      const onFailed = (r: Request) => bad.push(`${r.failure()?.errorText} ${r.url()}`);
+      np.on("response", onResponse);
+      np.on("requestfailed", onFailed);
+      const res = await np.goto(`${base}/login/`, { waitUntil: "networkidle", timeout: 30_000 });
+      np.off("response", onResponse);
+      np.off("requestfailed", onFailed);
       expect(res?.status()).toBe(200);
+      expect(bad).toEqual([]);
+      expect(statics.length).toBeGreaterThan(0);
       await expect(np.locator('input[name="username"]')).toBeVisible();
       await expect(np.locator('input[name="password"]')).toBeVisible();
+    });
+
+    await test.step("ログイン画面に 8 本同時に要求を送っても、全部 200 が返る", async () => {
+      // ブラウザーが開いた接続は開いたまま。Granian の backpressure が小さいと、Traefik が開いたままに
+      // する上流への接続で上限が埋まり、新しい接続が受け付けられなくなる（docs/design.md 6 章）
+      const started = Date.now();
+      const codes = await Promise.all(Array.from({ length: 8 }, () => getStatus(`${base}/login/`, 10_000)));
+      expect(codes).toEqual(Array(8).fill(200));
+      expect(Date.now() - started).toBeLessThan(10_000);
     });
 
     await test.step("instance_ready のメールの初期パスワードで NetBox にログインできる", async () => {

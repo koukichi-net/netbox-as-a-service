@@ -35,10 +35,9 @@ x-netbox: &netbox
     ALLOWED_HOSTS: "acme-net.naas.example.com"
     CSRF_TRUSTED_ORIGINS: "https://acme-net.naas.example.com"
     SKIP_SUPERUSER: "true"
-    # メモリを抑える設定（1 テナントは小さく動かす）
+    # メモリを抑える設定（1 テナントは小さく動かす）。同時に処理する要求はスレッド数で抑え、接続の数は絞らない
     GRANIAN_WORKERS: "1"
     GRANIAN_BLOCKING_THREADS: "2"
-    GRANIAN_BACKPRESSURE: "2"
     MALLOC_ARENA_MAX: "2"
     NAAS_NETBOX_ID: "acme-net"
     NAAS_PLUGINS: "netbox_bgp,netbox_dns"

@@ -11,16 +11,26 @@
 前提：Linux（systemd）、Docker Engine 28 以降と compose v2.33 以降、Tailscale がホストに入っていてログイン済み、`make` と `git`。
 以下の `sudo` の付いた作業は root の権限が要る。
 
-### 1.1 取得と設定
+`make` は最小構成の Ubuntu や Debian には入っていないことがある。操作はすべて `make` で行うので、なければ先に入れる：
 
 ```sh
-git clone <リポジトリ> /opt/naas && cd /opt/naas
+sudo apt install -y make
+```
+
+### 1.1 取得と設定
+
+置き場所は `/opt/naas` でなくてもよい。利用者のホームの下（例 `~/naas`）に置けば、取得と設定に `sudo` は要らない。
+以下では置き場所を `<置き場所>` と書く。
+
+```sh
+git clone <リポジトリ> <置き場所> && cd <置き場所>
 cp deploy/env/prod.env.example deploy/env/prod.env
 vi deploy/env/prod.env        # 値を確かめる（BASE_DOMAIN、ADMIN_HOST、PUBLIC_IP など）
 ```
 
 - サーバーへは `git clone` / `git pull` で配る（ファイルのモードを手元から持ち込まない）
-- `ADMIN_ALLOW_CIDRS` は必須（Tailscale の範囲 `100.64.0.0/10,fd7a:115c:a1e0::/48`）
+- `ADMIN_ALLOW_CIDRS` は必須。本番は `100.64.0.0/10,fd7a:115c:a1e0::/48,198.18.18.1/32`（Tailscale の範囲と、edge 網のゲートウェイ）
+- `198.18.18.1/32` が要るのは、Tailscale から来た接続が Docker の中継プロセス（docker-proxy）を通り、Traefik からは接続元が `198.18.18.1` に見えるため。Tailscale の範囲だけだと、Tailscale からでも 403 になる。この値を入れてよいのは、1.4 のファイアウォールを入れてから（理由は 1.4）
 
 ### 1.2 Cloudflare の API トークン
 
@@ -44,10 +54,22 @@ chmod 644 secrets/cf_dns_api_token   # コンテナの中から読めるよう�
 
 ### 1.4 ファイアウォール
 
+ファイアウォールは、管理者ポータルを公開する前（1.6 の `make prod-up` の前）に入れる。
+
 ```sh
 sudo deploy/firewall.sh install    # /usr/local/sbin/naas-firewall に写し、systemd のユニットを有効にする
 sudo deploy/firewall.sh status     # 規則と当たった回数
 ```
+
+順序を守る理由：`ADMIN_ALLOW_CIDRS` は `198.18.18.1` を許す。Docker の中継プロセスを通った接続は、どこから来たものでも接続元が `198.18.18.1` に見えるので、Traefik の接続元の制限（`ipAllowList`）だけでは Tailscale 以外からの接続と見分けられない。
+`firewall.sh` が `tailscale0` 以外から 8443 番に届く接続と、テナントの網からホストへの接続を落とすことで、`198.18.18.1` に見えるのは Tailscale とホスト自身からの接続だけになる。ファイアウォールを入れる前に起動すると、この前提が成り立たないまま 8443 番が開く。
+
+入れたあと、次の 2 つを確かめる：
+
+- Tailscale の外（携帯の回線など）から `https://<公開 IP>:8443/` につなぐと、応答がなく時間切れになる
+- Tailscale につないだ端末から `https://koukichi-test.snow-kardashev.ts.net:8443` を開くと、403 にならずにログインの画面へ進む（1.6 の起動のあと）
+
+規則の中身：
 
 - テナントの網（198.18.0.0/20、198.18.16.0/24）から、外向きの 25/tcp、ホスト自身、プライベートアドレス、100.64.0.0/10、169.254.0.0/16 への通信を落とす。naas-tenant-edge の中は Traefik（198.18.16.2）との通信だけを通す
 - 8443/tcp は `tailscale0` から来たものだけを通す
@@ -86,7 +108,7 @@ NetBox のイメージがなければ先に組み（`make netbox-image`。十数
 ## 2. 更新
 
 ```sh
-cd /opt/naas
+cd <置き場所>
 git pull
 make prod-up      # 変わったサービスだけ作り直される
 ```
@@ -149,7 +171,8 @@ make prod-up      # 変わったサービスだけ作り直される
 |---|---|
 | どの画面も開けない | `docker ps` で `platform-traefik-1` が healthy か。`make prod-logs` の Traefik のエラー。`sudo deploy/firewall.sh status` |
 | 証明書のエラー | Traefik のログの `Unable to obtain ACME certificate`（Cloudflare のトークンの権限、DNS の A レコード）。管理者ポータルなら `tailscale cert` がホストで動くか、`tailscaled.sock` のマウント |
-| 管理者ポータルが 403 | Tailscale を経由していない（`ipAllowList`）。IPv6 で来ていないか（8443 は IPv4 だけで待つ） |
+| 管理者ポータルが 403 | Tailscale を経由していない（`ipAllowList`）。Tailscale からでも 403 なら、`ADMIN_ALLOW_CIDRS` に `198.18.18.1/32` があるか（1.1）。IPv6 で来ていないか（8443 は IPv4 だけで待つ） |
+| テナントの NetBox のページの読み込みが終わらない | 静的ファイルの一部が返っていない。テナントの `compose.yaml`（`STATE_DIR` の下）に小さな `GRANIAN_BACKPRESSURE` が入っていないか（`docs/design.md` 6 章）。provisioner の `NETBOX_WEB_BACKPRESSURE` を外す。既存のテナントの compose は、次の reconfigure（プラグインの変更）か provision のときに今の設定で作り直される |
 | ログインで「しばらく時間をおいてください」 | auth の回数の上限（`RATE_LIMIT_*`）。Traefik の後ろなので `TRUSTED_PROXIES`（198.18.18.2/32）が効いているか |
 | 構築が終わらない・失敗する | 管理者ポータルのインスタンスの履歴と `last_error`。`docker logs naas-provisioner-1`。`docker ps -a --filter label=io.naas.tenant=<id>` |
 | テナントの URL が 404 | `docker exec platform-traefik-1 ls /dynamic` に `tenant-<id>.yml` があるか |
