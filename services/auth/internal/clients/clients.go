@@ -39,6 +39,8 @@ type Client struct {
 	PostLogoutRedirectURIs []string
 	RequiredGroup          string
 	AccessTokenTTL         time.Duration
+	// HomeURL はサービスの入口の URL。指定すると、アカウントの画面に「（name）に戻る」のリンクが出る
+	HomeURL string
 }
 
 // RedirectHost は最初の戻り先のホスト名（画面に出す）を返す。
@@ -98,6 +100,7 @@ type fileFormat struct {
 		PostLogoutRedirectURIs []string `yaml:"post_logout_redirect_uris"`
 		RequiredGroup          string   `yaml:"required_group"`
 		AccessTokenTTL         string   `yaml:"access_token_ttl"`
+		HomeURL                string   `yaml:"home_url"`
 	} `yaml:"clients"`
 }
 
@@ -163,6 +166,7 @@ func Parse(b []byte, baseDir string, readFile func(string) ([]byte, error)) (*Re
 			PostLogoutRedirectURIs: fc.PostLogoutRedirectURIs,
 			RequiredGroup:          fc.RequiredGroup,
 			AccessTokenTTL:         DefaultAccessTokenTTL,
+			HomeURL:                fc.HomeURL,
 		}
 		if !idRe.MatchString(c.ID) {
 			bad("id は小文字の英数字と . _ - にしてください")
@@ -195,6 +199,11 @@ func Parse(b []byte, baseDir string, readFile func(string) ([]byte, error)) (*Re
 		for _, u := range append(append([]string{}, c.RedirectURIs...), c.PostLogoutRedirectURIs...) {
 			if err := checkURI(u); err != nil {
 				bad("%v", err)
+			}
+		}
+		if c.HomeURL != "" {
+			if err := checkURI(c.HomeURL); err != nil {
+				bad("home_url: %v", err)
 			}
 		}
 		if c.RequiredGroup != "" && !groupRe.MatchString(c.RequiredGroup) {

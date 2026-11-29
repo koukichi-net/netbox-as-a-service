@@ -231,6 +231,7 @@ func (s *Server) newPage(w http.ResponseWriter, r *http.Request, title, nav stri
 		Title:  title,
 		Nav:    nav,
 		Viewer: viewer,
+		Homes:  s.homeLinks(viewer),
 		CSRF:   s.csrfToken(w, r),
 		Flash:  s.popFlash(w, r),
 		Form:   NewForm(),
@@ -242,6 +243,21 @@ func (s *Server) render(w http.ResponseWriter, r *http.Request, status int, name
 		s.log.Error("画面を描画できません", "name", name, "err", err)
 		http.Error(w, "internal error", http.StatusInternalServerError)
 	}
+}
+
+// homeLinks は、アカウントの画面に出す「サービスに戻る」のリンクを返す（home_url のあるクライアント）。
+// グループで絞っているサービスは出さない（入口の URL を、入れない人に見せないため）。
+func (s *Server) homeLinks(viewer *store.User) []Link {
+	if viewer == nil || s.opts.Clients == nil {
+		return nil
+	}
+	var out []Link
+	for _, c := range s.opts.Clients.All() {
+		if c.HomeURL != "" && c.RequiredGroup == "" {
+			out = append(out, Link{Href: c.HomeURL, Label: c.Name + " に戻る"})
+		}
+	}
+	return out
 }
 
 // Link は画面のボタンのリンク。

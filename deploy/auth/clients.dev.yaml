@@ -6,6 +6,7 @@ clients:
     secret_file: /run/secrets/oidc_user_portal_secret
     redirect_uris: ["http://naas.localhost:8080/auth/callback"]
     post_logout_redirect_uris: ["http://naas.localhost:8080/"]
+    home_url: http://naas.localhost:8080/
     required_group: ""
   - id: naas-admin-portal
     name: NaaS 管理

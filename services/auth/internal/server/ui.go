@@ -196,6 +196,8 @@ type Page struct {
 	Flash  *Flash
 	Nav    string
 	Client *Client
+	// Homes はログイン中の人に出す、サービスの入口へのリンク
+	Homes []Link
 	Form   *Form
 	Data   any
 	// formAction は CSP の form-action に足すオリジン（'self' のほか）。認可要求やログアウトの戻り先など、

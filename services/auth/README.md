@@ -15,6 +15,7 @@ clients:
     secret_file: /run/secrets/oidc_my_service_secret   # 32 文字以上の乱数。相対パスは設定ファイルの場所から
     redirect_uris: ["https://my.iikanzi.com/auth/callback"]
     post_logout_redirect_uris: ["https://my.iikanzi.com/"]
+    home_url: https://my.iikanzi.com/   # 省略可。指定すると、アカウントの画面に「（name）に戻る」のボタンが出る（required_group が空のサービスだけ）
     required_group: ""              # 空なら誰でも。指定すると、そのグループの人だけがログインできる
     access_token_ttl: 12h           # 省略可（5m〜24h、既定 12h）
 ```

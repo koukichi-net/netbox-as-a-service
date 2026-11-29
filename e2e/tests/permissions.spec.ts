@@ -197,6 +197,9 @@ test("アカウントの画面でパスワードを変えられる", async ({ pa
   const old = { ...a };
   await changePassword(page, a, `changed-${rand(10)}`);
   await shoot(page, "auth-account");
+  // アカウントの画面から利用者ポータルに戻れる（clients.yaml の home_url）
+  await page.getByTestId("home-link").click();
+  await expect(page).toHaveURL(new RegExp(`^${USER_URL}/`));
   await page.goto(`${USER_URL}/instances`);
   await logout(page);
   expect(await loginRefused(page, old)).toBe("invalid_credentials");

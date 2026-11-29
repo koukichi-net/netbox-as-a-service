@@ -2,6 +2,7 @@
 {{$sec := .Form.Get "section"}}
 <div class="page-head">
   <h1 class="page-title">アカウント</h1>
+  {{with .Homes}}<div class="page-actions">{{range .}}<a class="btn btn-secondary btn-sm" href="{{.Href}}" data-testid="home-link">{{template "icon-back"}}{{.Label}}</a>{{end}}</div>{{end}}
 </div>
 <div class="stack">
   <section class="panel" id="profile" aria-labelledby="profile-title">
