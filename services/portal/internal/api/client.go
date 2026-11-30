@@ -11,6 +11,8 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -20,6 +22,8 @@ type Error struct {
 	Code    string            // snake_case のエラーコード
 	Message string            // 相手が返した文面（画面にはそのまま出さない）
 	Fields  map[string]string // 項目ごとのエラー
+	// RetryAfter は 429 などの Retry-After（秒）。無ければ 0。
+	RetryAfter int
 }
 
 func (e *Error) Error() string {
@@ -105,6 +109,31 @@ func (c *client) do(ctx context.Context, method, path string, in, out any) error
 		}
 		return nil
 	}
+	e := errorFrom(resp.StatusCode, raw)
+	e.RetryAfter = retryAfter(resp.Header.Get("Retry-After"))
+	return e
+}
+
+// retryAfter は Retry-After の秒数を読む（日付の形や読めない値は 0）。
+func retryAfter(v string) int {
+	n, err := strconv.Atoi(strings.TrimSpace(v))
+	if err != nil || n < 0 || n > 3600 {
+		return 0
+	}
+	return n
+}
+
+// RetryAfterOf は err が *Error なら Retry-After の秒数を返す（無ければ 0）。
+func RetryAfterOf(err error) int {
+	var e *Error
+	if errors.As(err, &e) {
+		return e.RetryAfter
+	}
+	return 0
+}
+
+// errorFrom は 2xx 以外の応答を *Error にする（design.md 3 章のエラーの形）。
+func errorFrom(status int, raw []byte) *Error {
 	var env struct {
 		Error struct {
 			Code    string            `json:"code"`
@@ -113,19 +142,64 @@ func (c *client) do(ctx context.Context, method, path string, in, out any) error
 		} `json:"error"`
 	}
 	_ = json.Unmarshal(raw, &env)
-	e := &Error{Status: resp.StatusCode, Code: env.Error.Code, Message: env.Error.Message, Fields: env.Error.Fields}
+	e := &Error{Status: status, Code: env.Error.Code, Message: env.Error.Message, Fields: env.Error.Fields}
 	if e.Code == "" {
 		switch {
-		case resp.StatusCode == http.StatusNotFound:
+		case status == http.StatusNotFound:
 			e.Code = "not_found"
-		case resp.StatusCode >= 500:
+		case status >= 500:
 			e.Code = CodeUnavailable
 		default:
-			e.Code = fmt.Sprintf("http_%d", resp.StatusCode)
+			e.Code = fmt.Sprintf("http_%d", status)
 		}
 	}
 	return e
 }
+
+// Client はほかのパッケージの API クライアント（HaaS の haas-tenant と haas-control）が使う、汎用のクライアント。
+// 認証（Bearer）とエラーの形は NaaS の内部 API と同じ。
+type Client struct{ c *client }
+
+// NewClient は base（末尾の / なし）を呼ぶクライアントを作る。hc が nil なら 10 秒で切る。
+func NewClient(base, token string, hc *http.Client) *Client {
+	return &Client{newClient(base, token, hc)}
+}
+
+// Do は JSON を送り、2xx なら out に読み込む（out が nil なら本文を捨てる）。2xx 以外は *Error を返す。
+func (c *Client) Do(ctx context.Context, method, path string, in, out any) error {
+	return c.c.do(ctx, method, path, in, out)
+}
+
+// Ping は相手の /healthz を確かめる。
+func (c *Client) Ping(ctx context.Context) error { return c.c.Ping(ctx) }
+
+// Text は GET で本文をそのまま受け取る（YAML などの JSON でない応答）。max バイトを超えたらエラーにする。
+func (c *Client) Text(ctx context.Context, path string, max int64) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.c.base+path, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.c.token)
+	resp, err := c.c.http.Do(req)
+	if err != nil {
+		return nil, &Error{Code: CodeUnavailable, Message: err.Error()}
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, max+1))
+	if err != nil {
+		return nil, &Error{Status: resp.StatusCode, Code: CodeUnavailable, Message: err.Error()}
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, errorFrom(resp.StatusCode, raw)
+	}
+	if int64(len(raw)) > max {
+		return nil, &Error{Status: resp.StatusCode, Code: CodeUnavailable, Message: "応答が大きすぎます"}
+	}
+	return raw, nil
+}
+
+// Query は問い合わせの文字列を作る（空の値は付けない）。
+func Query(kv ...string) string { return query(kv...) }
 
 // Ping は相手の /healthz を確かめる（/readyz 用）。
 func (c *client) Ping(ctx context.Context) error {

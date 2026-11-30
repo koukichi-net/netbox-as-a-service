@@ -20,8 +20,15 @@ type Config struct {
 	// ReadOnlyAPIToken は一覧の取得だけができるトークン（管理者ポータル向け。省略可）
 	ReadOnlyAPIToken string
 
-	// URLPolicy は data の URL に許すホスト（ALLOWED_URL_HOSTS）と、https を必須にするか（REQUIRE_HTTPS_URLS）
+	// URLPolicy は data の URL に許すホスト（ALLOWED_URL_HOSTS）と、https を必須にするか（REQUIRE_HTTPS_URLS）。
+	// NaaS と auth のテンプレートに使う
 	URLPolicy *validate.URLPolicy
+	// HaaSURLPolicy は HaaS のテンプレート（haas_*）に使う（HAAS_ALLOWED_URL_HOSTS。https の要否は URLPolicy と同じ）。
+	// 省略すると、HaaS のテンプレートの URL はどれも通らない
+	HaaSURLPolicy *validate.URLPolicy
+
+	// Warnings は起動を止めない設定の注意（main がログに出す）
+	Warnings []string
 
 	SMTPHost     string
 	SMTPPort     int
@@ -30,7 +37,9 @@ type Config struct {
 	SMTPTimeout  time.Duration
 
 	MailFrom *mail.Address
-	// MailEnvelopeFrom は SMTP の MAIL FROM（バウンスの宛先）。省略時は MAIL_FROM のアドレス
+	// HaaSMailFrom は HaaS のテンプレート（haas_*）のヘッダーの From（HAAS_MAIL_FROM。省略時は DefaultHaaSMailFrom）
+	HaaSMailFrom *mail.Address
+	// MailEnvelopeFrom は SMTP の MAIL FROM（バウンスの宛先）。省略時は MAIL_FROM のアドレス。HaaS のメールも同じ値を使う
 	MailEnvelopeFrom string
 
 	PollInterval   time.Duration
@@ -41,6 +50,10 @@ type Config struct {
 	// MessageRetention は sent / failed の行を残す期間
 	MessageRetention time.Duration
 }
+
+// DefaultHaaSMailFrom は HAAS_MAIL_FROM が省略されたときの HaaS のメールの差出人。
+// DKIM は MAIL_DOMAIN（iikanzi.com）で署名するので、同じドメインのアドレスにする。
+const DefaultHaaSMailFrom = "Headscale as a Service <haas-admin@iikanzi.com>"
 
 // ClaimLease はワーカーが取り出した行を、ほかのワーカーが取らないようにしておく時間。
 // 送信中に切れると別のワーカーが同じ行を取り直して二重に送るおそれがあるので、SMTP_TIMEOUT はこれより十分短くする。
@@ -122,6 +135,13 @@ func Load() (*Config, error) {
 	if c.URLPolicy.RequireHTTPS, err = parseBool(env("REQUIRE_HTTPS_URLS", "false")); err != nil {
 		errs = append(errs, errors.New("REQUIRE_HTTPS_URLS は true か false です"))
 	}
+	// HaaS のホスト（テナントの Headscale など）は NaaS と auth のテンプレートには許さない。製品ごとに別の一覧にする
+	c.HaaSURLPolicy = &validate.URLPolicy{RequireHTTPS: c.URLPolicy.RequireHTTPS}
+	if v := os.Getenv("HAAS_ALLOWED_URL_HOSTS"); strings.TrimSpace(v) == "" {
+		c.Warnings = append(c.Warnings, "HAAS_ALLOWED_URL_HOSTS がないため、HaaS のテンプレートの URL はどれも受け付けません")
+	} else if c.HaaSURLPolicy.Hosts, err = validate.ParseHostPatterns(v); err != nil {
+		errs = append(errs, fmt.Errorf("HAAS_ALLOWED_URL_HOSTS: %w", err))
+	}
 	if c.FailedDataRetention, err = ParseDuration(env("FAILED_DATA_RETENTION", "24h")); err != nil || c.FailedDataRetention <= 0 {
 		errs = append(errs, errors.New("FAILED_DATA_RETENTION が不正です（例 24h）"))
 	}
@@ -131,6 +151,14 @@ func Load() (*Config, error) {
 
 	if c.MailFrom, err = ParseFrom(os.Getenv("MAIL_FROM")); err != nil {
 		errs = append(errs, fmt.Errorf("MAIL_FROM: %w", err))
+	}
+	if c.HaaSMailFrom, err = ParseFrom(env("HAAS_MAIL_FROM", DefaultHaaSMailFrom)); err != nil {
+		errs = append(errs, fmt.Errorf("HAAS_MAIL_FROM: %w", err))
+	} else if c.MailFrom != nil && !strings.EqualFold(domainOf(c.MailFrom.Address), domainOf(c.HaaSMailFrom.Address)) {
+		// mailserver は MAIL_DOMAIN の鍵で DKIM の署名をする。From のドメインが違うと DMARC で整合しない
+		c.Warnings = append(c.Warnings, fmt.Sprintf(
+			"HAAS_MAIL_FROM のドメイン（%s）が MAIL_FROM のドメイン（%s）と違います。DKIM の署名ドメインと合わず、届かないおそれがあります",
+			domainOf(c.HaaSMailFrom.Address), domainOf(c.MailFrom.Address)))
 	}
 	if v := os.Getenv("MAIL_ENVELOPE_FROM"); v != "" {
 		a, err := ParseFrom(v)
@@ -165,6 +193,11 @@ func ParseFrom(v string) (*mail.Address, error) {
 		return nil, errors.New("アドレスにドメインがありません")
 	}
 	return a, nil
+}
+
+// domainOf はメールアドレスのドメインを返す（ParseFrom を通ったアドレスに使う）。
+func domainOf(addr string) string {
+	return addr[strings.LastIndexByte(addr, '@')+1:]
 }
 
 // ParseIntervals はカンマ区切りの間隔（例 "1m,5m,15m"）を読む。

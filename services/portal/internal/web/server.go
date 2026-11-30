@@ -32,12 +32,33 @@ const (
 	PortalAdmin = "admin"
 )
 
+// 製品（Options.Product）。利用者ポータルは製品ごとに 1 つ動かし、土台（セッション、CSRF、部品、CSS）は共有する。
+const (
+	ProductNaaS = "naas"
+	ProductHaaS = "haas"
+)
+
+// Brand は画面に出すサービスの名前。
+type Brand struct {
+	Name  string // 正式な名前（NetBox as a Service）
+	Short string // 狭い画面で使う短い名前（NaaS）
+}
+
+// Brands は製品ごとの名前。
+var Brands = map[string]Brand{
+	ProductNaaS: {Name: "NetBox as a Service", Short: "NaaS"},
+	ProductHaaS: {Name: "Headscale as a Service", Short: "HaaS"},
+}
+
 // AdminGroup は NaaS の管理者のグループ（auth の groups クレーム）。
 const AdminGroup = "naas-admin"
 
 type Options struct {
 	Portal string // PortalUser か PortalAdmin
-	OIDC   *oidcrp.Client
+	// Product は利用者ポータルの製品（空なら ProductNaaS）。ProductHaaS は Portal が PortalUser のときだけ使える。
+	// Cookie の名前、暗号化の用途の名前、画面のテンプレートの置き場が製品ごとに分かれる。
+	Product string
+	OIDC    *oidcrp.Client
 	// SessionKey はセッションとログイン前の状態の Cookie の暗号化、CSRF の鍵の元（32 バイト以上）。
 	SessionKey   []byte
 	CookieSecure bool
@@ -69,6 +90,12 @@ type Server struct {
 	pages         map[string]*template.Template
 	assetV        string
 	static        fs.FS
+	// tmplDirs は画面のテンプレートを読む場所（後ろほど優先。同じ名前の画面は後ろのものを使う）。
+	// partialDirs は部品（_*.html）を読む場所。
+	tmplDirs    []string
+	partialDirs []string
+	// cookieBase は Cookie の名前の頭（naas_、naas_admin_、haas_。本番は __Host- が付く）。
+	cookieBase string
 }
 
 func New(o Options) (*Server, error) {
@@ -82,32 +109,52 @@ func New(o Options) (*Server, error) {
 		return nil, errors.New("SessionKey must be at least 32 bytes")
 	}
 	o.PublicURL = strings.TrimRight(o.PublicURL, "/")
+	if o.Product == "" {
+		o.Product = ProductNaaS
+	}
 	s := &Server{Options: o}
 	var base string
+	// scope は暗号化と CSRF の鍵を導くときの用途の名前（製品やポータルが違えば、同じ鍵でも別の値になる）。
+	scope := o.Portal
 	switch o.Portal {
 	case PortalUser:
 		base = "naas_"
+		s.tmplDirs, s.partialDirs = []string{"shared", "user"}, []string{"shared", "user"}
 	case PortalAdmin:
 		base = "naas_admin_"
+		s.tmplDirs, s.partialDirs = []string{"shared", "admin"}, []string{"shared", "admin"}
 	default:
 		return nil, fmt.Errorf("unknown portal %q", o.Portal)
+	}
+	switch o.Product {
+	case ProductNaaS:
+	case ProductHaaS:
+		if o.Portal != PortalUser {
+			return nil, fmt.Errorf("product %q is only for the user portal", o.Product)
+		}
+		// HaaS の利用者ポータルは、枠（user/_shell.html）を NaaS と共有し、画面は haas/ に置く。
+		base, scope = "haas_", "haas-user"
+		s.tmplDirs, s.partialDirs = []string{"shared", "haas"}, []string{"shared", "user", "haas"}
+	default:
+		return nil, fmt.Errorf("unknown product %q", o.Product)
 	}
 	// 本番（COOKIE_SECURE=true）は __Host- を付け、同じ登録ドメインのテナントから上書きされないようにする。
 	if o.CookieSecure {
 		base = "__Host-" + base
 	}
+	s.cookieBase = base
 	s.sessionCookie, s.loginCookie, s.flashCookie, s.draftCookie = base+"session", base+"login", base+"flash", base+"draft"
 	var err error
-	if s.sessionSealer, err = newSealer(o.SessionKey, o.Portal+"/session"); err != nil {
+	if s.sessionSealer, err = newSealer(o.SessionKey, scope+"/session"); err != nil {
 		return nil, err
 	}
-	if s.loginSealer, err = newSealer(o.SessionKey, o.Portal+"/login"); err != nil {
+	if s.loginSealer, err = newSealer(o.SessionKey, scope+"/login"); err != nil {
 		return nil, err
 	}
-	if s.draftSealer, err = newSealer(o.SessionKey, o.Portal+"/draft"); err != nil {
+	if s.draftSealer, err = newSealer(o.SessionKey, scope+"/draft"); err != nil {
 		return nil, err
 	}
-	if s.csrfKey, err = deriveKey(o.SessionKey, o.Portal+"/csrf"); err != nil {
+	if s.csrfKey, err = deriveKey(o.SessionKey, scope+"/csrf"); err != nil {
 		return nil, err
 	}
 	// ログアウトのフォームは auth の end_session へ転送されるので、form-action に auth のオリジンを足す。
@@ -162,9 +209,13 @@ func hashFS(f fs.FS) (string, error) {
 
 func (s *Server) parseTemplates() error {
 	s.pages = map[string]*template.Template{}
-	partials := []string{"assets/templates/shared/_*.html", "assets/templates/" + s.Portal + "/_*.html"}
+	var partials []string
+	for _, d := range s.partialDirs {
+		partials = append(partials, "assets/templates/"+d+"/_*.html")
+	}
 	// 共有の画面（shared/*.html）と、ポータルごとの画面。同じ名前ならポータルのものを使う。
-	for _, dir := range []string{"assets/templates/shared", "assets/templates/" + s.Portal} {
+	for _, d := range s.tmplDirs {
+		dir := "assets/templates/" + d
 		entries, err := fs.ReadDir(assets, dir)
 		if err != nil {
 			return err
@@ -183,6 +234,9 @@ func (s *Server) parseTemplates() error {
 	}
 	return nil
 }
+
+// CurrentTime は現在時刻（Options.Now があればそれを使う。試験で時計を進めるため）。
+func (s *Server) CurrentTime() time.Time { return s.now() }
 
 func (s *Server) now() time.Time {
 	if s.Now != nil {
@@ -219,6 +273,23 @@ type Page struct {
 	Data    any
 	// Counts は管理者ポータルの左の一覧に出す件数。
 	Counts map[string]int
+	// Brand は画面に出すサービスの名前。Product は画面の製品（管理者ポータルでは、いま見ている製品）。
+	Brand   Brand
+	Product string
+	// Products は管理者ポータルの製品の切り替え（HaaS を使わないときは空で、切り替えを出さない）。
+	Products []ProductLink
+	// ReplaceURL があると、画面の JS がアドレスバーの URL をこれに置き換える（作ったキーを一度だけ見せた画面を、
+	// 読み直したときに同じ POST を送り直さず、キーの無い画面を開くようにする）。
+	ReplaceURL string
+}
+
+// ProductLink は管理者ポータルの製品の切り替えの 1 つ。
+type ProductLink struct {
+	Key     string // ProductNaaS / ProductHaaS
+	Label   string
+	Href    string
+	Pending int // 承認待ちの件数
+	Current bool
 }
 
 // NewPage は共通の値を詰めた Page を作る。
@@ -235,6 +306,8 @@ func (s *Server) NewPage(w http.ResponseWriter, r *http.Request, title, nav stri
 		CSRF:       s.csrfToken(r),
 		Flash:      s.popFlash(w, r),
 		Form:       NewForm(nil),
+		Brand:      Brands[s.Product],
+		Product:    s.Product,
 	}
 }
 

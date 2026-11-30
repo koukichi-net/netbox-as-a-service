@@ -1,0 +1,76 @@
+{{define "content"}}
+<section class="hero">
+  <div class="hero-text">
+    <h1 class="hero-title">自分専用の <span class="nowrap">Headscale を、</span><br class="br-wide">サーバーを用意せずに使えます</h1>
+    <p class="hero-sub">Headscale ID を決めて申請すると、運営の承認後に <span class="mono nowrap">&lt;ID&gt;.{{.BaseDomain}}</span> で Headscale（Tailscale の制御サーバー）が動き始めます。手元の端末を Tailscale のクライアントでつなぎ、自分だけのネットワークを作れます。</p>
+    <div class="hero-actions">
+      {{if .Viewer}}
+        <a class="btn btn-primary btn-lg" href="/instances">インスタンスの一覧へ</a>
+        <a class="btn btn-quiet btn-lg" href="/instances/new">新しく申請する</a>
+      {{else}}
+        <a class="btn btn-primary btn-lg" href="{{.IDURL}}/signup">アカウントを作る</a>
+        <a class="btn btn-quiet btn-lg" href="/login">ログイン</a>
+      {{end}}
+    </div>
+  </div>
+
+  <figure class="preview" aria-label="インスタンスの一覧の例">
+    <div class="preview-bar"><span class="mono">インスタンス</span></div>
+    <ul class="preview-list">
+      <li class="preview-row is-main">
+        <span class="state state-ok"><span class="led led-ok" aria-hidden="true"></span>稼働中</span>
+        <span class="fqdn"><span class="fqdn-id">office-vpn</span><span class="fqdn-dom">.{{.BaseDomain}}</span></span>
+        <span class="preview-meta mono">端末 4</span>
+      </li>
+      <li class="preview-row">
+        <span class="state state-busy"><span class="led led-busy" aria-hidden="true"></span>構築中</span>
+        <span class="fqdn"><span class="fqdn-id">edge-mesh</span><span class="fqdn-dom">.{{.BaseDomain}}</span></span>
+        <span class="preview-meta mono">—</span>
+      </li>
+      <li class="preview-row">
+        <span class="state state-wait"><span class="led led-wait" aria-hidden="true"></span>承認待ち</span>
+        <span class="fqdn"><span class="fqdn-id">home-lab</span><span class="fqdn-dom">.{{.BaseDomain}}</span></span>
+        <span class="preview-meta mono">—</span>
+      </li>
+    </ul>
+    <div class="preview-detail">
+      <p class="preview-label">端末をつなぐ</p>
+      <p class="preview-url mono">tailscale up <span class="preview-seg">--login-server</span> <span class="preview-seg">https://office-vpn.{{.BaseDomain}}</span></p>
+      <p class="preview-note">ユーザーと認証キーは、このポータルで作ります</p>
+    </div>
+  </figure>
+</section>
+
+<section class="section">
+  <h2 class="section-title">使い始めるまで</h2>
+  <ol class="hops hops-intro">
+    <li class="hop">
+      <span class="hop-no mono">1</span>
+      <div><p class="hop-title">アカウントを作る</p><p class="hop-text">メールアドレスを確認すると申請できるようになります。NetBox as a Service と同じアカウントです。</p></div>
+    </li>
+    <li class="hop">
+      <span class="hop-no mono">2</span>
+      <div><p class="hop-title">Headscale ID を決めて申請する</p><p class="hop-text">ID がそのままホスト名になります。使っている Headscale の設定ファイルがあれば、申請の画面で取り込めます。</p></div>
+    </li>
+    <li class="hop">
+      <span class="hop-no mono">3</span>
+      <div><p class="hop-title">承認されたら構築が始まる</p><p class="hop-text">数分で使えるようになり、メールでお知らせします。有効期限があり、期限が近づいたらメールでお知らせします。延長は画面からできます。</p></div>
+    </li>
+  </ol>
+</section>
+
+<section class="section facts">
+  <div class="fact">
+    <h3 class="fact-title">利用者ごとに分けた Headscale</h3>
+    <p>利用者ごとに Headscale を 1 つずつ動かします。ほかの利用者とユーザーや端末の記録を共有しません。</p>
+  </div>
+  <div class="fact">
+    <h3 class="fact-title">画面から管理できる</h3>
+    <p>ユーザー、端末、認証キー、ACL、DNS、OIDC 連携を、このポータルで設定できます。</p>
+  </div>
+  <div class="fact">
+    <h3 class="fact-title">中継は Tailscale の DERP</h3>
+    <p>端末どうしが直接つながれないときは、Tailscale が公開している中継サーバー（DERP）を通ります。</p>
+  </div>
+</section>
+{{end}}

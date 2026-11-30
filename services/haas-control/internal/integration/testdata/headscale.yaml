@@ -1,0 +1,41 @@
+# 結合試験用の Headscale 0.29.8 の設定（make test-integration が読み取り専用でマウントする）。
+# 運営が固定する設定（haas-design.md 3.2）に近づけ、server_url は試験用の網の中の名前にする
+server_url: http://haas-control-test-headscale:8080
+listen_addr: 0.0.0.0:8080
+metrics_listen_addr: ""
+grpc_allow_insecure: false
+noise:
+  private_key_path: /var/lib/headscale/noise_private.key
+prefixes:
+  v4: 100.64.0.0/10
+  v6: fd7a:115c:a1e0::/48
+  allocation: sequential
+derp:
+  server:
+    enabled: false
+  urls:
+    - https://controlplane.tailscale.com/derpmap/default
+  paths: []
+  auto_update_enabled: true
+  update_frequency: 24h
+disable_check_updates: true
+database:
+  type: sqlite
+  sqlite:
+    path: /var/lib/headscale/db.sqlite
+    write_ahead_log: true
+log:
+  level: info
+  format: json
+policy:
+  mode: database
+dns:
+  magic_dns: true
+  base_domain: acme.tailnet.internal
+  override_local_dns: false
+  nameservers:
+    global: ["1.1.1.1"]
+unix_socket: /var/run/headscale/headscale.sock
+unix_socket_permission: "0770"
+logtail:
+  enabled: false

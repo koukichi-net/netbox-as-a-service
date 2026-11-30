@@ -1,0 +1,45 @@
+{{define "content"}}{{$i := .Data.Instance}}
+{{template "inst-header" .}}
+
+<section class="panel">
+  <div class="panel-head">
+    <h2 class="panel-title">書き出し</h2>
+    <a class="btn btn-secondary btn-sm" href="/instances/{{$i.ID}}/config.yaml" download data-testid="config-download">config.yaml をダウンロード</a>
+  </div>
+  <p class="panel-lead">いまの設定を Headscale の <span class="mono">config.yaml</span> の形で書き出します。運営が決めている値も実際の値で入り、クライアントシークレットは伏せてあります。</p>
+  {{if .Data.ExportFailed}}<p class="field-error">書き出せませんでした。しばらくしてから、画面を読み直してください。</p>
+  {{else}}<pre class="cmd mono code-view" data-testid="config-export">{{.Data.Export}}</pre>{{end}}
+</section>
+
+<section class="panel section-gap">
+  <h2 class="panel-title">取り込み</h2>
+  <p class="panel-lead">使っている Headscale の <span class="mono">config.yaml</span> を貼り付けると、DNS、OIDC など、このサービスで変えられる項目だけを取り込みます。保存の前に、いまの設定との違いを確かめられます。ACL は設定ファイルに入らないため、ACL のタブで設定します。</p>
+  {{if eq .Form.Name "import"}}{{template "form-message" .}}{{end}}
+  <form method="post" action="/instances/{{$i.ID}}/config/import" class="form" novalidate>
+    {{template "csrf" .}}
+    <div class="field">
+      <label for="config_yaml">設定ファイル</label>
+      <textarea id="config_yaml" name="config_yaml" rows="10" class="mono code-input" spellcheck="false" autocomplete="off"
+        {{if .Form.Err "config_yaml"}} aria-invalid="true" aria-describedby="config_yaml-error"{{end}}>{{.Form.Get "config_yaml"}}</textarea>
+      {{with .Form.Err "config_yaml"}}<p class="field-error" id="config_yaml-error">{{.}}</p>{{end}}
+    </div>
+    <div class="actions"><button type="submit" class="btn btn-secondary">取り込む内容を確かめる</button></div>
+  </form>
+
+  {{with .Data.Preview}}
+  {{template "import-preview" dict "P" . "Before" "いま" "Empty" "いまの設定と同じです。保存しても変わりません。"}}
+  {{if .HasSecret}}<p class="hint" data-testid="secret-note">OIDC は無効の状態で取り込みます（クライアントシークレットは取り込みません）。保存したあと、OIDC のタブでシークレットを入力して有効にしてください。いまのシークレットがあれば、そのまま残ります。</p>{{end}}
+  {{if not .Same}}
+  <form method="post" action="/instances/{{$i.ID}}/config" class="form confirm-save">
+    {{template "csrf" $}}
+    <input type="hidden" name="config_yaml" value="{{$.Form.Get "config_yaml"}}">
+    <p class="hint">保存すると、上の内容で設定を置き換え、Headscale を再起動して反映します。表にない項目は変わりません。</p>
+    <div class="actions">
+      <a class="btn btn-quiet" href="/instances/{{$i.ID}}/config">やめる</a>
+      <button type="submit" class="btn btn-primary" data-testid="config-save">この内容で保存して再起動する</button>
+    </div>
+  </form>
+  {{end}}
+  {{end}}
+</section>
+{{end}}

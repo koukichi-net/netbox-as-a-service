@@ -1,0 +1,14 @@
+{{define "subject"}}Headscale の申請を受け付けました（{{.headscale_id}}）{{end}}
+{{.name}} 様
+
+Headscale の作成の申請を受け付けました。
+
+Headscale ID：{{.headscale_id}}
+ホスト名（予定）：{{.fqdn}}
+
+運営が申請の内容を確認します。承認されて Headscale が使えるようになったら、URL をメールでお知らせします。
+申請の状態は、ポータルの「インスタンス」でも確認できます。
+
+--
+Headscale as a Service
+このメールは送信専用です。返信いただいてもお答えできません。

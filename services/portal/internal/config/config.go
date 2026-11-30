@@ -34,6 +34,17 @@ type Config struct {
 	NotifierURL      string
 	NotifierAPIToken string
 
+	// ControlURL と ControlAPIToken は haas-control（haas-user-portal だけが使う。トークンは haas-tenant 用とは別の値）。
+	ControlURL      string
+	ControlAPIToken string
+
+	// admin-portal の HaaS の画面（HAAS_TENANT_URL が無ければ HaaS の画面を出さない）。
+	// haas-control のトークンは haas-tenant 用とは別の値（HAAS_CONTROL_URL があれば必須）。
+	HaaSTenantURL       string
+	HaaSTenantAPIToken  string
+	HaaSControlURL      string
+	HaaSControlAPIToken string
+
 	CookieSecure bool
 	BaseDomain   string
 	// SupportEmail は失敗時の案内に出す連絡先（省略可）。
@@ -42,6 +53,15 @@ type Config struct {
 	Warnings []string
 }
 
+// どのバイナリの設定か。
+type kind int
+
+const (
+	kindUser kind = iota
+	kindAdmin
+	kindHaaSUser
+)
+
 // Load は環境変数を読む。admin は admin-portal のときだけ真にする。
 func Load(admin bool) (*Config, error) {
 	return LoadFrom(admin, os.Getenv, os.ReadFile)
@@ -49,6 +69,23 @@ func Load(admin bool) (*Config, error) {
 
 // LoadFrom は与えられた関数で環境変数を読む（テスト用）。
 func LoadFrom(admin bool, getenv func(string) string, readFile func(string) ([]byte, error)) (*Config, error) {
+	if admin {
+		return loadKind(kindAdmin, getenv, readFile)
+	}
+	return loadKind(kindUser, getenv, readFile)
+}
+
+// LoadHaaSUser は haas-user-portal の環境変数を読む。user-portal と同じ名前の変数に加え、CONTROL_URL と
+// CONTROL_API_TOKEN（_FILE 可）が要る（TENANT_URL と TENANT_API_TOKEN は haas-tenant を指す）。
+func LoadHaaSUser() (*Config, error) { return LoadHaaSUserFrom(os.Getenv, os.ReadFile) }
+
+// LoadHaaSUserFrom は与えられた関数で環境変数を読む（テスト用）。
+func LoadHaaSUserFrom(getenv func(string) string, readFile func(string) ([]byte, error)) (*Config, error) {
+	return loadKind(kindHaaSUser, getenv, readFile)
+}
+
+func loadKind(k kind, getenv func(string) string, readFile func(string) ([]byte, error)) (*Config, error) {
+	admin := k == kindAdmin
 	var errs []error
 	var missing []string
 	get := func(key string, required bool) string {
@@ -107,6 +144,30 @@ func LoadFrom(admin bool, getenv func(string) string, readFile func(string) ([]b
 		c.AuthAdminToken = secret("AUTH_ADMIN_TOKEN", true)
 		c.NotifierURL = trim(get("NOTIFIER_URL", true))
 		c.NotifierAPIToken = secret("NOTIFIER_API_TOKEN", true)
+		// HaaS の画面は任意。URL があればトークンも要る（無ければ HaaS の画面を出さず、NaaS だけで動く）。
+		c.HaaSTenantURL = trim(get("HAAS_TENANT_URL", false))
+		c.HaaSTenantAPIToken = secret("HAAS_TENANT_API_TOKEN", c.HaaSTenantURL != "")
+		c.HaaSControlURL = trim(get("HAAS_CONTROL_URL", false))
+		c.HaaSControlAPIToken = secret("HAAS_CONTROL_API_TOKEN", c.HaaSTenantURL != "" && c.HaaSControlURL != "")
+		if c.HaaSTenantURL == "" {
+			if c.HaaSTenantAPIToken != "" || c.HaaSControlURL != "" || c.HaaSControlAPIToken != "" {
+				c.Warnings = append(c.Warnings, "HAAS_TENANT_URL が無いため、HaaS の画面は出しません（HAAS_TENANT_API_TOKEN、HAAS_CONTROL_URL、HAAS_CONTROL_API_TOKEN は使いません）")
+			}
+			c.HaaSTenantAPIToken, c.HaaSControlURL, c.HaaSControlAPIToken = "", "", ""
+		}
+		if c.HaaSControlURL == "" {
+			c.HaaSControlAPIToken = ""
+		}
+		if c.HaaSControlAPIToken != "" && c.HaaSControlAPIToken == c.HaaSTenantAPIToken {
+			c.Warnings = append(c.Warnings, "HAAS_CONTROL_API_TOKEN が HAAS_TENANT_API_TOKEN と同じ値です。別の値にしてください")
+		}
+	}
+	if k == kindHaaSUser {
+		c.ControlURL = trim(get("CONTROL_URL", true))
+		c.ControlAPIToken = secret("CONTROL_API_TOKEN", true)
+		if c.ControlAPIToken != "" && c.ControlAPIToken == c.TenantAPIToken {
+			c.Warnings = append(c.Warnings, "CONTROL_API_TOKEN が TENANT_API_TOKEN と同じ値です。別の値にしてください")
+		}
 	}
 	for _, old := range []string{"INTERNAL_API_TOKEN", "INTERNAL_API_TOKEN_FILE", "AUTH_URL"} {
 		if getenv(old) != "" {
@@ -120,9 +181,14 @@ func LoadFrom(admin bool, getenv func(string) string, readFile func(string) ([]b
 		}
 	}
 	if !admin {
-		for _, k := range []string{"AUTH_ADMIN_TOKEN", "AUTH_ADMIN_TOKEN_FILE", "NOTIFIER_API_TOKEN", "NOTIFIER_API_TOKEN_FILE"} {
-			if getenv(k) != "" {
-				c.Warnings = append(c.Warnings, k+" は user-portal では使いません。渡さないでください")
+		name := "user-portal"
+		if k == kindHaaSUser {
+			name = "haas-user-portal"
+		}
+		for _, key := range []string{"AUTH_ADMIN_TOKEN", "AUTH_ADMIN_TOKEN_FILE", "NOTIFIER_API_TOKEN", "NOTIFIER_API_TOKEN_FILE",
+			"HAAS_TENANT_API_TOKEN", "HAAS_TENANT_API_TOKEN_FILE", "HAAS_CONTROL_API_TOKEN", "HAAS_CONTROL_API_TOKEN_FILE"} {
+			if getenv(key) != "" {
+				c.Warnings = append(c.Warnings, key+" は "+name+" では使いません。渡さないでください")
 			}
 		}
 	}
@@ -138,7 +204,8 @@ func LoadFrom(admin bool, getenv func(string) string, readFile func(string) ([]b
 		key, val string
 	}{{"PUBLIC_URL", c.PublicURL}, {"TENANT_URL", c.TenantURL}, {"OIDC_ISSUER", c.OIDCIssuer},
 		{"OIDC_INTERNAL_URL", c.OIDCInternalURL}, {"OIDC_REDIRECT_URL", c.OIDCRedirectURL},
-		{"AUTH_ADMIN_URL", c.AuthAdminURL}, {"NOTIFIER_URL", c.NotifierURL}} {
+		{"AUTH_ADMIN_URL", c.AuthAdminURL}, {"NOTIFIER_URL", c.NotifierURL}, {"CONTROL_URL", c.ControlURL},
+		{"HAAS_TENANT_URL", c.HaaSTenantURL}, {"HAAS_CONTROL_URL", c.HaaSControlURL}} {
 		if u.val == "" {
 			continue
 		}

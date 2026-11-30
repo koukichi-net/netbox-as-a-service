@@ -22,8 +22,9 @@ type Router struct {
 }
 
 type routeOptions struct {
-	fresh bool
-	keep  []string
+	fresh   bool
+	keep    []string
+	maxBody int64
 }
 
 // RouteOption は Handle で登録する経路の扱いを変える。
@@ -38,6 +39,10 @@ func Fresh() RouteOption { return func(o *routeOptions) { o.fresh = true } }
 func KeepForm(fields ...string) RouteOption {
 	return func(o *routeOptions) { o.keep = append(o.keep, fields...) }
 }
+
+// MaxBody は POST の本文の上限（バイト）を変える。既定は DefaultMaxBody。
+// 設定ファイルや ACL のように、大きなテキストを貼り付けるフォームに付ける。
+func MaxBody(n int64) RouteOption { return func(o *routeOptions) { o.maxBody = n } }
 
 // NewRouter は /healthz・/readyz・静的ファイルを例外として登録した Router を作る。
 func (s *Server) NewRouter() *Router {
@@ -61,13 +66,13 @@ func (rt *Router) Handle(pattern string, h http.HandlerFunc, opts ...RouteOption
 		opt(&o)
 	}
 	if strings.HasPrefix(pattern, http.MethodPost+" ") {
-		h = rt.s.POST(h)
+		h = rt.s.postLimit(h, o.maxBody)
 		o.fresh = true
 	}
 	if o.fresh {
 		rt.fresh[pattern] = true
 	}
-	rt.mux.HandleFunc(pattern, rt.s.requireLogin(h, o.keep))
+	rt.mux.HandleFunc(pattern, rt.s.requireLogin(h, o.keep, o.maxBody))
 	rt.routes = append(rt.routes, Route{pattern, false})
 }
 

@@ -2,7 +2,7 @@
 // 登録、メール確認、ログイン、パスワードの再設定と変更、パスキーは ID 基盤（auth、ID_URL）の画面で行い、
 // portal は OIDC で auth とつながる（design.md 12 章）。
 import { expect, type BrowserContext, type CDPSession, type Page } from "@playwright/test";
-import { ADMIN_EMAIL, ADMIN_URL, ID_URL, USER_URL, adminPassword, newEmail, rand } from "./env";
+import { ADMIN_EMAIL, ADMIN_URL, HAAS_URL, ID_URL, USER_URL, adminPassword, newEmail, rand } from "./env";
 import { linkIn, waitForMail } from "./mailpit";
 
 export type Account = { email: string; password: string; name: string };
@@ -223,4 +223,26 @@ export async function loginWithPasskey(page: Page, next?: string) {
   await failOn429(page);
   await page.locator("[data-passkey-login]").click();
   await expect(page).toHaveURL(new RegExp(`^${escapeRe(USER_URL)}/(?!login)`));
+}
+
+// ---- HaaS の利用者ポータル（同じ ID 基盤のアカウントで入る）----
+
+/** HaaS の利用者ポータルにログインし、ポータルに戻ったことを確かめる（login と同じ流れで、入口が HAAS_URL）。 */
+export async function haasLogin(page: Page, a: Account, next?: string) {
+  await page.goto(`${HAAS_URL}/login${next ? `?next=${encodeURIComponent(next)}` : ""}`);
+  if (page.url().startsWith(`${ID_URL}/login`)) {
+    await failOn429(page);
+    await page.locator("#email").fill(a.email);
+    await page.locator("#password").fill(a.password);
+    await submit(page, "form[data-login-form]");
+  }
+  await expect(page).toHaveURL(new RegExp(`^${escapeRe(HAAS_URL)}/(?!login)`));
+}
+
+/** HaaS の利用者ポータルからログアウトする。 */
+export async function haasLogout(page: Page) {
+  await page.locator('form[action="/logout"] button[type="submit"]').first().click();
+  await confirmAuthLogout(page);
+  await expect(page).toHaveURL(`${HAAS_URL}/`);
+  await expect(page.locator('form[action="/logout"]')).toHaveCount(0);
 }

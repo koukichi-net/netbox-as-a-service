@@ -1,0 +1,11 @@
+{{define "subject"}}有効期限が切れた Headscale を削除しました（{{.headscale_id}}）{{end}}
+{{.name}} 様
+
+Headscale「{{.headscale_id}}」は有効期限が切れたため、削除しました。保存されていたデータも、すべて削除しています。
+
+引き続き Headscale が必要な場合は、ポータルから新しく申請してください。
+ご利用いただき、ありがとうございました。
+
+--
+Headscale as a Service
+このメールは送信専用です。返信いただいてもお答えできません。

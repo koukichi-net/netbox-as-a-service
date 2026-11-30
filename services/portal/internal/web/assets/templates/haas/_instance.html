@@ -1,0 +1,109 @@
+{{/* HaaS の利用者ポータルの部品 */}}
+
+{{/* インスタンスの詳細の頭（戻るリンク、ホスト名、状態、タブ）。引数は Page */}}
+{{define "inst-header"}}
+<nav class="crumbs" aria-label="現在地"><a href="/instances">{{template "icon-back"}}インスタンス</a></nav>
+<div class="inst-head">
+  <h1 class="inst-title">{{template "fqdn" .Data.I}}</h1>
+  {{template "istatus" .Data.I}}
+</div>
+{{with .Data.Tabs}}<div class="tabs-wrap"><nav class="tabs" aria-label="インスタンスの画面" data-testid="tabs">
+  {{- range .}}
+  {{if .Disabled}}<span class="tab" aria-disabled="true" title="変更が終わると開けます">{{.Label}}</span>{{else}}<a class="tab" href="{{.Href}}" data-tab="{{.Key}}"{{if .Current}} aria-current="page"{{end}}>{{.Label}}</a>{{end}}
+  {{- end}}
+</nav></div>{{end}}
+{{if and .Data.OperatorKeyRejected (not .Data.Unavailable)}}{{template "repair-panel" .}}{{end}}
+{{end}}
+
+{{/* タブの中の一覧へ戻るリンク。引数は dict "Href" "Label" */}}
+{{define "sub-back"}}<nav class="crumbs crumbs-sub" aria-label="現在地"><a href="{{.Href}}">{{template "icon-back"}}{{.Label}}</a></nav>{{end}}
+
+{{/* Headscale に届かなかったときの知らせ（運営用のキーが無効なら、接続を直す操作を出す） */}}
+{{define "hs-unavailable"}}{{if .Data.OperatorKeyRejected}}{{template "repair-panel" .}}{{else}}<div class="notice notice-bad" role="alert" data-testid="hs-unavailable"><span class="led led-bad" aria-hidden="true"></span><div>{{with .Data.UnavailableText}}{{.}}{{else}}Headscale に接続できませんでした。再起動の途中かもしれません。しばらくしてから、画面を読み直してください。{{end}}</div></div>{{end}}{{end}}
+
+{{/* 運営用の接続（API キー）が無効になったときの案内と「接続を直す」。引数は Page */}}
+{{define "repair-panel"}}{{$i := .Data.Instance}}
+<section class="panel panel-warn" data-testid="operator-key-rejected">
+  <h2 class="panel-title">運営用の接続が無効になっています</h2>
+  <p>運営が Headscale を操作するために使う API キーを、Headscale が受け付けていません。Headscale を作り直すと直ります。ユーザー、端末、キー、設定はそのまま残ります。</p>
+  <details class="reject">
+    <summary class="btn btn-secondary">接続を直す</summary>
+    <form method="post" action="/instances/{{$i.ID}}/repair" class="form">
+      {{template "csrf" .}}
+      <p class="hint">作り直しには数十秒かかり、そのあいだは操作できません。終わるまで、この画面に状態を表示します。</p>
+      <button type="submit" class="btn btn-primary" data-testid="repair">作り直して接続を直す</button>
+    </form>
+  </details>
+</section>
+{{end}}
+
+{{/* 作ったばかりのキー（作成の応答の画面にだけ出す）。引数は Page */}}
+{{define "created-key"}}{{with .Data.Created}}
+<section class="panel panel-key" data-testid="created-key">
+  <h2 class="panel-title">作ったキー</h2>
+  <p>このキーはいまだけ表示します。画面を読み直したり、ほかの画面に移ったりすると、二度と表示できません。安全な場所に控えてください。</p>
+  <div class="secret">
+    <code class="secret-value mono" id="created-key">{{.Key}}</code>
+    <button type="button" class="btn btn-secondary btn-sm" data-copy="created-key" data-copied="コピーしました" hidden>コピー</button>
+  </div>
+  <p class="hint">使い方の例</p>
+  <pre class="cmd mono" data-testid="created-command">{{.Command}}</pre>
+</section>
+{{end}}{{end}}
+
+{{/* 状態の LED と文字。引数は dict "Tone" "Label" */}}
+{{define "led-label"}}<span class="state state-{{.Tone}}"><span class="led led-{{.Tone}}" aria-hidden="true"></span>{{.Label}}</span>{{end}}
+
+{{/* タグの並び。引数は []string */}}
+{{define "tags"}}{{if .}}<ul class="taglist">{{range .}}<li class="mono">{{.}}</li>{{end}}</ul>{{else}}<span class="muted">なし</span>{{end}}{{end}}
+
+{{/* 設定ファイルを取り込んだ結果。引数は dict "P"（importPreview）"Before"（比べる相手の名前）"Empty"（変わる項目が無いときの文） */}}
+{{define "import-preview"}}{{$p := .P}}
+<div class="import-preview" data-testid="import-preview">
+  <h3 class="sub-title">取り込む項目</h3>
+  {{if $p.Changes}}
+  <div class="table-wrap">
+  <table class="table table-compact table-stack">
+    <thead><tr><th scope="col">項目</th><th scope="col">{{.Before}}</th><th scope="col">取り込んだあと</th></tr></thead>
+    <tbody>
+    {{range $p.Changes}}
+    <tr data-path="{{.Path}}"><td data-label="項目"><span class="cell-2"><span>{{.Label}}</span>{{if ne .Label .Path}}<span class="mono muted">{{.Path}}</span>{{end}}</span></td><td class="mono break" data-label="{{$.Before}}">{{if .Before}}{{.Before}}{{else}}<span class="muted">—</span>{{end}}</td><td class="mono break" data-label="取り込んだあと">{{if .After}}{{.After}}{{else}}<span class="muted">—</span>{{end}}</td></tr>
+    {{end}}
+    </tbody>
+  </table>
+  </div>
+  {{else}}<p class="muted">{{.Empty}}</p>{{end}}
+  {{if $p.Ignored}}
+  <h3 class="sub-title">取り込まないキー</h3>
+  <ul class="ignored" data-testid="ignored">
+    {{range $p.Ignored}}<li data-reason="{{.Reason}}"><span class="mono">{{.Key}}</span><span class="muted">{{.Label}}</span></li>{{end}}
+  </ul>
+  {{end}}
+</div>
+{{end}}
+
+{{/* 確かめてから行う危険な操作のフォーム（打ち込んだ値が一致するまでボタンを押せない。サーバーでも確かめる）。
+   引数は dict "P"（Page）"Form"（フォームの名前）"Action" "Want"（打ち込む値）"ID"（入力欄の id）"Button" "Outline"（枠線だけのボタン） */}}
+{{define "confirm-form"}}{{$p := .P}}{{$mine := eq $p.Form.Name .Form}}
+{{if $mine}}{{template "form-message" $p}}{{with $p.Form.Err "confirm"}}<p class="field-error" id="{{$.ID}}-error">{{.}}</p>{{end}}{{end}}
+<form method="post" action="{{.Action}}" class="form confirm" data-confirm="{{.Want}}">
+  {{template "csrf" $p}}
+  <div class="field">
+    <label for="{{.ID}}">確認のため <span class="mono kbd">{{.Want}}</span> と入力してください</label>
+    <input id="{{.ID}}" name="confirm" type="text" class="mono" autocomplete="off" autocapitalize="off" spellcheck="false" required data-confirm-input{{if and $mine ($p.Form.Err "confirm")}} aria-invalid="true" aria-describedby="{{.ID}}-error"{{end}}>
+  </div>
+  <div class="actions"><button type="submit" class="btn {{if .Outline}}btn-danger-outline{{else}}btn-danger{{end}}" data-confirm-button>{{.Button}}</button></div>
+</form>
+{{end}}
+
+{{/* ログインサーバーの URL（稼働中と変更中）。引数は Instance */}}
+{{define "login-server"}}
+<section class="live{{if eq .Status "updating"}} live-after{{end}}">
+  <div class="live-main">
+    <p class="live-label">URL（ログインサーバー）</p>
+    <p class="live-url mono" id="login-server" data-testid="login-server">{{.URL}}</p>
+    <p class="live-note">Tailscale のクライアントに、この URL をログインサーバーとして指定します。ブラウザーで開く画面はありません。</p>
+  </div>
+  <button type="button" class="btn btn-secondary" data-copy="login-server" data-copied="コピーしました" hidden>URL をコピー</button>
+</section>
+{{end}}

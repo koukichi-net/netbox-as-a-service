@@ -3,17 +3,32 @@
 #   ID 基盤    http://id.localhost:8080
 #   管理者     http://naas.localhost:8081
 #   テナント   http://<id>.naas.localhost:8080
+#   HaaS       http://haas.localhost:8080（利用者）、http://<id>.haas.localhost:8080（テナントの Headscale）
 #   Mailpit    http://localhost:8025
 services:
   traefik-config:
     environment:
-      NAAS_TRAEFIK_FILE: naas.dev.yml
+      # 「元:置く名前」を空白で区切る（deploy/traefik/install.sh）
+      TRAEFIK_FILES: naas.dev.yml:naas.yml haas.dev.yml:haas.yml
 
   auth:
     volumes:
       - ./deploy/auth/clients.dev.yaml:/etc/auth/clients.yaml:ro
 
   provisioner:
+    environment:
+      TRAEFIK_ENTRYPOINT: web
+      TRAEFIK_TLS: "false"
+      TRAEFIK_PROBE_URL: http://traefik:80
+
+  haas-tenant:
+    environment:
+      # 利用者が設定する OIDC の発行元に http を許す（開発だけ。docs/haas-design.md 4.1）
+      OIDC_ALLOW_HTTP_ISSUER: "true"
+      # 設定の変更と「接続を直す」の間隔の制限（既定 30s）を外す。E2E は続けて何度も設定を変えるため
+      SETTINGS_MIN_INTERVAL: "0"
+
+  haas-provisioner:
     environment:
       TRAEFIK_ENTRYPOINT: web
       TRAEFIK_TLS: "false"

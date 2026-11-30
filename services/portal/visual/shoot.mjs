@@ -17,6 +17,9 @@ const filter = process.argv[2] || "";
 const MOCK = "127.0.0.1:18510";
 const USER = "http://127.0.0.1:18501";
 const ADMIN = "http://127.0.0.1:18502";
+// HaaS の利用者ポータルと、HaaS の画面を有効にした管理者ポータル（NaaS の管理者の撮影は、HaaS なしの 18502 のまま）
+const HAAS = "http://127.0.0.1:18503";
+const HADMIN = "http://127.0.0.1:18504";
 
 const viewports = [
   { key: "pc", width: 1440, height: 900, scale: 1 },
@@ -32,6 +35,30 @@ const I = {
   rejected: "01JINST000000000000SCRATCH", oldlab: "01JINST0000000000000OLDLAB", others: "01JINST0000000000000NOCHQX",
   campus: "01JINST000000000CAMPUSNETX", fukuoka: "01JINST00000000000LABFUKUO",
 };
+
+const H = {
+  office: "01JHINST000000000OFFICEVPN", home: "01JHINST0000000000HOMELABX", dev: "01JHINST00000000000DEVNETX",
+  edge: "01JHINST000000000EDGEMESHX", test: "01JHINST000000000TESTMESHX", queue: "01JHINST00000000QUEUEMESHX",
+  branch: "01JHINST0000000BRANCHVPNXX", old: "01JHINST0000000000OLDMESHX", gone: "01JHINST000000000GONEMESHX",
+  pending: "01JHINST000000000LABTAILXX",
+};
+const HO = `/instances/${H.office}`;
+const SAMPLE_YAML = `server_url: https://old.example.com
+listen_addr: 0.0.0.0:443
+dns:
+  magic_dns: true
+  base_domain: office.tailnet.internal
+  nameservers:
+    global:
+      - 9.9.9.9
+  extra_records_path: /etc/headscale/records.json
+oidc:
+  issuer: https://login.example.com
+  client_id: headscale
+  client_secret: example-secret
+policy:
+  path: /etc/headscale/acl.hujson
+`;
 
 const SATO = "01JUSER0000000000000000SATO";
 const ADMIN_SUB = "01JUSER00000000000000ADMIN1";
@@ -159,6 +186,81 @@ const screens = [
   { name: "admin-plugins", base: ADMIN, path: "/plugins", as: "admin" },
   { name: "admin-mail", base: ADMIN, path: "/mail", as: "admin" },
   { name: "admin-404", base: ADMIN, path: "/nope", as: "admin" },
+
+  { name: "haas-home", base: HAAS, path: "/", as: "anon" },
+  { name: "haas-instances", base: HAAS, path: "/instances", as: "haas" },
+  { name: "haas-new", base: HAAS, path: "/instances/new", as: "haas" },
+  { name: "haas-new-preview", base: HAAS, path: "/instances/new", as: "haas", act: async (p) => {
+      await p.click("#headscale_id"); await p.keyboard.type("lab-mesh");
+      await p.locator('#headscale_id-check[data-state="available"]').waitFor();
+      await p.fill("#config_yaml", SAMPLE_YAML);
+      await submitForm(p, 'form[action="/instances/new"]', 'button[value="preview"]');
+    } },
+  { name: "haas-overview", base: HAAS, path: HO, as: "haas" },
+  { name: "haas-users", base: HAAS, path: `${HO}/users`, as: "haas" },
+  { name: "haas-users-error", base: HAAS, path: `${HO}/users`, as: "haas", act: async (p) => {
+      await p.fill("#name", "Sato Ken"); await submitForm(p, `form[action="${HO}/users"]`);
+    } },
+  { name: "haas-user", base: HAAS, path: `${HO}/users/1`, as: "haas" },
+  { name: "haas-nodes", base: HAAS, path: `${HO}/nodes`, as: "haas" },
+  { name: "haas-node", base: HAAS, path: `${HO}/nodes/6`, as: "haas" },
+  { name: "haas-keys", base: HAAS, path: `${HO}/keys`, as: "haas" },
+  { name: "haas-keys-created", base: HAAS, path: `${HO}/keys`, as: "haas", hreset: true, act: async (p) => {
+      await p.selectOption("#user_id", { label: "sato" }); await p.check('input[name="reusable"]');
+      await submitForm(p, `form[action="${HO}/keys"]`);
+    } },
+  { name: "haas-key", base: HAAS, path: `${HO}/keys/8`, as: "haas" },
+  { name: "haas-acl", base: HAAS, path: `${HO}/acl`, as: "haas" },
+  { name: "haas-acl-error", base: HAAS, path: `${HO}/acl`, as: "haas", act: async (p) => {
+      await p.fill("#policy", '{\n  "acls": [\n    {"action": "accept", "src": ["*"] "dst": ["*:*"]}\n  ]\n}\n');
+      await submitForm(p, `form[action="${HO}/acl"]`, 'button[value="check"]');
+    } },
+  { name: "haas-acl-empty", base: HAAS, path: `/instances/${H.home}/acl`, as: "haas" },
+  { name: "haas-dns", base: HAAS, path: `${HO}/dns`, as: "haas" },
+  { name: "haas-dns-error", base: HAAS, path: `${HO}/dns`, as: "haas", act: async (p) => {
+      await p.fill("#nameservers", "1.1.1.1\ndns.example"); await p.fill("#extra_records", "nas A fd7a::5");
+      await submitForm(p, `form[action="${HO}/dns"]`);
+    } },
+  { name: "haas-oidc", base: HAAS, path: `${HO}/oidc`, as: "haas" },
+  { name: "haas-apikeys", base: HAAS, path: `${HO}/apikeys`, as: "haas" },
+  { name: "haas-apikeys-created", base: HAAS, path: `${HO}/apikeys`, as: "haas", hreset: true, act: async (p) => {
+      await submitForm(p, `form[action="${HO}/apikeys"]`);
+    } },
+  { name: "haas-config", base: HAAS, path: `${HO}/config`, as: "haas" },
+  { name: "haas-config-preview", base: HAAS, path: `${HO}/config`, as: "haas", act: async (p) => {
+      await p.fill("#config_yaml", SAMPLE_YAML); await submitForm(p, `form[action="${HO}/config/import"]`);
+    } },
+  { name: "haas-empty-users", base: HAAS, path: `/instances/${H.home}/users`, as: "haas" },
+  { name: "haas-empty-nodes", base: HAAS, path: `/instances/${H.home}/nodes`, as: "haas" },
+  { name: "haas-expiry-warn", base: HAAS, path: `/instances/${H.home}`, as: "haas" },
+  { name: "haas-rolled-back", base: HAAS, path: `/instances/${H.dev}`, as: "haas" },
+  { name: "haas-provisioning", base: HAAS, path: `/instances/${H.edge}`, as: "haas" },
+  { name: "haas-updating", base: HAAS, path: `/instances/${H.test}`, as: "haas" },
+  { name: "haas-queued", base: HAAS, path: `/instances/${H.queue}`, as: "haas" },
+  { name: "haas-pending", base: HAAS, path: `/instances/${H.branch}`, as: "haas" },
+  { name: "haas-failed", base: HAAS, path: `/instances/${H.old}`, as: "haas" },
+  { name: "haas-expired", base: HAAS, path: `/instances/${H.gone}`, as: "haas" },
+  { name: "haas-running-delete", base: HAAS, path: HO, as: "haas", act: async (p) => {
+      await p.fill("#confirm", "office-vpn"); await p.locator("#confirm").blur();
+    }, focus: "#confirm" },
+
+  { name: "haas-operator-key", base: HAAS, path: `${HO}/users`, as: "haas", hreset: true,
+    before: () => fake(`/_fake/haas/operator_key?id=${H.office}`), act: async (p) => {
+      await p.locator(".panel-warn summary").click();
+    } },
+  { name: "haas-admin-repair", base: HADMIN, path: `/haas/instances/${H.office}`, as: "hadmin", hreset: true,
+    before: () => fake(`/_fake/haas/operator_key?id=${H.office}`), act: async (p) => {
+      await p.locator('[data-testid="admin-repair"] summary').click();
+    } },
+  { name: "haas-admin-naas-queue", base: HADMIN, path: "/", as: "hadmin" },
+  { name: "haas-admin-queue", base: HADMIN, path: "/haas/", as: "hadmin" },
+  { name: "haas-admin-instances", base: HADMIN, path: "/haas/instances", as: "hadmin" },
+  { name: "haas-admin-instance", base: HADMIN, path: `/haas/instances/${H.office}`, as: "hadmin" },
+  { name: "haas-admin-pending", base: HADMIN, path: `/haas/instances/${H.pending}`, as: "hadmin" },
+  { name: "haas-admin-failed", base: HADMIN, path: `/haas/instances/${H.old}`, as: "hadmin" },
+  { name: "haas-admin-rolled-back", base: HADMIN, path: `/haas/instances/${H.dev}`, as: "hadmin" },
+  { name: "haas-admin-jobs", base: HADMIN, path: "/haas/jobs", as: "hadmin" },
+  { name: "haas-admin-users", base: HADMIN, path: "/users", as: "hadmin" },
 ];
 
 async function submit(p) {
@@ -166,13 +268,14 @@ async function submit(p) {
   await p.waitForLoadState("load");
 }
 
-async function submitForm(p, sel) {
-  await Promise.all([p.waitForNavigation(), p.locator(`${sel} button[type="submit"]`).click()]);
+async function submitForm(p, sel, button = 'button[type="submit"]') {
+  await Promise.all([p.waitForNavigation(), p.locator(`${sel} ${button}`).first().click()]);
   await p.waitForLoadState("load");
 }
 
 function build(dir) {
-  for (const [out, pkg] of [["devmock", "./devmock"], ["user-portal", "./cmd/user-portal"], ["admin-portal", "./cmd/admin-portal"]]) {
+  for (const [out, pkg] of [["devmock", "./devmock"], ["user-portal", "./cmd/user-portal"], ["admin-portal", "./cmd/admin-portal"],
+    ["haas-user-portal", "./cmd/haas-user-portal"]]) {
     execFileSync("go", ["build", "-o", join(dir, out), pkg], { cwd: root, stdio: "inherit" });
   }
 }
@@ -215,11 +318,23 @@ async function main() {
     const adminEnv = { ...common, LISTEN_ADDR: "127.0.0.1:18502", PUBLIC_URL: ADMIN, TENANT_API_TOKEN: "dev-tenant-admin",
       OIDC_CLIENT_ID: "naas-admin-portal", OIDC_CLIENT_SECRET: "dev-admin-portal-secret",
       AUTH_ADMIN_URL: `http://${MOCK}`, AUTH_ADMIN_TOKEN: "dev-auth-admin", NOTIFIER_URL: `http://${MOCK}`, NOTIFIER_API_TOKEN: "dev-notifier" };
+    const haasEnv = { ...process.env, TENANT_URL: `http://${MOCK}/haas`, CONTROL_URL: `http://${MOCK}/haas`, OIDC_ISSUER: `http://${MOCK}`,
+      SESSION_KEY: "dev-haas-session-key-not-for-production-01234", BASE_DOMAIN: "haas.iikanzi.com", COOKIE_SECURE: "false",
+      SUPPORT_EMAIL: "haas-admin@iikanzi.com", LISTEN_ADDR: "127.0.0.1:18503", PUBLIC_URL: HAAS, TENANT_API_TOKEN: "dev-haas-user", CONTROL_API_TOKEN: "dev-haas-control-user",
+      OIDC_CLIENT_ID: "haas-user-portal", OIDC_CLIENT_SECRET: "dev-haas-user-portal-secret" };
+    const hadminEnv = { ...adminEnv, LISTEN_ADDR: "127.0.0.1:18504", PUBLIC_URL: HADMIN,
+      HAAS_TENANT_URL: `http://${MOCK}/haas`, HAAS_TENANT_API_TOKEN: "dev-haas-admin", HAAS_CONTROL_URL: `http://${MOCK}/haas`,
+      HAAS_CONTROL_API_TOKEN: "dev-haas-control-admin" };
     const quiet = { stdio: ["ignore", "ignore", "inherit"] };
-    procs.push(spawn(join(bin, "devmock"), ["-addr", MOCK, "-advance", "0", "-max-total", "30", "-user-portal", USER, "-admin-portal", ADMIN], quiet));
+    procs.push(spawn(join(bin, "devmock"), ["-addr", MOCK, "-advance", "0", "-max-total", "30", "-user-portal", USER, "-admin-portal", ADMIN,
+      "-haas-portal", HAAS], quiet));
     procs.push(spawn(join(bin, "user-portal"), [], { ...quiet, env: userEnv }));
     procs.push(spawn(join(bin, "admin-portal"), [], { ...quiet, env: adminEnv }));
-    await Promise.all([waitHealthy("http://" + MOCK), waitHealthy(USER), waitHealthy(ADMIN)]);
+    procs.push(spawn(join(bin, "haas-user-portal"), [], { ...quiet, env: haasEnv }));
+    procs.push(spawn(join(bin, "admin-portal"), [], { ...quiet, env: hadminEnv }));
+    await Promise.all([waitHealthy("http://" + MOCK), waitHealthy(USER), waitHealthy(ADMIN), waitHealthy(HAAS), waitHealthy(HADMIN)]);
+    // HaaS の管理者ポータルは別のポートなので、偽の auth にクライアントの戻り先を足す
+    await fake(`/_fake/add_redirect?id=naas-admin-portal&uri=${encodeURIComponent(HADMIN + "/auth/callback")}`);
 
     if (!filter) rmSync(outDir, { recursive: true, force: true }); // 無くなった画面の古い撮影を残さない
     mkdirSync(outDir, { recursive: true });
@@ -232,9 +347,12 @@ async function main() {
           viewport: { width: vp.width, height: vp.height }, deviceScaleFactor: vp.scale,
           colorScheme: scheme, locale: "ja-JP", timezoneId: "Asia/Tokyo", reducedMotion: "reduce",
         });
-        const ctxs = { anon: await mk(), user: await mk(), admin: await mk(), "sato-admin": await mk() };
-        await login(ctxs.user, USER, "sato@example.net");
-        await login(ctxs.admin, ADMIN, "admin@naas.example");
+        const ctxs = { anon: await mk(), user: await mk(), admin: await mk(), "sato-admin": await mk(), haas: await mk(), hadmin: await mk() };
+        const need = (as) => screens.some((s) => s.as === as && (!filter || s.name.includes(filter)));
+        if (need("user")) await login(ctxs.user, USER, "sato@example.net");
+        if (need("admin")) await login(ctxs.admin, ADMIN, "admin@naas.example");
+        if (need("haas")) await login(ctxs.haas, HAAS, "sato@example.net");
+        if (need("hadmin")) await login(ctxs.hadmin, HADMIN, "admin@naas.example");
         for (const s of screens) {
           if (filter && !s.name.includes(filter)) continue;
           if (s.before) await s.before();
@@ -264,6 +382,7 @@ async function main() {
           await page.close();
           if (s.after) await s.after();
           if (s.reset) await fake("/_fake/reset");
+          if (s.hreset) await fake("/_fake/haas/reset");
           count++;
         }
         for (const c of Object.values(ctxs)) await c.close();

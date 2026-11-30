@@ -35,3 +35,17 @@ export function newNetboxId(prefix = "e2e"): string {
 export function newEmail(tag: string): string {
   return `e2e-${tag}-${Date.now().toString(36)}${rand(4)}@example.com`;
 }
+
+// ---- HaaS（Headscale as a Service。docs/haas-design.md）----
+// 利用者ポータルと、テナントの Headscale の公開 URL（開発は http と 8080 番）。
+export const HAAS_URL = process.env.E2E_HAAS_URL ?? "http://haas.localhost:8080";
+export const HAAS_BASE_DOMAIN = process.env.E2E_HAAS_BASE_DOMAIN ?? "haas.localhost";
+
+export function haasTenantURL(headscaleId: string): string {
+  return `http://${headscaleId}.${HAAS_BASE_DOMAIN}:${TENANT_PORT}`;
+}
+
+// headscale_id の規則は netbox_id と同じ。
+export function newHeadscaleId(prefix = "hs"): string {
+  return `${prefix}-${rand(8)}`;
+}

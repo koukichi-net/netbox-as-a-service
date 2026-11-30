@@ -1,0 +1,97 @@
+{{define "content"}}{{$i := .Data.Instance}}{{$n := .Data.Node}}
+{{template "inst-header" .}}
+{{template "sub-back" dict "Href" (printf "/instances/%s/nodes" $i.ID) "Label" "端末の一覧"}}
+{{if .Data.Unavailable}}{{template "hs-unavailable" .}}{{else}}
+<div class="sub-head-row">
+  <h2 class="sub-head mono" data-testid="node-name">{{$n.Name}}</h2>
+  {{if $n.Expired}}{{template "led-label" dict "Tone" "bad" "Label" "失効"}}{{else if $n.Online}}{{template "led-label" dict "Tone" "ok" "Label" "オンライン"}}{{else}}{{template "led-label" dict "Tone" "off" "Label" "オフライン"}}{{end}}
+</div>
+
+<div class="cols cols-top">
+  <section class="panel">
+    <h2 class="panel-title">詳細</h2>
+    <dl class="props">
+      <div><dt>ホスト名</dt><dd class="mono break">{{if $n.Hostname}}{{$n.Hostname}}{{else}}<span class="muted">—</span>{{end}}</dd></div>
+      <div><dt>ユーザー</dt><dd class="mono">{{with $n.User}}<a href="/instances/{{$i.ID}}/users/{{.ID}}">{{.Name}}</a>{{else}}<span class="muted">なし（タグで登録）</span>{{end}}</dd></div>
+      <div><dt>アドレス</dt><dd><span class="cell-2">{{range $n.IPv4}}<span class="mono">{{.}}</span>{{end}}{{range $n.IPv6}}<span class="mono muted break">{{.}}</span>{{end}}</span></dd></div>
+      <div><dt>最後に見えた時刻</dt><dd class="mono">{{if $n.Online}}いま{{else}}{{$n.LastSeen}}{{end}}</dd></div>
+      <div><dt>期限</dt><dd class="mono">{{$n.Expiry}}</dd></div>
+      <div><dt>登録日時</dt><dd class="mono">{{when $n.CreatedAt}}</dd></div>
+      <div><dt>ID</dt><dd class="mono">{{$n.ID}}</dd></div>
+    </dl>
+  </section>
+
+  <section class="panel">
+    <h2 class="panel-title">名前を変える</h2>
+    {{if eq .Form.Name "rename"}}{{template "form-message" .}}{{end}}
+    <form method="post" action="/instances/{{$i.ID}}/nodes/{{$n.ID}}/rename" class="form" novalidate>
+      {{template "csrf" .}}
+      <div class="field">
+        <label for="new_name">新しい名前</label>
+        <input id="new_name" name="new_name" type="text" class="mono" required maxlength="63" autocomplete="off" autocapitalize="off" spellcheck="false"
+          value="{{if eq .Form.Name "rename"}}{{.Form.Get "new_name"}}{{else}}{{$n.Name}}{{end}}" aria-describedby="new_name-hint{{if .Form.Err "new_name"}} new_name-error{{end}}"{{if .Form.Err "new_name"}} aria-invalid="true"{{end}}>
+        {{with .Form.Err "new_name"}}<p class="field-error" id="new_name-error">{{.}}</p>{{end}}
+        <p class="hint" id="new_name-hint">MagicDNS の名前になります。小文字の英数字とハイフンが使えます。</p>
+      </div>
+      <div class="actions"><button type="submit" class="btn btn-secondary">名前を変える</button></div>
+    </form>
+  </section>
+
+  <section class="panel">
+    <h2 class="panel-title">タグ</h2>
+    {{if eq .Form.Name "tags"}}{{template "form-message" .}}{{end}}
+    <form method="post" action="/instances/{{$i.ID}}/nodes/{{$n.ID}}/tags" class="form" novalidate>
+      {{template "csrf" .}}
+      <div class="field">
+        <label for="tags">付けるタグ <span class="legend-sub">空白かカンマで区切る</span></label>
+        <input id="tags" name="tags" type="text" class="mono" autocomplete="off" autocapitalize="off" spellcheck="false"
+          value="{{if eq .Form.Name "tags"}}{{.Form.Get "tags"}}{{else}}{{join $n.Tags " "}}{{end}}" placeholder="tag:server" aria-describedby="tags-hint{{if .Form.Err "tags"}} tags-error{{end}}"{{if .Form.Err "tags"}} aria-invalid="true"{{end}}>
+        {{with .Form.Err "tags"}}<p class="field-error" id="tags-error">{{.}}</p>{{end}}
+        <p class="hint" id="tags-hint">ACL でこの端末を指すのに使います。付けるタグは、先に ACL の <span class="mono">tagOwners</span> に書いておく必要があります。空にするとタグを外します。</p>
+      </div>
+      <div class="actions"><button type="submit" class="btn btn-secondary">タグを保存する</button></div>
+    </form>
+  </section>
+
+  <section class="panel">
+    <h2 class="panel-title">経路の承認</h2>
+    {{if eq .Form.Name "routes"}}{{template "form-message" .}}{{end}}
+    {{if $n.AvailableRoutes}}
+    <form method="post" action="/instances/{{$i.ID}}/nodes/{{$n.ID}}/routes" class="form">
+      {{template "csrf" .}}
+      <fieldset class="field">
+        <legend>この端末が広告している経路</legend>
+        <div class="plugins plugins-compact">
+          {{range $n.AvailableRoutes}}
+          <label class="plugin">
+            <input type="checkbox" name="routes" value="{{.}}"{{if contains $n.ApprovedRoutes .}} checked{{end}}>
+            <span class="plugin-body"><span class="plugin-name mono">{{.}}</span><span class="plugin-sum">{{if contains $n.ApprovedRoutes .}}承認済み{{else}}まだ承認していません{{end}}</span></span>
+          </label>
+          {{end}}
+        </div>
+      </fieldset>
+      <p class="hint">チェックした経路を承認します。外すと承認を取り消します。</p>
+      <div class="actions"><button type="submit" class="btn btn-secondary">承認を保存する</button></div>
+    </form>
+    {{else}}
+    <p class="muted">この端末は経路を広告していません。</p>
+    <p class="hint">端末で <span class="mono">tailscale up --advertise-routes=10.0.0.0/24</span> のように広告すると、ここで承認できます。</p>
+    {{end}}
+  </section>
+</div>
+
+{{if not $n.Expired}}
+<section class="panel panel-danger">
+  <h2 class="panel-title">失効させる</h2>
+  <p>端末のログインを無効にします。端末で <span class="mono">tailscale up</span> をやり直してログインするまで、この端末はつながりません。</p>
+  {{template "confirm-form" dict "P" . "Form" "expire" "Action" (printf "/instances/%s/nodes/%s/expire" $i.ID $n.ID) "Want" $n.Name "ID" "confirm-expire" "Button" "失効させる" "Outline" true}}
+</section>
+{{end}}
+
+<section class="panel panel-danger">
+  <h2 class="panel-title">端末を削除する</h2>
+  <p><strong class="strong">削除すると元に戻せません。</strong>端末をもう一度つなぐには、認証キーか登録の ID で追加し直します。</p>
+  {{template "confirm-form" dict "P" . "Form" "delete" "Action" (printf "/instances/%s/nodes/%s/delete" $i.ID $n.ID) "Want" $n.Name "ID" "confirm" "Button" "削除する"}}
+</section>
+{{end}}
+{{end}}

@@ -1,0 +1,6 @@
+bin/
+Dockerfile
+.dockerignore
+Makefile
+*.md
+internal/integration/testdata/

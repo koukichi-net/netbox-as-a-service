@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -63,12 +64,47 @@ func newServer(t *testing.T) (*memStore, http.Handler) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// HaaS の一覧は、HaaS のポータル、テナント、管理者ポータル（NaaS と共通）だけ
+	haasHosts, err := validate.ParseHostPatterns("haas.example.com,*.haas.example.com,naas.example.com:8443")
+	if err != nil {
+		t.Fatal(err)
+	}
 	st := &memStore{byKey: map[string]*store.Message{}}
 	return st, (&Server{
 		Store: st, Renderer: r, Token: "secret", ReadOnlyToken: "readonly",
-		URLs: &validate.URLPolicy{Hosts: hosts, RequireHTTPS: true},
-		Log:  slog.New(slog.NewTextHandler(io.Discard, nil)),
+		URLs:     &validate.URLPolicy{Hosts: hosts, RequireHTTPS: true},
+		HaaSURLs: &validate.URLPolicy{Hosts: haasHosts, RequireHTTPS: true},
+		Log:      slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}).Handler()
+}
+
+// URL の許可リストは製品ごと。NaaS と auth のテンプレートには HaaS のホストを通さず、
+// HaaS のテンプレートには HaaS の一覧（HaaS のホストと管理者ポータル）だけを通す
+func TestURLPolicyPerProduct(t *testing.T) {
+	_, h := newServer(t)
+	post := func(key, template, data string) int {
+		rec, _ := do(h, "POST", "/v1/messages", "secret",
+			`{"template":"`+template+`","to":"taro@example.com","data":`+data+`,"idempotency_key":"`+key+`"}`)
+		return rec.Code
+	}
+	for _, c := range []struct {
+		name, template, data string
+		want                 int
+	}{
+		{"NaaS に NaaS のホスト", "verify_email", `{"name":"山田","verify_url":"https://naas.example.com/verify?t=1"}`, 202},
+		{"NaaS に HaaS のテナント", "verify_email", `{"name":"山田","verify_url":"https://acme.haas.example.com/oidc/callback"}`, 422},
+		{"NaaS に HaaS のポータル", "instance_ready", `{"name":"山田","netbox_id":"lab-01","url":"https://haas.example.com","admin_username":"a","admin_password":"b"}`, 422},
+		{"HaaS に HaaS のテナント", "haas_instance_ready", `{"name":"山田","headscale_id":"acme","url":"https://acme.haas.example.com"}`, 202},
+		{"HaaS に NaaS のテナント", "haas_instance_ready", `{"name":"山田","headscale_id":"acme","url":"https://lab-01.naas.example.com"}`, 422},
+		{"HaaS に NaaS の利用者ポータル", "haas_instance_expiring",
+			`{"name":"山田","headscale_id":"acme","url":"https://acme.haas.example.com","expires_at":"2027年1月27日","days_left":10,"portal_url":"https://naas.example.com/instances/x"}`, 422},
+		{"HaaS に管理者ポータル（共通）", "haas_admin_new_request",
+			`{"headscale_id":"acme","requester_email":"taro@example.com","admin_url":"https://naas.example.com:8443/haas/instances/x"}`, 202},
+	} {
+		if got := post(strings.ReplaceAll(c.template, "_", "-")+"-"+fmt.Sprint(c.want)+"-"+fmt.Sprint(len(c.data)), c.template, c.data); got != c.want {
+			t.Errorf("%s: %d（期待 %d）", c.name, got, c.want)
+		}
+	}
 }
 
 func do(h http.Handler, method, path, token, body string) (*httptest.ResponseRecorder, map[string]any) {

@@ -1,0 +1,15 @@
+{{define "content"}}
+<p style="margin:0 0 16px 0;">{{.name}} 様</p>
+<p style="margin:0 0 16px 0;">申請いただいた Headscale「{{.headscale_id}}」が使えるようになりました。</p>
+<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="width:100%; border-collapse:collapse; margin:0 0 20px 0;">
+<tr>
+<th align="left" style="width:150px; padding:10px 12px; background-color:#f3f4f6; border:1px solid #d9dde3; font-weight:normal; color:#4b5563;">URL</th>
+<td style="padding:10px 12px; border:1px solid #d9dde3; word-break:break-all;"><a href="{{.url}}" style="color:#1e3a5f;">{{.url}}</a></td>
+</tr>
+</table>
+<p style="margin:0 0 16px 0;">端末をつなぐには、まずポータルのこのインスタンスの画面で、ユーザーと認証キー（事前認証キー）を作ってください。<br>作った認証キーを使って、端末で次のコマンドを実行してください。</p>
+<p style="margin:0; padding:12px 16px; background-color:#f3f4f6; border:1px solid #d9dde3; font-family:Menlo,Consolas,'Courier New',monospace; font-size:14px; word-break:break-all;">tailscale up --login-server {{.url}} --authkey &lt;認証キー&gt;</p>
+{{- if and .ttl_days .extend_days .extend_window_days}}
+<p style="margin:16px 0 0 0;">この Headscale の有効期限は、使えるようになってから {{.ttl_days}} 日です。期限の {{.extend_window_days}} 日前から、ポータルで {{.extend_days}} 日ずつ延長できます。<br>延長しないまま期限の日を迎えると、Headscale とデータは削除されます。削除したものは元に戻せません。</p>
+{{- end}}
+{{end}}

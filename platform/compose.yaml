@@ -7,6 +7,8 @@
 #   網 edge              198.18.18.0/24  Traefik ↔ 公開するサービス（Traefik は 198.18.18.2）
 #                        fd00:198:18:18::/64（IPv6。Traefik は fd00:198:18:18::2）
 #   網 naas-tenant-edge  198.18.16.0/24  Traefik ↔ テナントの NetBox（Traefik は 198.18.16.2、ブリッジ名 naas-tedge）
+#   網 haas-tenant-edge  198.18.20.0/24  Traefik ↔ HaaS のテナントの Headscale（Traefik は 198.18.20.2、ブリッジ名 haas-tedge。
+#                        haas-control は 198.18.20.3。docs/haas-design.md 2.1）
 #   網 mail              198.18.19.0/24  mailserver ↔ メールを送るサービス（mailserver は 198.18.19.2）
 #   ボリューム edge-dynamic                Traefik の動的設定（各サービスが 1 ファイルずつ置く）
 # ゲートウェイ（ホスト側）は各網の .1。固定アドレスは前半（.2〜.127）に置き、自動の割り当ては後半（.128〜）にする。
@@ -14,7 +16,7 @@
 # IPv6 を持つのは edge だけ（ULA。外へは Docker が NAT する）。本番で IPv6 の 80/443 を公開するため（compose.prod.yaml）。
 # 網が IPv4 だけだと、IPv6 の接続は docker-proxy が中継し、Traefik から見た接続元がゲートウェイになる。
 # 網に IPv6 があれば ip6tables の DNAT で届き、接続元はクライアントのアドレスのまま（docs/design.md 13 章）。
-# テナントの網と naas-tenant-edge、mail は IPv4 だけ（テナントからの IPv6 の外向きは扱わない）。
+# テナントの網と naas-tenant-edge、haas-tenant-edge、mail は IPv4 だけ（テナントからの IPv6 の外向きは扱わない）。
 name: platform
 
 x-logging: &logging
@@ -66,6 +68,10 @@ services:
       tenant-edge:
         # provisioner の TRAEFIK_TENANT_EDGE_IP（compose.yaml）に入れてある。変えるときは両方を直す
         ipv4_address: 198.18.16.2
+      haas-tenant-edge:
+        # haas-provisioner の TRAEFIK_TENANT_EDGE_IP（compose.yaml。Headscale の trusted_proxies になる）と
+        # deploy/firewall.sh の HAAS_TRAEFIK_TENANT_IP に入れてある。変えるときは 3 か所を直す
+        ipv4_address: 198.18.20.2
     healthcheck:
       # 環境変数の静的設定から ping の待ち受け（127.0.0.1:8082）を読む
       test: ["CMD", "traefik", "healthcheck"]
@@ -96,6 +102,16 @@ networks:
         - subnet: 198.18.16.0/24
           gateway: 198.18.16.1
           ip_range: 198.18.16.128/25
+  # HaaS のテナント（Headscale）用。NaaS のテナントとは別の網とブリッジにして、ファイアウォールで別々に絞る
+  haas-tenant-edge:
+    name: haas-tenant-edge
+    driver_opts:
+      com.docker.network.bridge.name: haas-tedge
+    ipam:
+      config:
+        - subnet: 198.18.20.0/24
+          gateway: 198.18.20.1
+          ip_range: 198.18.20.128/25
   mail:
     name: mail
     ipam:

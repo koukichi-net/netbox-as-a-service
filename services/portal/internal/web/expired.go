@@ -30,19 +30,27 @@ type formDraft struct {
 
 // expiredPost はログインが切れていた POST への応答。
 // 別のサイトから送られた（同じオリジンだと確かめられない）ときは、お知らせも入力も残さずにログインへ送るだけにする。
-func (s *Server) expiredPost(w http.ResponseWriter, r *http.Request, keep []string) {
+func (s *Server) expiredPost(w http.ResponseWriter, r *http.Request, keep []string, maxBody int64) {
 	if !sameOrigin(r) {
 		Redirect(w, r, "/login")
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
-	_ = r.ParseForm() // 読めなければ、back も入力も無いものとして続ける
+	// 本文の上限は、その経路で受け付ける大きさにそろえる（MaxBody。小さいと、大きな申請の入力を読めずに捨ててしまう）
+	if maxBody <= 0 {
+		maxBody = DefaultMaxBody
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxBody)
+	parsed := r.ParseForm() == nil // 読めなければ、back も入力も無いものとして続ける
 	back, code := s.backPage(r), "session_expired"
 	if len(keep) > 0 {
 		// 入力を預かる画面（申請の画面）は、送信した画面そのものに戻す。
+		// 本文を読めなかったときは何も預からず、「入力を戻した」とは言わない。
 		back = r.URL.Path
-		if s.saveDraft(w, r, back, keep) {
+		if parsed && s.saveDraft(w, r, back, keep) {
 			code = "session_expired_draft"
+			if s.Product == ProductHaaS {
+				code = "session_expired_draft_haas"
+			}
 		}
 	}
 	s.SetFlash(w, code, "")

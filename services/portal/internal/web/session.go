@@ -10,6 +10,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -180,10 +181,11 @@ func (s *Server) loadSession(w http.ResponseWriter, r *http.Request, fresh bool)
 
 // RequireLogin は未ログインならログインへ送る。元の画面は next に入れる。
 // RequiredGroup があれば、そのグループの人だけを通す（グループの無い人は 403）。
-func (s *Server) RequireLogin(h http.HandlerFunc) http.HandlerFunc { return s.requireLogin(h, nil) }
+func (s *Server) RequireLogin(h http.HandlerFunc) http.HandlerFunc { return s.requireLogin(h, nil, 0) }
 
-// requireLogin は RequireLogin の本体。keep は、ログインが切れていたときに保存して戻すフォームの項目（KeepForm）。
-func (s *Server) requireLogin(h http.HandlerFunc, keep []string) http.HandlerFunc {
+// requireLogin は RequireLogin の本体。keep は、ログインが切れていたときに保存して戻すフォームの項目（KeepForm）、
+// maxBody はその経路の本文の上限（MaxBody。0 なら DefaultMaxBody）。
+func (s *Server) requireLogin(h http.HandlerFunc, keep []string, maxBody int64) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if v := ViewerFrom(r.Context()); v != nil {
 			if s.RequiredGroup != "" && !v.InGroup(s.RequiredGroup) {
@@ -216,7 +218,7 @@ func (s *Server) requireLogin(h http.HandlerFunc, keep []string) http.HandlerFun
 			return
 		}
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
-			s.expiredPost(w, r, keep)
+			s.expiredPost(w, r, keep, maxBody)
 			return
 		}
 		next := r.URL.RequestURI()
@@ -309,10 +311,19 @@ func (s *Server) CheckCSRF(r *http.Request) bool {
 	return hmac.Equal([]byte(got), []byte(want))
 }
 
+// DefaultMaxBody は POST の本文の既定の上限。
+const DefaultMaxBody = 64 << 10
+
 // POST は CSRF を確かめてからハンドラーを呼ぶ。
-func (s *Server) POST(h http.HandlerFunc) http.HandlerFunc {
+func (s *Server) POST(h http.HandlerFunc) http.HandlerFunc { return s.postLimit(h, 0) }
+
+// postLimit は POST の本体。limit が 0 以下なら DefaultMaxBody。
+func (s *Server) postLimit(h http.HandlerFunc, limit int64) http.HandlerFunc {
+	if limit <= 0 {
+		limit = DefaultMaxBody
+	}
 	return func(w http.ResponseWriter, r *http.Request) {
-		r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
+		r.Body = http.MaxBytesReader(w, r.Body, limit)
 		if err := r.ParseForm(); err != nil {
 			s.RenderError(w, r, http.StatusBadRequest)
 			return
@@ -323,4 +334,24 @@ func (s *Server) POST(h http.HandlerFunc) http.HandlerFunc {
 		}
 		h(w, r)
 	}
+}
+
+// prefRe は画面の好み（秘密でない短い値）に使える値。
+var prefRe = regexp.MustCompile(`^[a-z0-9-]{1,16}$`)
+
+// SetPref は画面の好み（管理者ポータルで最後に見た製品など）を Cookie に覚える。秘密の値には使わない。
+func (s *Server) SetPref(w http.ResponseWriter, name, value string) {
+	if !prefRe.MatchString(name) || !prefRe.MatchString(value) {
+		return
+	}
+	http.SetCookie(w, s.cookie(s.cookieBase+"pref_"+name, value, 30*24*3600, time.Time{}))
+}
+
+// Pref は SetPref で覚えた値を返す（無いか、形が違えば空）。
+func (s *Server) Pref(r *http.Request, name string) string {
+	c, err := r.Cookie(s.cookieBase + "pref_" + name)
+	if err != nil || !prefRe.MatchString(c.Value) {
+		return ""
+	}
+	return c.Value
 }

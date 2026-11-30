@@ -41,8 +41,17 @@ var (
 	mailpitSMTP = env("NT_MAILPIT_SMTP", "127.0.0.1:18425")
 	mailpitAPI  = env("NT_MAILPIT_API", "http://127.0.0.1:18480")
 	from        = &mail.Address{Name: "NetBox as a Service", Address: "naas-admin@iikanzi.com"}
+	haasFrom    = &mail.Address{Name: "Headscale as a Service", Address: "haas-admin@iikanzi.com"}
 	urls        = func() *validate.URLPolicy {
 		hosts, err := validate.ParseHostPatterns("naas.example.com,naas.example.com:8443,*.naas.example.com,id.example.com")
+		if err != nil {
+			panic(err)
+		}
+		return &validate.URLPolicy{Hosts: hosts, RequireHTTPS: true}
+	}()
+	// HaaS のテンプレートの URL の一覧（HaaS のポータル、テナント、管理者ポータル）
+	haasURLs = func() *validate.URLPolicy {
+		hosts, err := validate.ParseHostPatterns("haas.example.com,*.haas.example.com,naas.example.com:8443")
 		if err != nil {
 			panic(err)
 		}
@@ -74,6 +83,17 @@ func samples() map[string]map[string]any {
 			"expires_at": "2027年1月27日", "days_left": 10, "portal_url": "https://naas.example.com/instances/x"},
 		"instance_extended": {"name": "山田 太郎", "netbox_id": "lab-01", "expires_at": "2027年2月26日"},
 		"instance_expired":  {"name": "山田 太郎", "netbox_id": "lab-01"},
+
+		"haas_request_received":  {"name": "山田 太郎", "headscale_id": "acme-vpn", "fqdn": "acme-vpn.haas.example.com"},
+		"haas_admin_new_request": {"headscale_id": "acme-vpn", "requester_email": "taro@example.com", "admin_url": "https://naas.example.com:8443/haas/instances/x"},
+		"haas_request_rejected":  {"name": "山田 太郎", "headscale_id": "acme-vpn", "reason": "用途を教えてください。"},
+		"haas_instance_ready": {"name": "山田 太郎", "headscale_id": "acme-vpn", "url": "https://acme-vpn.haas.example.com",
+			"ttl_days": 60, "extend_days": 30, "extend_window_days": 10},
+		"haas_instance_deleted": {"name": "山田 太郎", "headscale_id": "acme-vpn"},
+		"haas_instance_expiring": {"name": "山田 太郎", "headscale_id": "acme-vpn", "url": "https://acme-vpn.haas.example.com",
+			"expires_at": "2027年1月27日", "days_left": 10, "portal_url": "https://haas.example.com/instances/x"},
+		"haas_instance_extended": {"name": "山田 太郎", "headscale_id": "acme-vpn", "expires_at": "2027年2月26日"},
+		"haas_instance_expired":  {"name": "山田 太郎", "headscale_id": "acme-vpn"},
 	}
 }
 
@@ -108,7 +128,7 @@ func setup(t *testing.T) *harness {
 		t.Fatal(err)
 	}
 	h := &harness{t: t, st: st, rnd: rnd, wake: make(chan struct{}, 1), proxy: newToggleProxy(t, mailpitSMTP)}
-	h.srv = httptest.NewServer((&api.Server{Store: st, Renderer: rnd, Token: token, ReadOnlyToken: readOnlyToken, URLs: urls,
+	h.srv = httptest.NewServer((&api.Server{Store: st, Renderer: rnd, Token: token, ReadOnlyToken: readOnlyToken, URLs: urls, HaaSURLs: haasURLs,
 		Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Wake: h.wake}).Handler())
 	t.Cleanup(h.srv.Close)
 	return h
@@ -129,7 +149,8 @@ func (h *harness) startWorkers(n int, retry []time.Duration) {
 				return mailer.Send(ctx, cfg, f, to, msg)
 			},
 			From: from, EnvelopeFrom: envelopeFrom,
-			Retry: retry, Poll: 100 * time.Millisecond,
+			ProductFrom: map[render.Product]*mail.Address{render.ProductHaaS: haasFrom},
+			Retry:       retry, Poll: 100 * time.Millisecond,
 			Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 		}
 		if i == 0 {
@@ -317,12 +338,20 @@ func TestAllTemplatesDelivered(t *testing.T) {
 		if !ok {
 			t.Fatalf("%s が届いていない", name)
 		}
-		clean, _ := render.Validate(name, data, urls)
+		policy := urls
+		if render.ProductOf(name) == render.ProductHaaS {
+			policy = haasURLs
+		}
+		clean, _ := render.Validate(name, data, policy)
 		want, _ := h.rnd.Subject(name, clean)
 		if m.Subject != want || !strings.ContainsAny(m.Subject, "のをが") {
 			t.Errorf("%s の件名: %q（期待 %q）", name, m.Subject, want)
 		}
-		if m.From.Address != "naas-admin@iikanzi.com" || m.From.Name != "NetBox as a Service" {
+		wantFrom := from
+		if render.ProductOf(name) == render.ProductHaaS {
+			wantFrom = haasFrom
+		}
+		if m.From.Address != wantFrom.Address || m.From.Name != wantFrom.Name {
 			t.Errorf("%s の From: %+v", name, m.From)
 		}
 		if m.ReturnPath != envelopeFrom {

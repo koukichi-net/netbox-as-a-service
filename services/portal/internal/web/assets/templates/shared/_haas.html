@@ -1,0 +1,26 @@
+{{/* HaaS（Headscale）の画面で使う部品。HaaS の利用者ポータルと、管理者ポータルの HaaS の画面で共有する */}}
+
+{{/* 削除（承認前なら取り下げ）のパネル。引数は Page（Data.Instance、Data.CanDelete、Data.Base を使う）。NaaS の delete-panel と同じ形 */}}
+{{define "haas-delete-panel"}}{{$i := .Data.Instance}}{{if .Data.CanDelete}}
+{{$withdraw := or (eq $i.Status "pending") (eq $i.Status "rejected")}}
+<section class="panel panel-danger">
+  <h2 class="panel-title">{{if $withdraw}}申請を取り下げる{{else}}削除する{{end}}</h2>
+  {{if $withdraw}}
+  <p>申請を取り下げます。Headscale はまだ作られていないため、消えるデータはありません。</p>
+  {{else if eq .Portal "admin"}}
+  <p><strong class="strong">Headscale と、そのユーザー・端末・キーの記録をすべて消します。元に戻せません。</strong>所有者には完了時にメールで知らせます。</p>
+  {{else}}
+  <p><strong class="strong">削除すると、この Headscale のユーザー・端末・キーの記録はすべて消え、元に戻せません。</strong>つないでいる端末は、この Headscale を使えなくなります。</p>
+  {{end}}
+  {{if eq .Form.Name "delete"}}{{template "form-message" .}}{{end}}
+  {{with .Form.Err "confirm"}}<p class="field-error" id="confirm-error">{{.}}</p>{{end}}
+  <form method="post" action="{{with .Data.Base}}{{.}}{{end}}/instances/{{$i.ID}}/delete" class="form confirm" data-confirm="{{$i.HeadscaleID}}">
+    {{template "csrf" .}}
+    <div class="field">
+      <label for="confirm">確認のため <span class="mono kbd">{{$i.HeadscaleID}}</span> と入力してください</label>
+      <input id="confirm" name="confirm" type="text" class="mono" autocomplete="off" autocapitalize="off" spellcheck="false" required data-confirm-input{{if .Form.Err "confirm"}} aria-invalid="true" aria-describedby="confirm-error"{{end}}>
+    </div>
+    <div class="actions"><button type="submit" class="btn btn-danger" data-confirm-button>{{if $withdraw}}取り下げる{{else}}削除する{{end}}</button></div>
+  </form>
+</section>
+{{end}}{{end}}

@@ -3,10 +3,12 @@
 #   ID 基盤    https://id.iikanzi.com
 #   管理者     https://koukichi-test.snow-kardashev.ts.net:8443（Tailscale からだけ）
 #   テナント   https://<id>.naas.iikanzi.com
+#   HaaS       https://haas.iikanzi.com（利用者）、https://<id>.haas.iikanzi.com（テナントの Headscale）
 services:
   traefik-config:
     environment:
-      NAAS_TRAEFIK_FILE: naas.prod.yml
+      # 「元:置く名前」を空白で区切る（deploy/traefik/install.sh）
+      TRAEFIK_FILES: naas.prod.yml:naas.yml haas.prod.yml:haas.yml
       ADMIN_HOST: ${ADMIN_HOST:?}
       # 必須で既定値なし。値と理由は deploy/env/prod.env.example を参照
       ADMIN_ALLOW_CIDRS: ${ADMIN_ALLOW_CIDRS:?ADMIN_ALLOW_CIDRS を prod.env に書いてください}
@@ -16,6 +18,12 @@ services:
       - ./deploy/auth/clients.prod.yaml:/etc/auth/clients.yaml:ro
 
   provisioner:
+    environment:
+      TRAEFIK_ENTRYPOINT: websecure
+      TRAEFIK_TLS: "true"
+      TRAEFIK_PROBE_URL: https://traefik:443
+
+  haas-provisioner:
     environment:
       TRAEFIK_ENTRYPOINT: websecure
       TRAEFIK_TLS: "true"

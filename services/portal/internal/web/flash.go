@@ -42,14 +42,36 @@ var flashTexts = map[string]flashText{
 	"forbidden":            {"error", "この操作は許可されていません"},
 	"extended":             {"ok", "有効期限を %s まで延長しました"},
 	"extend_not_available": {"error", "まだ延長できません。延長できるのは、有効期限が近づいてからです"},
+	// HaaS（Headscale）の操作。Headscale の API ですぐに反映するもの（設定の変更だけは再起動で反映する）。
+	"hs_user_created":     {"ok", "ユーザーを作りました"},
+	"hs_user_renamed":     {"ok", "ユーザーの名前を変えました"},
+	"hs_user_deleted":     {"ok", "ユーザーを削除しました"},
+	"hs_node_registered":  {"ok", "端末を登録しました"},
+	"hs_node_renamed":     {"ok", "端末の名前を変えました"},
+	"hs_node_tags":        {"ok", "端末のタグを変えました"},
+	"hs_node_routes":      {"ok", "承認する経路を変えました"},
+	"hs_node_expired":     {"ok", "端末を失効させました。もう一度ログインするまで、この端末はつながりません"},
+	"hs_node_deleted":     {"ok", "端末を削除しました"},
+	"hs_key_expired":      {"ok", "認証キーを失効させました"},
+	"hs_key_deleted":      {"ok", "認証キーを削除しました"},
+	"hs_apikey_expired":   {"ok", "API キーを失効させました"},
+	"hs_apikey_deleted":   {"ok", "API キーを削除しました"},
+	"hs_acl_saved":        {"ok", "ACL を保存しました。すぐに反映されます"},
+	"hs_settings_updated": {"ok", "設定の変更を受け付けました。Headscale を再起動して反映します。数十秒かかります"},
+	"hs_settings_same":    {"ok", "いまの設定と同じため、変更はありません"},
+	"hs_repair_requested": {"ok", "接続を直すため、Headscale を作り直しています。数十秒かかります"},
+	"hs_too_many":         {"error", "設定の変更か作り直しを受け付けたばかりです。少し待ってから、もう一度お試しください"},
+	"hs_too_many_wait":    {"error", "設定の変更か作り直しを受け付けたばかりです。あと %s 秒ほど待ってから、もう一度お試しください"},
 	// ログインが切れた状態で送られた操作。ログインし直したあとの元の画面で出す。
 	// _draft は入力を預かって戻したとき（KeepForm。申請の画面だけで使う）。
 	"session_expired":       {"error", "ログインが切れていたため、操作は行われていません。もう一度お試しください"},
 	"session_expired_draft": {"error", "ログインが切れていたため、申請は行われていません。入力した内容を戻しました。確かめてから、もう一度申請してください"},
+	// HaaS の申請の画面は、設定ファイル（クライアントシークレットが入りうる）を預からない。
+	"session_expired_draft_haas": {"error", "ログインが切れていたため、申請は行われていません。Headscale ID と運営への連絡は入力欄に戻しました。設定ファイルは預からないので、取り込む場合はもう一度貼り付けてください"},
 }
 
 // longFlash は、auth の画面（ログアウトの確認、ログイン）を経て戻ってくるので長めに残すお知らせ。
-var longFlash = map[string]bool{"signed_out": true, "session_expired": true, "session_expired_draft": true}
+var longFlash = map[string]bool{"signed_out": true, "session_expired": true, "session_expired_draft": true, "session_expired_draft_haas": true}
 
 var flashArgRe = regexp.MustCompile(`^[a-z0-9-]{1,30}$`)
 

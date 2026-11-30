@@ -1,0 +1,16 @@
+{{define "content"}}
+<p style="margin:0 0 16px 0;">{{.name}} 様</p>
+<p style="margin:0 0 16px 0;">Headscale の作成の申請を受け付けました。</p>
+<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="width:100%; border-collapse:collapse; margin:0 0 20px 0;">
+<tr>
+<th align="left" style="width:150px; padding:8px 12px; background-color:#f3f4f6; border:1px solid #d9dde3; font-weight:normal; color:#4b5563;">Headscale ID</th>
+<td style="padding:8px 12px; border:1px solid #d9dde3;">{{.headscale_id}}</td>
+</tr>
+<tr>
+<th align="left" style="width:150px; padding:8px 12px; background-color:#f3f4f6; border:1px solid #d9dde3; font-weight:normal; color:#4b5563;">ホスト名（予定）</th>
+<td style="padding:8px 12px; border:1px solid #d9dde3; word-break:break-all;">{{.fqdn}}</td>
+</tr>
+</table>
+<p style="margin:0 0 16px 0;">運営が申請の内容を確認します。承認されて Headscale が使えるようになったら、URL をメールでお知らせします。</p>
+<p style="margin:0;">申請の状態は、ポータルの「インスタンス」でも確認できます。</p>
+{{end}}

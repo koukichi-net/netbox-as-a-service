@@ -25,11 +25,13 @@ type Queue interface {
 type SendFunc func(ctx context.Context, envelopeFrom, to string, msg []byte) error
 
 type Worker struct {
-	Queue        Queue
-	Renderer     *render.Renderer
-	Send         SendFunc
-	From         *mail.Address   // ヘッダーの From
-	EnvelopeFrom string          // SMTP の MAIL FROM。空なら From のアドレス
+	Queue    Queue
+	Renderer *render.Renderer
+	Send     SendFunc
+	From     *mail.Address // ヘッダーの From（ProductFrom に無い製品のテンプレート）
+	// ProductFrom は製品ごとのヘッダーの From（render.ProductOf で選ぶ）。無い製品は From を使う
+	ProductFrom  map[render.Product]*mail.Address
+	EnvelopeFrom string          // SMTP の MAIL FROM。空なら、そのメールのヘッダーの From のアドレス
 	Retry        []time.Duration // i 回目の失敗のあとに待つ時間。長さが再送の上限回数になる
 	Poll         time.Duration
 	Lease        time.Duration
@@ -95,7 +97,7 @@ func (w *Worker) ProcessOne(ctx context.Context) (bool, error) {
 	} else {
 		envFrom := w.EnvelopeFrom
 		if envFrom == "" {
-			envFrom = w.From.Address
+			envFrom = w.fromFor(m.Template).Address
 		}
 		sendErr = w.Send(ctx, envFrom, m.To, raw)
 	}
@@ -136,17 +138,26 @@ func (w *Worker) build(m *store.Message) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	from := w.fromFor(m.Template)
 	msg := &mailer.Message{
-		From:      w.From,
+		From:      from,
 		To:        m.To,
 		Subject:   r.Subject,
 		Text:      r.Text,
 		HTML:      r.HTML,
-		MessageID: MessageID(m.ID, w.From.Address),
+		MessageID: MessageID(m.ID, from.Address),
 		Date:      time.Now(),
 		Template:  m.Template,
 	}
 	return msg.Bytes()
+}
+
+// fromFor はテンプレートの製品の差出人を返す（HaaS のテンプレートは HAAS_MAIL_FROM）。
+func (w *Worker) fromFor(template string) *mail.Address {
+	if f := w.ProductFrom[render.ProductOf(template)]; f != nil {
+		return f
+	}
+	return w.From
 }
 
 // MessageID はメッセージの ID と差出人のドメインから Message-ID を作る。

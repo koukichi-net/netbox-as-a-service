@@ -102,6 +102,8 @@ func TestGroupRemovedWhileLoggedIn(t *testing.T) {
 	e.c.Get("/users").Expect(t, http.StatusSeeOther)
 	e2 := admin(t)
 	e2.f.UpdateUser(adminID, func(u *fakeupstream.User) { u.Groups = []string{} })
+	// 時刻は 2 回目のログインのあとに決める（遅い機械でも、ログインの確認結果の 30 秒を必ず過ぎるように）
+	later = time.Now().Add(31 * time.Second)
 	e2.portal.Server.Now = func() time.Time { return later }
 	e2.c.Get("/users").Expect(t, http.StatusForbidden).Contains(t, "管理者の権限がありません")
 }

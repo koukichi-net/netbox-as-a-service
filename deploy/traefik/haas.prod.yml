@@ -1,0 +1,66 @@
+# HaaS の経路（本番。docs/haas-design.md 7 章）。traefik-config コンテナが ${...} を展開して edge-dynamic に haas.yml として置く。
+# テナントの Headscale の経路は haas-provisioner が haas-tenant-<id>.yml として同じ場所に置き、haas-tenant-headers@file を参照する。
+# 名前は NaaS とぶつからないよう haas- を前置する。
+#
+# Headscale の接続を妨げないこと：Tailscale のクライアントは POST /ts2021 に Upgrade: tailscale-control-protocol を付けて
+# 接続を切り替え、その上で長い時間つないだままにする。テナントの経路には、本文を読む・書き換えるミドルウェア
+# （compress、buffering、retry、circuitBreaker、contentType の推測など）と、パスやメソッドで絞るものを付けない。
+# Traefik のエントリーポイントのタイムアウト（platform/compose*.yaml）も変えていない（docs/operations.md「HaaS」に確かめた結果）。
+http:
+  routers:
+    # 利用者ポータル。テナント（*.HAAS_BASE_DOMAIN）の分もまとめてワイルドカード証明書を取る。
+    # テナントのルーターは tls: {} だけを持ち、ここで取った証明書を SNI で使う
+    haas-user-portal:
+      rule: Host(`${HAAS_BASE_DOMAIN}`)
+      entryPoints: [websecure]
+      service: haas-user-portal
+      middlewares: [haas-headers, haas-ratelimit]
+      tls:
+        certResolver: le
+        domains:
+          - main: "${HAAS_BASE_DOMAIN}"
+            sans: ["*.${HAAS_BASE_DOMAIN}"]
+
+  services:
+    haas-user-portal:
+      loadBalancer:
+        servers:
+          - url: http://haas-user-portal:8080
+
+  middlewares:
+    # CSP、Referrer-Policy、X-Frame-Options は portal が自分で付ける。ここではどのサービスでも同じでよいものだけを付ける
+    haas-headers:
+      headers:
+        stsSeconds: 31536000
+        contentTypeNosniff: true
+    # 接続元 IP ごとの回数の上限（NaaS の naas-ratelimit と同じ値。IPv6 は /64 ごと）
+    haas-ratelimit:
+      rateLimit:
+        average: 20
+        period: 1s
+        burst: 60
+        sourceCriterion:
+          ipStrategy:
+            ipv6Subnet: 64
+    # テナントの Headscale（haas-provisioner が書くルーターが参照する）
+    haas-tenant-headers:
+      chain:
+        middlewares: [haas-tenant-secure-headers, haas-tenant-ratelimit]
+    # 応答のヘッダーだけを足す（101 Switching Protocols の切り替えはそのまま通る）
+    haas-tenant-secure-headers:
+      headers:
+        stsSeconds: 31536000
+        contentTypeNosniff: true
+        referrerPolicy: same-origin
+    # 数えるのは HTTP の要求（/ts2021 の切り替え、/key、/health、OIDC の画面、REST API）だけで、
+    # 切り替えたあとの接続の中の通信（端末の一覧の取得など）は数えない。
+    # 同じ NAT の後ろの端末が一斉につなぎ直しても止まらないよう、NaaS のテナントと同じく大きめにする
+    haas-tenant-ratelimit:
+      rateLimit:
+        average: 50
+        period: 1s
+        burst: 200
+        sourceCriterion:
+          ipStrategy:
+            ipv6Subnet: 64
+# TLS の最低版（既定で 1.2）など、全サービスに効く設定はここに書かない

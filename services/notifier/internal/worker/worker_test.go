@@ -130,6 +130,59 @@ func TestProcessOneSuccess(t *testing.T) {
 	}
 }
 
+// HaaS のテンプレートは HaaS の差出人で送る。Message-ID のドメインも差出人に合わせる
+func TestProcessOneHaaSFrom(t *testing.T) {
+	haas := &mail.Address{Name: "Headscale as a Service", Address: "haas-admin@haas.example.com"}
+	for _, c := range []struct {
+		template, from, msgIDDomain string
+		data                        map[string]string
+	}{
+		{"haas_instance_deleted", "Headscale as a Service <haas-admin@haas.example.com>", "haas.example.com",
+			map[string]string{"name": "山田", "headscale_id": "acme-vpn"}},
+		{"instance_deleted", "NetBox as a Service <naas-admin@iikanzi.com>", "iikanzi.com",
+			map[string]string{"name": "山田", "netbox_id": "lab-01"}},
+	} {
+		for _, envelope := range []string{"bounce@naas.iikanzi.com", ""} {
+			m := msg(0)
+			m.Template, m.Data = c.template, c.data
+			q := &fakeQueue{msgs: []*store.Message{m}}
+			var gotFrom string
+			var raw []byte
+			w := newWorker(t, q, func(ctx context.Context, from, to string, b []byte) error {
+				gotFrom, raw = from, b
+				return nil
+			})
+			w.ProductFrom = map[render.Product]*mail.Address{render.ProductHaaS: haas}
+			w.EnvelopeFrom = envelope
+			if _, err := w.ProcessOne(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if q.calls[0].kind != "sent" {
+				t.Fatalf("%s: %+v", c.template, q.calls)
+			}
+			parsed, err := mail.ReadMessage(strings.NewReader(string(raw)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := parsed.Header.Get("From"); got != c.from {
+				t.Errorf("%s の From: %q", c.template, got)
+			}
+			if got := parsed.Header.Get("Message-ID"); !strings.HasSuffix(got, "@"+c.msgIDDomain+">") {
+				t.Errorf("%s の Message-ID: %q", c.template, got)
+			}
+			// エンベロープ From は指定があればそれ、なければヘッダーの From のアドレス
+			wantEnv := envelope
+			if wantEnv == "" {
+				a, _ := mail.ParseAddress(c.from)
+				wantEnv = a.Address
+			}
+			if gotFrom != wantEnv {
+				t.Errorf("%s のエンベロープ From（指定 %q）: %q", c.template, envelope, gotFrom)
+			}
+		}
+	}
+}
+
 func TestProcessOneRetrySchedule(t *testing.T) {
 	retry := config.DefaultRetryIntervals
 	for attempt := 1; attempt <= 7; attempt++ {

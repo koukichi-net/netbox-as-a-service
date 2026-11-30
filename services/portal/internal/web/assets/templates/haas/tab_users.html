@@ -1,0 +1,55 @@
+{{define "content"}}{{$i := .Data.Instance}}
+{{template "inst-header" .}}
+{{if .Data.Unavailable}}{{template "hs-unavailable" .}}{{else}}
+
+<section class="panel">
+  <h2 class="panel-title">ユーザーを追加する</h2>
+  {{if eq .Form.Name "create"}}{{template "form-message" .}}{{end}}
+  <form method="post" action="/instances/{{$i.ID}}/users" class="form form-grid" novalidate>
+    {{template "csrf" .}}
+    <div class="field">
+      <label for="name">名前</label>
+      <input id="name" name="name" type="text" class="mono" required minlength="2" maxlength="63" autocomplete="off" autocapitalize="off" spellcheck="false"
+        value="{{.Form.Get "name"}}" aria-describedby="name-hint{{if .Form.Err "name"}} name-error{{end}}"{{if .Form.Err "name"}} aria-invalid="true"{{end}}>
+      {{with .Form.Err "name"}}<p class="field-error" id="name-error">{{.}}</p>{{end}}
+      <p class="hint" id="name-hint">英小文字で始め、英小文字・数字と <span class="mono">. _ @ -</span> で 2〜63 文字。</p>
+    </div>
+    <div class="field">
+      <label for="display_name">表示名 <span class="legend-sub">任意</span></label>
+      <input id="display_name" name="display_name" type="text" maxlength="100" value="{{.Form.Get "display_name"}}"{{if .Form.Err "display_name"}} aria-invalid="true" aria-describedby="display_name-error"{{end}}>
+      {{with .Form.Err "display_name"}}<p class="field-error" id="display_name-error">{{.}}</p>{{end}}
+    </div>
+    <div class="field">
+      <label for="email">メールアドレス <span class="legend-sub">任意</span></label>
+      <input id="email" name="email" type="email" maxlength="254" autocomplete="off" value="{{.Form.Get "email"}}"{{if .Form.Err "email"}} aria-invalid="true" aria-describedby="email-error"{{end}}>
+      {{with .Form.Err "email"}}<p class="field-error" id="email-error">{{.}}</p>{{end}}
+    </div>
+    <div class="actions"><button type="submit" class="btn btn-secondary">{{template "icon-plus"}}追加する</button></div>
+  </form>
+</section>
+
+{{if .Data.Users}}
+<div class="table-wrap section-gap">
+<table class="table table-stack" data-testid="users">
+  <thead><tr><th scope="col">名前</th><th scope="col">表示名</th><th scope="col">メールアドレス</th>{{if .Data.NodesKnown}}<th scope="col" class="num">端末</th>{{end}}<th scope="col">作成日</th></tr></thead>
+  <tbody>
+  {{range .Data.Users}}
+  <tr>
+    <td data-label="名前"><a class="rowlink mono" href="/instances/{{$i.ID}}/users/{{.ID}}">{{.Name}}</a></td>
+    <td data-label="表示名">{{if .DisplayName}}{{.DisplayName}}{{else}}<span class="muted">—</span>{{end}}</td>
+    <td data-label="メールアドレス" class="mono">{{if .Email}}{{.Email}}{{else}}<span class="muted">—</span>{{end}}</td>
+    {{if $.Data.NodesKnown}}<td data-label="端末" class="num mono">{{.Nodes}}</td>{{end}}
+    <td data-label="作成日" class="mono nowrap">{{date .CreatedAt}}</td>
+  </tr>
+  {{end}}
+  </tbody>
+</table>
+</div>
+{{else}}
+<section class="empty section-gap" data-testid="users-empty">
+  <h2 class="empty-title">まだユーザーはいません</h2>
+  <p class="empty-text">端末はいずれかのユーザーに属します。上のフォームで最初のユーザーを作ってから、認証キーを作って端末をつなぎます。</p>
+</section>
+{{end}}
+{{end}}
+{{end}}

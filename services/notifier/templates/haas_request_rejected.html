@@ -1,0 +1,7 @@
+{{define "content"}}
+<p style="margin:0 0 16px 0;">{{.name}} 様</p>
+<p style="margin:0 0 16px 0;">Headscale「{{.headscale_id}}」の作成の申請は、却下されました。</p>
+<p style="margin:0 0 4px 0; color:#4b5563;">理由</p>
+<p style="margin:0 0 20px 0; padding:12px 16px; background-color:#f3f4f6; border-left:3px solid #9ca3af;">{{if .reason}}{{nl2br .reason}}{{else}}（記載なし）{{end}}</p>
+<p style="margin:0;">内容を見直して、あらためて申請していただくこともできます。同じ Headscale ID で申請するには、先にポータルで却下された申請を取り下げてください。</p>
+{{end}}

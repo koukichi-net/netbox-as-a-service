@@ -1,0 +1,86 @@
+# このファイルは haas-provisioner が作る。手で書き換えない（次の provision / reconfigure で上書きされる）。
+# headscale_id: {{.HeadscaleID}}
+# config.yaml は STATE_VOLUME の {{.ConfigSubpath}} を読み取り専用でマウントする（バインドマウントは使わない）。
+name: {{cq .Project}}
+
+services:
+  {{.Service}}:
+    image: {{cq .Image}}
+    pull_policy: never
+    # イメージの nonroot（uid/gid {{.UID}}）で動かす。イメージにシェルは無い
+    user: "{{.UID}}:{{.UID}}"
+    command: ["serve"]
+    read_only: true
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    labels:
+      {{.TenantLabel}}: {{cq .HeadscaleID}}
+      # config.yaml の中身の sha256。設定が変わると compose がコンテナを作り直し、Headscale が読み直す
+      {{.ConfigHashLabel}}: {{cq .ConfigHash}}
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: {{cq .Limits.Mem}}
+{{- if .Limits.MemReservation}}
+    mem_reservation: {{cq .Limits.MemReservation}}
+{{- end}}
+{{- if .Limits.MemSwap}}
+    memswap_limit: {{cq .Limits.MemSwap}}
+{{- end}}
+    cpus: {{cq .Limits.CPUs}}
+    pids_limit: {{.Limits.Pids}}
+    healthcheck:
+      # unix ソケット越しの gRPC で Health を呼ぶ（DB に届けば 0）。イメージに curl もシェルも無い
+      test: ["CMD", "headscale", "health"]
+      start_period: 60s
+      start_interval: 2s
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    tmpfs:
+      # CLI（healthcheck と provisioner の exec）がつなぐ unix ソケットの置き場
+      - "{{.SocketDir}}:uid={{.UID}},gid={{.UID}},mode=0770,size=1m"
+    volumes:
+      - type: volume
+        source: config
+        target: {{.ConfigMountDir}}
+        read_only: true
+        volume:
+          subpath: {{cq .ConfigSubpath}}
+      - type: volume
+        source: data
+        target: {{.DataDir}}
+      # 同じボリュームを、イメージの /home/nonroot（所有者 {{.UID}}、0700）にも重ねる。空のボリュームを初めて
+      # マウントするとき、Docker がイメージのディレクトリの所有者と権限をボリュームに写すので、{{.DataDir}} を
+      # {{.UID}} が書けるようになる（イメージに {{.DataDir}} は無い。root の初期化コンテナを使わずに済ませる）
+      - type: volume
+        source: data
+        target: /home/nonroot
+    networks:
+      default: {}
+      edge:
+        aliases:
+          - {{cq .EdgeAlias}}
+
+networks:
+  default:
+    labels:
+      {{.TenantLabel}}: {{cq .HeadscaleID}}
+    ipam:
+      config:
+        - subnet: {{cq .Subnet}}
+  edge:
+    name: {{cq .EdgeNetwork}}
+    external: true
+
+volumes:
+  data:
+    labels:
+      {{.TenantLabel}}: {{cq .HeadscaleID}}
+  # haas-provisioner の状態の置き場（外部ボリューム。down -v でも消えない）
+  config:
+    name: {{cq .StateVolume}}
+    external: true

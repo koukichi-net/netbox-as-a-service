@@ -1,0 +1,16 @@
+# このファイルは haas-provisioner が作る。手で書き換えない。
+http:
+  routers:
+    haas-tenant-acme-net:
+      rule: "Host(`acme-net.haas.example.com`)"
+      entryPoints:
+        - "websecure"
+      service: haas-tenant-acme-net
+      middlewares:
+        - "haas-tenant-headers@file"
+      tls: {}
+  services:
+    haas-tenant-acme-net:
+      loadBalancer:
+        servers:
+          - url: "http://haas-t-acme-net-headscale:8080"

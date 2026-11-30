@@ -1,0 +1,38 @@
+{{define "content"}}{{$i := .Data.Instance}}{{$k := .Data.Key}}
+{{template "inst-header" .}}
+{{template "sub-back" dict "Href" (printf "/instances/%s/keys" $i.ID) "Label" "認証キーの一覧"}}
+{{if .Data.Unavailable}}{{template "hs-unavailable" .}}{{else}}
+<div class="sub-head-row">
+  <h2 class="sub-head">認証キー <span class="mono">{{$k.ID}}</span></h2>
+  {{template "led-label" dict "Tone" $k.State.Tone "Label" $k.State.Label}}
+</div>
+
+<section class="panel">
+  <h2 class="panel-title">詳細</h2>
+  <dl class="props">
+    {{with $k.KeyPrefix}}<div><dt>キー</dt><dd class="mono">{{.}}</dd></div>{{end}}
+    <div><dt>ユーザー</dt><dd class="mono">{{with $k.User}}<a href="/instances/{{$i.ID}}/users/{{.ID}}">{{.Name}}</a>{{else}}<span class="muted">なし（タグだけ）</span>{{end}}</dd></div>
+    <div><dt>種類</dt><dd>{{if $k.Reusable}}使い回し{{else}}1 回だけ{{end}}{{if $k.Ephemeral}}・一時的な端末{{end}}</dd></div>
+    <div><dt>使用</dt><dd>{{if $k.Used}}使用済み{{else}}<span class="muted">まだ使われていません</span>{{end}}</dd></div>
+    <div><dt>タグ</dt><dd>{{template "tags" $k.Tags}}</dd></div>
+    <div><dt>期限</dt><dd class="mono">{{$k.Expiry}}</dd></div>
+    <div><dt>作成日時</dt><dd class="mono">{{when $k.CreatedAt}}</dd></div>
+  </dl>
+  <p class="hint">キーの本体は作ったときにしか表示できません。</p>
+</section>
+
+{{if not $k.State.Expired}}
+<section class="panel panel-danger">
+  <h2 class="panel-title">失効させる</h2>
+  <p>このキーで新しい端末を登録できなくします。登録済みの端末は、そのままつながります。</p>
+  {{template "confirm-form" dict "P" . "Form" "expire" "Action" (printf "/instances/%s/keys/%s/expire" $i.ID $k.ID) "Want" (print $k.ID) "ID" "confirm-expire" "Button" "失効させる" "Outline" true}}
+</section>
+{{end}}
+
+<section class="panel panel-danger">
+  <h2 class="panel-title">削除する</h2>
+  <p>一覧からキーを消します。元に戻せません。登録済みの端末は、そのままつながります。</p>
+  {{template "confirm-form" dict "P" . "Form" "delete" "Action" (printf "/instances/%s/keys/%s/delete" $i.ID $k.ID) "Want" (print $k.ID) "ID" "confirm-delete" "Button" "削除する"}}
+</section>
+{{end}}
+{{end}}

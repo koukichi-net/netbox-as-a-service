@@ -1,0 +1,104 @@
+{{define "content"}}{{$i := .Data.Instance}}{{$c := .Data.I}}
+{{template "inst-header" .}}
+
+{{/* 状態ごとの案内（NaaS の利用者ポータルと同じ並び） */}}
+{{if .Data.RolledBack}}
+<div class="notice notice-warn" role="status" data-testid="rolled-back"><span class="led led-wait" aria-hidden="true"></span><div>設定の変更がうまくいかなかったため、元の設定に戻しました。Headscale はこれまでどおり使えます。OIDC の発行元に接続できないなど、設定に誤りがないか確かめてください。続けて失敗する場合は、{{if .Support}}<a href="mailto:{{.Support}}" class="mono">{{.Support}}</a> まで{{else}}運営に{{end}}ご連絡ください。</div></div>
+{{end}}
+{{if eq $i.Status "running"}}
+{{template "login-server" $i}}
+{{else if eq $i.Status "pending"}}
+<section class="phase">
+  {{template "hops" $c}}
+  <p class="phase-text">運営の承認をお待ちください。承認されると構築が始まり、使えるようになったらメールでお知らせします。</p>
+</section>
+{{else if or (eq $i.Status "approved") (eq $i.Status "provisioning")}}
+<section class="phase">
+  {{template "hops" $c}}
+  {{if queued $c}}
+  {{template "queue-note" $c}}
+  <p class="phase-text">承認されました。構築は 1 件ずつ順に行うため、前の構築が終わるのを待っています。順番が来ると自動で始まり、使えるようになったらメールでお知らせします。</p>
+  {{else}}
+  <p class="phase-text">{{if eq $i.Status "approved"}}承認されました。まもなく構築を始めます。{{else}}Headscale を構築しています。{{end}}数分かかります。使えるようになったら、メールでお知らせします。</p>
+  {{end}}
+  <p class="phase-sub">この画面は 5 秒ごとに状態を確かめます。閉じても構築は続きます。</p>
+</section>
+{{else if eq $i.Status "updating"}}
+<section class="phase" data-testid="updating">
+  {{if queued $c}}
+  {{template "queue-note" $c}}
+  <p class="phase-text">前の処理が終わると、設定の変更を始めます。反映するときに Headscale を再起動します。</p>
+  {{else}}
+  <p class="phase-text">設定を反映するため、Headscale を再起動しています。数十秒かかります。終わるまで、ほかのタブは開けません。</p>
+  {{end}}
+  <p class="phase-sub">この画面は 5 秒ごとに状態を確かめます。</p>
+</section>
+{{/* 変更中も、つないでいる端末はそのまま使えるので、ログインサーバーの URL は出したままにする */}}
+{{template "login-server" $i}}
+{{else if eq $i.Status "failed"}}
+<section class="phase phase-bad" data-testid="failed" data-job="{{$i.FailedJobType}}">
+  {{template "hops" $c}}
+  <p class="phase-text">{{if eq $i.FailedJobType "provision"}}構築がうまくいきませんでした。{{else if eq $i.FailedJobType "reconfigure"}}設定の変更がうまくいかず、Headscale につながらない状態になっていることがあります。{{else if eq $i.FailedJobType "destroy"}}削除がうまくいきませんでした。Headscale はまだ消えていません。{{else}}構築・変更・削除のいずれかの処理がうまくいきませんでした。{{end}}運営で状況を確かめています。しばらくたっても変わらない場合は、{{if .Support}}<a href="mailto:{{.Support}}" class="mono">{{.Support}}</a> まで{{else}}運営に{{end}}ご連絡ください。</p>
+</section>
+{{else if eq $i.Status "rejected"}}
+<section class="phase">
+  {{template "hops" $c}}
+  <p class="phase-text">この申請は却下されました。</p>
+  {{with $i.RejectReason}}<div class="quote"><p class="quote-label">却下の理由</p><p class="quote-body">{{.}}</p></div>{{end}}
+  <p class="phase-sub">下の「申請を取り下げる」で取り下げると、この Headscale ID をもう一度申請できます。</p>
+</section>
+{{else if expiredDel $c}}
+<section class="phase phase-bad" data-testid="expired">
+  <p class="phase-text">有効期限（{{(expiry $c).Date}}）が切れたため、この Headscale は削除されました。ユーザーや端末の記録は元に戻せません。</p>
+  <p class="phase-sub">続けて使う場合は、新しく申請してください。</p>
+</section>
+{{else if eq $i.Status "deleting"}}
+<section class="phase">
+  {{if queued $c}}
+  {{template "queue-note" $c}}
+  <p class="phase-text">前の処理が終わると削除を始めます。終わるとこの一覧から消え、メールでお知らせします。</p>
+  {{else}}
+  <p class="phase-text">{{if eq $i.DeleteReason "expired"}}有効期限が切れたため、{{end}}削除しています。終わるとこの一覧から消え、メールでお知らせします。</p>
+  {{end}}
+</section>
+{{end}}
+
+{{if showsExpiry $c}}{{template "expiry-panel" dict "I" $c "CSRF" .CSRF "Admin" false "Noun" "Headscale"}}{{end}}
+
+<div class="cols">
+  <section class="panel">
+    <h2 class="panel-title">詳細</h2>
+    <dl class="props">
+      <div><dt>Headscale ID</dt><dd class="mono">{{$i.HeadscaleID}}</dd></div>
+      <div><dt>URL</dt><dd class="mono break">{{if $i.URL}}{{$i.URL}}{{else}}—{{end}}</dd></div>
+      <div><dt>Headscale の版</dt><dd class="mono">{{if $i.HeadscaleVersion}}{{$i.HeadscaleVersion}}{{else}}—{{end}}</dd></div>
+      <div><dt>申請日時</dt><dd class="mono">{{when $i.CreatedAt}}</dd></div>
+      <div><dt>更新日時</dt><dd class="mono">{{when $i.UpdatedAt}}</dd></div>
+      {{with $i.Note}}<div><dt>運営への連絡</dt><dd class="pre">{{.}}</dd></div>{{end}}
+    </dl>
+  </section>
+
+  {{if or (eq $i.Status "running") (eq $i.Status "updating")}}{{$on := eq $i.Status "running"}}
+  <section class="panel" data-testid="connect">
+    <h2 class="panel-title">端末をつなぐ</h2>
+    <ol class="aside-steps steps">
+      <li>{{if $on}}<a href="/instances/{{$i.ID}}/users">ユーザー</a>{{else}}ユーザー{{end}}のタブで、端末を持たせるユーザーを作ります</li>
+      <li>{{if $on}}<a href="/instances/{{$i.ID}}/keys">認証キー</a>{{else}}認証キー{{end}}のタブで、そのユーザーの認証キーを作ります</li>
+      <li>端末で次のコマンドを実行します</li>
+    </ol>
+    <pre class="cmd mono cmd-nowrap" data-testid="connect-command">tailscale up \
+  --login-server {{$i.URL}} \
+  --authkey &lt;認証キー&gt;</pre>
+    <p class="hint"><span class="mono">--authkey</span> を付けずに実行すると、端末に登録の URL が表示されます。その URL を{{if $on}}<a href="/instances/{{$i.ID}}/nodes">端末</a>{{else}}端末{{end}}のタブに貼り付けても追加できます。</p>
+    {{if not $on}}<p class="hint" data-testid="connect-updating">タブは変更が終わると開けます。</p>{{end}}
+  </section>
+  {{else if ne $i.Status "deleted"}}
+  <section class="panel">
+    <h2 class="panel-title">端末をつなぐ</h2>
+    <p class="muted">稼働すると、ここにつなぎ方が出ます。ユーザー、端末、認証キー、ACL、DNS、OIDC は、稼働中にタブから設定できます。</p>
+  </section>
+  {{end}}
+</div>
+
+{{template "haas-delete-panel" .}}
+{{end}}

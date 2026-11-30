@@ -1,13 +1,18 @@
-# NaaS の共通の定義（compose プロジェクト naas。開発は naas-dev）。
+# NaaS と HaaS（Headscale as a Service。docs/haas-design.md）の共通の定義（compose プロジェクト naas。開発は naas-dev）。
+# HaaS は秘密、MySQL、内部網、notifier、auth を NaaS と共有するので同じプロジェクトに置く（サービス名は haas- で始める）。
 # 開発は compose.dev.yaml、本番は compose.prod.yaml を重ね、設定は deploy/env/*.env から読む（Makefile を参照）。
 # 入口（Traefik）とメールの送信（mailserver / Mailpit）は共有基盤 platform/ にあり、先に起動しておく。
 #
 # 網（docs/design.md 13 章）
 #   internal  198.18.17.0/24  NaaS の内部（外へは出られない）。mysql、各サービス
-#   edge      外部（platform）。Traefik → user-portal、admin-portal、auth:8080。provisioner は経路の確認に使う。
+#   edge      外部（platform）。Traefik → user-portal、admin-portal、auth:8080、haas-user-portal。
+#             provisioner と haas-provisioner は経路の確認に使う。
 #             IPv4 と IPv6（fd00:198:18:18::/64）を持つ
 #   mail      外部（platform）。notifier（198.18.19.10）→ mailserver:25
 #   naas-tenant-edge は provisioner がテナントの NetBox だけをつなぐ。NaaS のサービスはどれもつながない
+#   haas-tenant-edge 外部（platform）。198.18.20.0/24。Traefik（.2）と haas-control（.3）→ テナントの Headscale。
+#             haas-provisioner がテナントの Headscale をつなぐ（.128 以降の自動割り当て）
+# internal の固定アドレスは、NaaS が .3（auth）を使う。HaaS で固定アドレスが要るものは .20 以降にする
 name: naas
 
 x-logging: &logging
@@ -47,7 +52,8 @@ services:
     command: ["--disable-log-bin", "--character-set-server=utf8mb4", "--collation-server=utf8mb4_0900_ai_ci"]
     environment:
       MYSQL_ROOT_PASSWORD_FILE: /run/secrets/mysql_root_password
-    secrets: [mysql_root_password, db_auth_password, db_tenant_password, db_notify_password]
+    # DB とユーザーは deploy/mysql/init/01-databases.sh が作る（初回の起動と、make dev-up / prod-up のたび）
+    secrets: [mysql_root_password, db_auth_password, db_tenant_password, db_notify_password, db_haas_tenant_password]
     volumes:
       - mysql-data:/var/lib/mysql
       - ./deploy/mysql/init:/docker-entrypoint-initdb.d:ro
@@ -63,7 +69,8 @@ services:
       retries: 30
       start_period: 60s
 
-  # NaaS の経路の設定を edge-dynamic に置いて終わる（起動のたびに置き直す）
+  # NaaS と HaaS の経路の設定を edge-dynamic に置いて終わる（起動のたびに置き直す）。
+  # 置くファイルは compose.dev.yaml / compose.prod.yaml の TRAEFIK_FILES で決める
   traefik-config:
     image: alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
     restart: "no"
@@ -76,6 +83,7 @@ services:
     environment:
       BASE_DOMAIN: ${BASE_DOMAIN:?}
       ID_HOST: ${ID_HOST:?}
+      HAAS_BASE_DOMAIN: ${HAAS_BASE_DOMAIN:?HAAS_BASE_DOMAIN を env ファイルに書いてください}
     volumes:
       - ./deploy/traefik:/src:ro
       - edge-dynamic:/dynamic
@@ -116,6 +124,7 @@ services:
       - bootstrap_admin_password
       - oidc_user_portal_secret
       - oidc_admin_portal_secret
+      - oidc_haas_user_portal_secret
     networks:
       internal:
         ipv4_address: 198.18.17.3
@@ -182,9 +191,14 @@ services:
       SMTP_HOST: mailserver
       SMTP_PORT: "25"
       MAIL_FROM: ${MAIL_FROM:?}
-      # エンベロープ From。本番は mailserver も BOUNCE_ADDRESS に書き換える。空なら MAIL_FROM のアドレス
+      # HaaS のテンプレート（haas_*）の差出人。空なら notifier の既定（Headscale as a Service <haas-admin@iikanzi.com>）
+      HAAS_MAIL_FROM: ${HAAS_MAIL_FROM:-}
+      # エンベロープ From。本番は mailserver も BOUNCE_ADDRESS に書き換える。空なら MAIL_FROM のアドレス（HaaS も同じ）
       MAIL_ENVELOPE_FROM: ${BOUNCE_ADDRESS:-}
+      # 本文の URL に許すホストは製品ごとに分ける。NaaS と auth のテンプレートは ALLOWED_URL_HOSTS だけ、
+      # HaaS のテンプレート（haas_*）は HAAS_ALLOWED_URL_HOSTS だけ（HaaS のポータル、テナント、管理者ポータル。env ファイル）
       ALLOWED_URL_HOSTS: ${ALLOWED_URL_HOSTS:?}
+      HAAS_ALLOWED_URL_HOSTS: ${HAAS_ALLOWED_URL_HOSTS:?HAAS_ALLOWED_URL_HOSTS を env ファイルに書いてください}
       REQUIRE_HTTPS_URLS: ${REQUIRE_HTTPS_URLS:-false}
     secrets: [db_notify_dsn, internal_api_token, admin_portal_api_token]
     networks:
@@ -301,8 +315,16 @@ services:
       BASE_DOMAIN: ${BASE_DOMAIN:?}
       COOKIE_SECURE: ${COOKIE_SECURE:?}
       SUPPORT_EMAIL: ${SUPPORT_EMAIL:-}
+      # HaaS の画面（/haas/...）。haas-tenant の管理向けの経路と haas-control を呼ぶ。トークンは呼び先ごとに別の値
+      # （haas-control が破られても haas-tenant の管理向けの経路に届かないように）。HAAS_TENANT_URL を外すと HaaS の画面を出さない
+      HAAS_TENANT_URL: http://haas-tenant:8080
+      HAAS_TENANT_API_TOKEN_FILE: /run/secrets/haas_admin_portal_api_token
+      HAAS_CONTROL_URL: http://haas-control:8080
+      HAAS_CONTROL_API_TOKEN_FILE: /run/secrets/haas_portal_control_admin_token
+      HAAS_BASE_DOMAIN: ${HAAS_BASE_DOMAIN:?}
       # 有効期限の日数は渡さない（portal は tenant がインスタンスごとに返す値を表示する）
-    secrets: [admin_portal_api_token, oidc_admin_portal_secret, admin_portal_session_key]
+    secrets: [admin_portal_api_token, oidc_admin_portal_secret, admin_portal_session_key, haas_admin_portal_api_token,
+              haas_portal_control_admin_token]
     networks: [internal, edge]
     mem_limit: 128m
     healthcheck:
@@ -312,6 +334,169 @@ services:
       auth: { condition: service_healthy }
       tenant: { condition: service_healthy }
       notifier: { condition: service_healthy }
+      traefik-config: { condition: service_completed_successfully }
+
+  # ======== HaaS（docs/haas-design.md）========
+  # NaaS の tenant / provisioner / user-portal と同じ役割のサービス。網、secrets、上限は NaaS の同じ役割のものにそろえる
+
+  haas-tenant:
+    <<: *go
+    build: ./services/haas-tenant
+    image: naas-haas-tenant:local
+    environment:
+      DB_DSN_FILE: /run/secrets/db_haas_tenant_dsn
+      # 受け口のトークン（呼び出し元ごとに別の値）
+      PROVISIONER_API_TOKEN_FILE: /run/secrets/haas_provisioner_api_token
+      USER_PORTAL_API_TOKEN_FILE: /run/secrets/haas_user_portal_api_token
+      ADMIN_PORTAL_API_TOKEN_FILE: /run/secrets/haas_admin_portal_api_token
+      CONTROL_API_TOKEN_FILE: /run/secrets/haas_control_api_token
+      # Headscale の API キーと OIDC のクライアントシークレットを DB に入れるときの暗号鍵
+      DATA_KEY_FILE: /run/secrets/haas_data_key
+      # notifier を呼ぶときのトークン（NaaS と共有）
+      INTERNAL_API_TOKEN_FILE: /run/secrets/internal_api_token
+      NOTIFIER_URL: http://notifier:8080
+      BASE_DOMAIN: ${HAAS_BASE_DOMAIN:?}
+      PUBLIC_SCHEME: ${PUBLIC_SCHEME:?}
+      PUBLIC_PORT: ${PUBLIC_PORT:-}
+      MAX_INSTANCES_PER_USER: ${HAAS_MAX_INSTANCES_PER_USER:-3}
+      MAX_TOTAL_INSTANCES: ${HAAS_MAX_TOTAL_INSTANCES:-50}
+      MAX_RUNNING_JOBS: "1"
+      INSTANCE_TTL_DAYS: ${HAAS_INSTANCE_TTL_DAYS:-60}
+      EXTEND_DAYS: ${HAAS_EXTEND_DAYS:-30}
+      EXTEND_WINDOW_DAYS: ${HAAS_EXTEND_WINDOW_DAYS:-10}
+      USER_PORTAL_URL: ${HAAS_USER_PORTAL_URL:?}
+      # 管理者は NaaS と共用（グループ naas-admin、通知先、管理者ポータルの URL）
+      ADMIN_NOTIFY_EMAIL: ${NAAS_ADMIN_EMAIL:?}
+      ADMIN_PORTAL_URL: ${ADMIN_PORTAL_URL:?}
+      # haas-control が Headscale の REST API を呼ぶときの URL（%s は headscale_id）。/control の base_url になる
+      TENANT_INTERNAL_URL_TEMPLATE: http://haas-t-%s-headscale:8080
+    secrets:
+      - db_haas_tenant_dsn
+      - haas_provisioner_api_token
+      - haas_user_portal_api_token
+      - haas_admin_portal_api_token
+      - haas_control_api_token
+      - haas_data_key
+      - internal_api_token
+    networks: [internal]
+    mem_limit: 128m
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD", "/usr/local/bin/haas-tenant", "healthcheck"]
+    depends_on:
+      mysql: { condition: service_healthy }
+      notifier: { condition: service_healthy }
+
+  haas-provisioner:
+    <<: *go
+    build: ./services/haas-provisioner
+    image: naas-haas-provisioner:local
+    environment:
+      TENANT_URL: http://haas-tenant:8080
+      NOTIFIER_URL: http://notifier:8080
+      INTERNAL_API_TOKEN_FILE: /run/secrets/internal_api_token
+      PROVISIONER_API_TOKEN_FILE: /run/secrets/haas_provisioner_api_token
+      BASE_DOMAIN: ${HAAS_BASE_DOMAIN:?}
+      PUBLIC_SCHEME: ${PUBLIC_SCHEME:?}
+      PUBLIC_PORT: ${PUBLIC_PORT:-}
+      STATE_DIR: /var/lib/haas/tenants
+      TRAEFIK_DYNAMIC_DIR: /dynamic
+      TENANT_EDGE_NETWORK: haas-tenant-edge
+      # haas-tenant-edge での Traefik のアドレス（platform/compose.yaml で固定）。Headscale の trusted_proxies にする。
+      # 変えるときは platform/compose.yaml と deploy/firewall.sh も直す
+      TRAEFIK_TENANT_EDGE_IP: 198.18.20.2
+      # NaaS のプール（198.18.0.0/20）と重ねない。deploy/firewall.sh の HAAS_TENANT_NETS と同じ値
+      TENANT_SUBNET_POOL: 198.18.32.0/20
+      MAX_CONCURRENT_JOBS: "1"
+      WORKER_ID: haas-provisioner-1
+      # ルートが読み取り専用なので、docker CLI の設定の置き場を tmpfs にする
+      DOCKER_CONFIG: /tmp/docker
+      # Headscale のイメージは services/haas-provisioner/internal/stack/headscale-image.txt（埋め込み）。make が先に取る
+    secrets: [internal_api_token, haas_provisioner_api_token]
+    volumes:
+      # docker.sock を持つのは provisioner と haas-provisioner だけ（テナントの compose を動かす）
+      - /var/run/docker.sock:/var/run/docker.sock
+      - haas-provisioner-state:/var/lib/haas/tenants
+      - edge-dynamic:/dynamic
+    tmpfs:
+      - /tmp:size=16m
+    # ジョブの間は docker compose（子プロセスとそのスレッド）を動かすので、ほかの Go のサービスより多くする
+    pids_limit: 256
+    # 経路の確認のため edge にもつなぐ。haas-tenant-edge にはつながない（テナントから届いてしまうため）
+    networks: [internal, edge]
+    mem_limit: 256m
+    # 止めるときは実行中のジョブを止めて haas-tenant に返す
+    stop_grace_period: 30s
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8080/healthz || exit 1"]
+    depends_on:
+      haas-tenant: { condition: service_healthy }
+      notifier: { condition: service_healthy }
+      # テナントの経路が参照するミドルウェア haas-tenant-headers（haas.yml）を先に置く
+      traefik-config: { condition: service_completed_successfully }
+
+  # ポータルからの操作をテナントの Headscale の REST API に中継する。DB も docker.sock も持たない
+  haas-control:
+    <<: *go
+    build: ./services/haas-control
+    image: naas-haas-control:local
+    environment:
+      TENANT_URL: http://haas-tenant:8080
+      # haas-tenant の /control を呼ぶときのトークン
+      CONTROL_API_TOKEN_FILE: /run/secrets/haas_control_api_token
+      # 受け口のトークン。ポータル → haas-control 専用の値で、ポータルが haas-tenant に使うトークンとは別。
+      # haas-control は Headscale と同じ網にあるので、haas-tenant の利用者向け・管理向けの経路を通るトークンは持たせない
+      USER_PORTAL_API_TOKEN_FILE: /run/secrets/haas_portal_control_user_token
+      ADMIN_PORTAL_API_TOKEN_FILE: /run/secrets/haas_portal_control_admin_token
+      # Headscale を同時に呼ぶ数の上限（全体）。応答は 4MiB まで読むので、mem_limit 128m に収まるよう既定の 16 より絞る
+      UPSTREAM_MAX_CONCURRENT: "4"
+    secrets: [haas_control_api_token, haas_portal_control_user_token, haas_portal_control_admin_token]
+    networks:
+      internal: {}
+      haas-tenant-edge:
+        # deploy/firewall.sh の HAAS_CONTROL_IP。haas-tedge の中でテナントへ接続を始めてよいのは Traefik とここだけ。
+        # テナントからここへの接続と、ここから haas-tedge の外への通信はファイアウォールが落とす
+        ipv4_address: 198.18.20.3
+    mem_limit: 128m
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD", "/usr/local/bin/haas-control", "healthcheck"]
+    depends_on:
+      haas-tenant: { condition: service_healthy }
+
+  haas-user-portal:
+    <<: *go
+    build:
+      context: ./services/portal
+      target: haas-user-portal
+    image: naas-haas-user-portal:local
+    environment:
+      PUBLIC_URL: ${HAAS_USER_PORTAL_URL:?}
+      TENANT_URL: http://haas-tenant:8080
+      TENANT_API_TOKEN_FILE: /run/secrets/haas_user_portal_api_token
+      # Headscale の操作（ユーザー、端末、認証キー、ACL、API キー）。トークンは haas-control 専用（TENANT_API_TOKEN と別の値）
+      CONTROL_URL: http://haas-control:8080
+      CONTROL_API_TOKEN_FILE: /run/secrets/haas_portal_control_user_token
+      OIDC_ISSUER: ${ID_URL:?}
+      OIDC_INTERNAL_URL: http://auth:8080
+      OIDC_CLIENT_ID: haas-user-portal
+      OIDC_CLIENT_SECRET_FILE: /run/secrets/oidc_haas_user_portal_secret
+      SESSION_KEY_FILE: /run/secrets/haas_user_portal_session_key
+      BASE_DOMAIN: ${HAAS_BASE_DOMAIN:?}
+      COOKIE_SECURE: ${COOKIE_SECURE:?}
+      SUPPORT_EMAIL: ${SUPPORT_EMAIL:-}
+      # 有効期限の日数は渡さない（portal は haas-tenant がインスタンスごとに返す値を表示する）
+    secrets: [haas_user_portal_api_token, haas_portal_control_user_token, oidc_haas_user_portal_secret, haas_user_portal_session_key]
+    networks: [internal, edge]
+    mem_limit: 128m
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD", "/app", "healthcheck"]
+    depends_on:
+      auth: { condition: service_healthy }
+      haas-tenant: { condition: service_healthy }
+      haas-control: { condition: service_healthy }
       traefik-config: { condition: service_completed_successfully }
 
 networks:
@@ -327,10 +512,13 @@ networks:
     external: true
   mail:
     external: true
+  haas-tenant-edge:
+    external: true
 
 volumes:
   mysql-data:
   provisioner-state:
+  haas-provisioner-state:
   edge-dynamic:
     external: true
 
@@ -352,3 +540,15 @@ secrets:
   admin_portal_session_key: { file: "${SECRETS_DIR}/admin_portal_session_key" }
   auth_master_key: { file: "${SECRETS_DIR}/auth_master_key" }
   bootstrap_admin_password: { file: "${SECRETS_DIR}/bootstrap_admin_password" }
+  # HaaS（deploy/gen-secrets.sh が作る）
+  db_haas_tenant_password: { file: "${SECRETS_DIR}/db_haas_tenant_password" }
+  db_haas_tenant_dsn: { file: "${SECRETS_DIR}/db_haas_tenant_dsn" }
+  haas_user_portal_api_token: { file: "${SECRETS_DIR}/haas_user_portal_api_token" }
+  haas_admin_portal_api_token: { file: "${SECRETS_DIR}/haas_admin_portal_api_token" }
+  haas_provisioner_api_token: { file: "${SECRETS_DIR}/haas_provisioner_api_token" }
+  haas_control_api_token: { file: "${SECRETS_DIR}/haas_control_api_token" }
+  haas_portal_control_user_token: { file: "${SECRETS_DIR}/haas_portal_control_user_token" }
+  haas_portal_control_admin_token: { file: "${SECRETS_DIR}/haas_portal_control_admin_token" }
+  haas_data_key: { file: "${SECRETS_DIR}/haas_data_key" }
+  oidc_haas_user_portal_secret: { file: "${SECRETS_DIR}/oidc_haas_user_portal_secret" }
+  haas_user_portal_session_key: { file: "${SECRETS_DIR}/haas_user_portal_session_key" }

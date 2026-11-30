@@ -1,5 +1,5 @@
 # 共有基盤の本番用（プロジェクト名 platform）。
-#   80    web（https へ転送）       443   websecure（利用者、ID 基盤、テナント）。IPv4 と IPv6
+#   80    web（https へ転送）       443   websecure（利用者、ID 基盤、テナント。HaaS の利用者ポータルと Headscale も）。IPv4 と IPv6
 #   8443  admin（管理者ポータル。ホストのファイアウォールで tailscale0 からだけ通す）。IPv4 だけ
 #   25    mailserver（PUBLIC_IP。バウンスの受け口）。IPv4 だけ
 services:

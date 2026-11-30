@@ -3,14 +3,29 @@
 <div class="admin">
   <aside class="side">
     <div class="side-head">
-      <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"></span><span class="brand-name">NaaS 管理</span></a>
+      <a class="brand" href="{{if eq .Product "haas"}}/haas/{{else}}/{{end}}"><span class="brand-mark" aria-hidden="true"></span><span class="brand-name">{{if eq .Product "haas"}}HaaS 管理{{else}}NaaS 管理{{end}}</span></a>
     </div>
+    {{- if .Products}}
+    <nav class="product-switch" aria-label="製品">
+      {{- range .Products}}
+      <a href="{{.Href}}" data-product="{{.Key}}"{{if .Current}} aria-current="true"{{end}}><span>{{.Label}}</span>{{with .Pending}}<span class="count mono" aria-label="承認待ち {{.}} 件">{{.}}</span>{{end}}</a>
+      {{- end}}
+    </nav>
+    {{- end}}
     <nav class="sidenav" aria-label="管理メニュー">
+    {{- if eq .Product "haas"}}
+      <a href="/haas/"{{if eq .Nav "haas-queue"}} aria-current="page"{{end}}><span>承認待ち</span>{{with .Counts}}{{with index . "pending"}}<span class="count mono">{{.}}</span>{{end}}{{end}}</a>
+      <a href="/haas/instances"{{if eq .Nav "haas-instances"}} aria-current="page"{{end}}><span>インスタンス</span></a>
+      <a href="/haas/jobs"{{if eq .Nav "haas-jobs"}} aria-current="page"{{end}}><span>順番待ち</span></a>
+      <a href="/users"{{if eq .Nav "users"}} aria-current="page"{{end}}><span>利用者</span></a>
+      <a href="/mail"{{if eq .Nav "mail"}} aria-current="page"{{end}}><span>メール</span></a>
+    {{- else}}
       <a href="/"{{if eq .Nav "queue"}} aria-current="page"{{end}}><span>承認待ち</span>{{with .Counts}}{{with index . "pending"}}<span class="count mono">{{.}}</span>{{end}}{{end}}</a>
       <a href="/instances"{{if eq .Nav "instances"}} aria-current="page"{{end}}><span>インスタンス</span></a>
       <a href="/users"{{if eq .Nav "users"}} aria-current="page"{{end}}><span>利用者</span></a>
       <a href="/plugins"{{if eq .Nav "plugins"}} aria-current="page"{{end}}><span>プラグイン</span></a>
       <a href="/mail"{{if eq .Nav "mail"}} aria-current="page"{{end}}><span>メール</span></a>
+    {{- end}}
     </nav>
     <div class="side-foot">
       <span class="side-user mono" title="{{.Viewer.Email}}">{{.Viewer.Email}}</span>

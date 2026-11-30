@@ -1,0 +1,115 @@
+{{define "content"}}{{$i := .Data.Instance}}{{$c := .Data.I}}
+<nav class="crumbs" aria-label="現在地"><a href="/haas/instances">{{template "icon-back"}}インスタンス</a></nav>
+<div class="inst-head">
+  <h1 class="inst-title">{{template "fqdn" $c}}</h1>
+  {{template "istatus" $c}}
+</div>
+
+{{if eq $i.Status "failed"}}
+<section class="phase phase-bad" data-testid="failed" data-job="{{$i.FailedJobType}}">
+  {{template "hops" $c}}
+  <p class="phase-text">{{if eq $i.FailedJobType "provision"}}構築に失敗しました。原因を確かめてから再試行してください。再試行すると構築をやり直します。{{else if eq $i.FailedJobType "reconfigure"}}設定の変更に失敗しました（元の設定には戻っていません）。原因を確かめてから再試行してください。再試行すると変更をやり直します。{{else if eq $i.FailedJobType "destroy"}}削除に失敗しました。Headscale はまだ消えていません。原因を確かめてから再試行してください。再試行すると削除をやり直します。{{else}}構築・変更・削除のいずれかに失敗しました。原因を確かめてから再試行してください。{{end}}</p>
+  {{if $i.LastError}}<pre class="errlog mono">{{$i.LastError}}</pre>{{end}}
+  <form method="post" action="/haas/instances/{{$i.ID}}/retry" class="actions">
+    {{template "csrf" .}}
+    <button type="submit" class="btn btn-primary">再試行する</button>
+  </form>
+</section>
+{{else if eq $i.Status "pending"}}
+<section class="phase">
+  {{template "hops" $c}}
+  {{template "approve-hint" .Data}}
+  <div class="phase-actions">
+    <form method="post" action="/haas/instances/{{$i.ID}}/approve">{{template "csrf" .}}<button type="submit" class="btn btn-primary"{{if .Data.Full}} aria-describedby="approve-hint"{{end}}>承認する</button></form>
+    <details class="reject">
+      <summary class="btn btn-secondary">却下する</summary>
+      <form method="post" action="/haas/instances/{{$i.ID}}/reject" class="form">
+        {{template "csrf" .}}
+        <div class="field">
+          <label for="reason">却下の理由</label>
+          <textarea id="reason" name="reason" rows="3" maxlength="500" required aria-describedby="reason-hint"></textarea>
+          <p class="hint" id="reason-hint">申請者へのメールにそのまま載ります</p>
+        </div>
+        <button type="submit" class="btn btn-danger">理由を送って却下する</button>
+      </form>
+    </details>
+  </div>
+</section>
+{{else if busy $i.Status}}
+<section class="phase">
+  {{template "hops" $c}}
+  {{template "queue-note" $c}}
+  <p class="phase-text">{{if eq $i.DeleteReason "expired"}}有効期限が切れたため、自動で削除しています。{{end}}{{if queued $c}}前の処理が終わるのを待っています。{{else}}処理中です。{{end}}この画面は 5 秒ごとに状態を確かめます。</p>
+  {{if $i.LastError}}<p class="phase-sub">前回のエラー</p><pre class="errlog mono">{{$i.LastError}}</pre>{{end}}
+</section>
+{{else if .Data.RolledBack}}
+<section class="phase phase-warn" data-testid="rolled-back">
+  <p class="phase-text">設定の変更に失敗したため、元の設定に戻しました。Headscale は変更前の設定で稼働しています。</p>
+  <p class="phase-sub">失敗の理由</p>
+  <pre class="errlog mono">{{$i.LastError}}</pre>
+</section>
+{{else if expiredDel $c}}
+<section class="phase phase-bad" data-testid="expired">
+  <p class="phase-text">有効期限（{{(expiry $c).Date}}）が切れたため、自動で削除されました。</p>
+</section>
+{{else if eq $i.Status "rejected"}}
+<section class="phase">
+  {{with $i.RejectReason}}<div class="quote"><p class="quote-label">却下の理由</p><p class="quote-body">{{.}}</p></div>{{end}}
+</section>
+{{end}}
+
+{{if showsExpiry $c}}{{template "expiry-panel" dict "I" $c "CSRF" .CSRF "Admin" true "Base" "/haas" "Noun" "Headscale"}}{{end}}
+
+<div class="cols">
+  <section class="panel">
+    <h2 class="panel-title">詳細</h2>
+    <dl class="props">
+      <div><dt>ID</dt><dd class="mono break">{{$i.ID}}</dd></div>
+      <div><dt>URL</dt><dd class="mono break">{{if $i.URL}}{{$i.URL}}{{else}}—{{end}}</dd></div>
+      <div><dt>所有者</dt><dd>{{$i.OwnerName}}<br><span class="mono muted">{{$i.OwnerEmail}}</span></dd></div>
+      <div><dt>Headscale の版</dt><dd class="mono">{{if $i.HeadscaleVersion}}{{$i.HeadscaleVersion}}{{else}}—{{end}}</dd></div>
+      <div><dt>イメージ</dt><dd class="mono break" data-testid="headscale-image">{{if $i.HeadscaleImage}}{{$i.HeadscaleImage}}{{else}}<span class="muted">—</span>{{end}}</dd></div>
+      {{with .Data.Summary}}<div><dt>ユーザーと端末</dt><dd data-testid="hs-summary">{{if .Known}}ユーザー <span class="mono">{{.Users}}</span>、端末 <span class="mono">{{.Nodes}}</span>（オンライン <span class="mono">{{.Online}}</span>）{{else if .OperatorKeyRejected}}<span class="exp-bad">運営用の接続が無効なため読めません</span>{{else}}<span class="muted">Headscale から読めませんでした</span>{{end}}</dd></div>{{end}}
+      <div><dt>申請日時</dt><dd class="mono">{{when $i.CreatedAt}}</dd></div>
+      <div><dt>更新日時</dt><dd class="mono">{{when $i.UpdatedAt}}</dd></div>
+      {{with $i.Note}}<div><dt>申請者からの連絡</dt><dd class="pre">{{.}}</dd></div>{{end}}
+      {{if and $i.LastError (ne $i.Status "failed") (not (busy $i.Status)) (not .Data.RolledBack)}}<div><dt>前回のエラー</dt><dd><pre class="errlog mono">{{$i.LastError}}</pre></dd></div>{{end}}
+    </dl>
+  </section>
+
+  <section class="panel">
+    <h2 class="panel-title">履歴</h2>
+    {{if .Data.Events}}
+    <ol class="events">
+      {{range .Data.Events}}
+      <li class="event">
+        <span class="event-time mono">{{when .CreatedAt}}</span>
+        <span class="event-body">
+          <span class="event-type">{{eventLabel .}}</span>
+          {{if .ActorRole}}<span class="event-actor">{{roleLabel .ActorRole}}</span>{{end}}
+          {{with eventDetail .Detail}}<span class="event-detail mono">{{.}}</span>{{end}}
+        </span>
+      </li>
+      {{end}}
+    </ol>
+    {{else}}<p class="muted">履歴はありません</p>{{end}}
+  </section>
+</div>
+
+{{if eq $i.Status "running"}}{{$rejected := false}}{{with .Data.Summary}}{{$rejected = .OperatorKeyRejected}}{{end}}
+<section class="panel{{if $rejected}} panel-warn{{end}} section-gap" data-testid="admin-repair">
+  <h2 class="panel-title">{{if $rejected}}運営用の接続が無効になっています{{else}}接続を直す{{end}}</h2>
+  <p class="panel-lead">{{if $rejected}}運営用の API キーを Headscale が受け付けていないため、利用者はタブを操作できません。{{else}}運営用の API キーが無効になったときに使います。{{end}}Headscale を作り直すと直ります。ユーザー、端末、キー、設定はそのまま残ります。</p>
+  <details class="reject">
+    <summary class="btn btn-secondary">接続を直す</summary>
+    <form method="post" action="/haas/instances/{{$i.ID}}/repair" class="form">
+      {{template "csrf" .}}
+      <p class="hint">作り直しには数十秒かかり、そのあいだ利用者は操作できません。</p>
+      <button type="submit" class="btn btn-primary" data-testid="repair">作り直して接続を直す</button>
+    </form>
+  </details>
+</section>
+{{end}}
+
+{{template "haas-delete-panel" .}}
+{{end}}

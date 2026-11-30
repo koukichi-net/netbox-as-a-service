@@ -1,7 +1,7 @@
 {{define "shell"}}
 <header class="topbar">
   <div class="topbar-in">
-    <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"></span><span class="brand-name"><span class="brand-long">NetBox as a Service</span><span class="brand-short">NaaS</span></span></a>
+    <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"></span><span class="brand-name"><span class="brand-long">{{.Brand.Name}}</span><span class="brand-short">{{.Brand.Short}}</span></span></a>
     <nav class="topnav" aria-label="メイン">
       {{if .Viewer}}
         <a href="/instances"{{if eq .Nav "instances"}} aria-current="page"{{end}}>インスタンス</a>
@@ -20,7 +20,7 @@
 </main>
 <footer class="footer">
   <div class="footer-in">
-    <span>NetBox as a Service</span>
+    <span>{{.Brand.Name}}</span>
     {{if .Support}}<span>お問い合わせ <a href="mailto:{{.Support}}" class="mono">{{.Support}}</a></span>{{end}}
   </div>
 </footer>

@@ -1,0 +1,22 @@
+{{define "subject"}}Headscale の有効期限が近づいています（{{.headscale_id}}）{{end}}
+{{.name}} 様
+
+Headscale「{{.headscale_id}}」の有効期限が近づいています。
+
+有効期限：
+{{.expires_at}}（残り {{.days_left}} 日）
+
+Headscale の URL：
+{{.url}}
+
+引き続きお使いになる場合は、ポータルから延長してください。1 回の延長で、今の有効期限に {{.extend_days}} 日が加わります。
+
+ポータル：
+{{.portal_url}}
+
+延長しないまま有効期限の日を迎えると、Headscale と保存されているデータはすべて削除されます。削除したものは元に戻せません。
+残したい設定ファイルや ACL があれば、期限までにポータルから書き出しておいてください。
+
+--
+Headscale as a Service
+このメールは送信専用です。返信いただいてもお答えできません。

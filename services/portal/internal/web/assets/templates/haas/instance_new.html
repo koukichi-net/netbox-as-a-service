@@ -1,0 +1,74 @@
+{{define "content"}}
+<nav class="crumbs" aria-label="現在地"><a href="/instances">{{template "icon-back"}}インスタンス</a></nav>
+<div class="page-head">
+  <h1 class="page-title">Headscale を申請する</h1>
+</div>
+
+<div class="new-layout">
+<div>
+{{template "form-message" .}}
+<form method="post" action="/instances/new" class="form form-wide" novalidate>
+  {{template "csrf" .}}
+
+  <section class="panel">
+    <div class="field">
+      <label for="headscale_id">Headscale ID</label>
+      <input id="headscale_id" name="headscale_id" type="text" class="mono input-id" required minlength="3" maxlength="30"
+        autocomplete="off" autocapitalize="off" spellcheck="false" inputmode="url" pattern="[a-z0-9]+(-[a-z0-9]+)*"
+        value="{{.Form.Get "headscale_id"}}" data-check-url="/api/headscale-ids/"
+        aria-describedby="headscale_id-preview headscale_id-hint{{if .Form.Err "headscale_id"}} headscale_id-error{{end}}"{{if .Form.Err "headscale_id"}} aria-invalid="true"{{end}}>
+      <p class="id-preview" id="headscale_id-preview"><span class="fqdn"><span class="fqdn-id" data-preview-id data-placeholder="&lt;ID&gt;">{{with .Form.Get "headscale_id"}}{{.}}{{else}}&lt;ID&gt;{{end}}</span><span class="fqdn-dom">.{{.BaseDomain}}</span></span></p>
+      <p class="id-check" id="headscale_id-check" role="status" aria-live="polite" data-state="idle"
+        data-msg-checking="確かめています"
+        data-msg-available="使えます"
+        data-msg-invalid_format="小文字の英数字とハイフンで 3〜30 文字にしてください。先頭と末尾は英数字で、ハイフンは続けられません"
+        data-msg-reserved="この名前はサービスで使うため予約されています。別の名前にしてください"
+        data-msg-taken="この Headscale ID はすでに使われています"
+        data-msg-error="空きを確かめられませんでした。もう一度お試しください"
+        data-msg-unauthenticated="ログインが切れました。ログインし直してください"><span class="led" aria-hidden="true"></span><span data-check-text></span><button type="button" class="id-check-action" data-check-retry>もう一度確かめる</button><a class="id-check-action" href="/login?next=/instances/new" data-check-login>ログインし直す</a></p>
+      {{with .Form.Err "headscale_id"}}<p class="field-error" id="headscale_id-error">{{.}}</p>{{end}}
+      <p class="hint" id="headscale_id-hint">ホスト名になります。小文字の英数字とハイフンで 3〜30 文字。あとから変えられません。</p>
+    </div>
+  </section>
+
+  <section class="panel">
+    <div class="field">
+      <label for="config_yaml">設定ファイルを取り込む <span class="legend-sub">任意</span></label>
+      <textarea id="config_yaml" name="config_yaml" rows="8" class="mono" spellcheck="false" autocomplete="off"
+        aria-describedby="config_yaml-hint{{if .Form.Err "config_yaml"}} config_yaml-error{{end}}"{{if .Form.Err "config_yaml"}} aria-invalid="true"{{end}}>{{.Form.Get "config_yaml"}}</textarea>
+      {{with .Form.Err "config_yaml"}}<p class="field-error" id="config_yaml-error">{{.}}</p>{{end}}
+      <p class="hint" id="config_yaml-hint">使っている Headscale の <span class="mono">config.yaml</span> を貼り付けると、DNS や OIDC などの設定を引き継げます。サービスで決めている値（待ち受けや TLS など）は取り込みません。ACL は稼働後に ACL のタブで設定します。</p>
+      <div class="actions actions-tight"><button type="submit" name="action" value="preview" class="btn btn-secondary">取り込む内容を確かめる</button></div>
+    </div>
+    {{with .Data.Preview}}{{template "import-preview" dict "P" . "Before" "既定" "Empty" "既定と同じ設定です。取り込んでも変わる項目はありません。"}}
+    {{if .HasSecret}}<p class="hint" data-testid="secret-note">OIDC は無効の状態で取り込みます（クライアントシークレットは取り込みません）。稼働したあと、OIDC のタブでシークレットを入力して有効にしてください。</p>{{end}}
+    <p class="hint">申請すると、この内容で構築します。</p>{{end}}
+  </section>
+
+  <section class="panel">
+    <div class="field">
+      <label for="note">運営への連絡 <span class="legend-sub">任意</span></label>
+      <textarea id="note" name="note" rows="3" maxlength="500" aria-describedby="note-hint{{if .Form.Err "note"}} note-error{{end}}"{{if .Form.Err "note"}} aria-invalid="true"{{end}}>{{.Form.Get "note"}}</textarea>
+      <p class="hint" id="note-hint">用途など、承認の参考になることがあれば書いてください。500 文字まで。</p>
+      {{with .Form.Err "note"}}<p class="field-error" id="note-error">{{.}}</p>{{end}}
+    </div>
+  </section>
+
+  <div class="actions actions-end">
+    <a class="btn btn-quiet" href="/instances">キャンセル</a>
+    <button type="submit" name="action" value="create" class="btn btn-primary">申請する</button>
+  </div>
+</form>
+</div>
+<aside class="aside" aria-label="申請のあと">
+  <h2 class="aside-title">申請のあと</h2>
+  <ol class="aside-steps">
+    <li>運営が申請の内容を確認します</li>
+    <li>承認されると構築が始まります。数分かかります</li>
+    <li>使えるようになったら、メールでお知らせします。ユーザーと認証キーは、インスタンスの画面で作ります</li>
+  </ol>
+  <p class="aside-note">Headscale には有効期限があります。期限が近づいたらメールでお知らせし、インスタンスの画面から延長できます。</p>
+  <p class="aside-note">却下された場合は、理由をメールでお知らせします。</p>
+</aside>
+</div>
+{{end}}

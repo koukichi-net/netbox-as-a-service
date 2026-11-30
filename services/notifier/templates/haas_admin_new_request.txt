@@ -1,0 +1,13 @@
+{{define "subject"}}新しい Headscale の申請があります（{{.headscale_id}}）{{end}}
+新しい Headscale の作成の申請が届きました。
+
+Headscale ID：{{.headscale_id}}
+申請者：{{.requester_email}}
+
+次の管理画面で内容を確認し、承認するか却下してください。
+
+{{.admin_url}}
+
+--
+Headscale as a Service
+このメールは送信専用です。返信いただいてもお答えできません。

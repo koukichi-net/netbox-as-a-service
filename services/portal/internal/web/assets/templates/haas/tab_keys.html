@@ -1,0 +1,76 @@
+{{define "content"}}{{$i := .Data.Instance}}
+{{template "inst-header" .}}
+{{if .Data.Unavailable}}{{template "hs-unavailable" .}}{{else}}
+{{template "created-key" .}}
+{{if .Data.ListFailed}}<div class="notice notice-bad" role="alert" data-testid="list-failed"><span class="led led-bad" aria-hidden="true"></span><div>キーは作りましたが、一覧を読めませんでした。上のキーを控えてから、しばらくして画面を開き直してください。</div></div>{{end}}
+
+<section class="panel">
+  <h2 class="panel-title">認証キーを作る</h2>
+  <p class="panel-lead">このキーを使うと、端末をユーザーのものとして登録できます（事前認証キー）。</p>
+  {{if eq .Form.Name "create"}}{{template "form-message" .}}{{end}}
+  <form method="post" action="/instances/{{$i.ID}}/keys" class="form form-grid" novalidate>
+    {{template "csrf" .}}
+    <div class="field">
+      <label for="user_id">ユーザー</label>
+      <select id="user_id" name="user_id"{{if .Form.Err "user_id"}} aria-invalid="true" aria-describedby="user_id-error"{{end}}>
+        <option value="">なし（タグだけで登録する）</option>
+        {{range .Data.Users}}<option value="{{.ID}}"{{if eq (print .ID) ($.Form.Get "user_id")}} selected{{end}}>{{.Name}}</option>{{end}}
+      </select>
+      {{with .Form.Err "user_id"}}<p class="field-error" id="user_id-error">{{.}}</p>{{end}}
+      {{if not .Data.Users}}<p class="hint">ユーザーがまだいません。<a href="/instances/{{$i.ID}}/users">ユーザー</a>のタブで作れます。</p>{{end}}
+    </div>
+    <div class="field">
+      <label for="expiration">期限</label>
+      <select id="expiration" name="expiration"{{if .Form.Err "expiration"}} aria-invalid="true" aria-describedby="expiration-error"{{end}}>
+        {{range .Data.Expiries}}<option value="{{.Value}}"{{if eq .Value ($.Form.Get "expiration")}} selected{{end}}>{{.Label}}</option>{{end}}
+      </select>
+      {{with .Form.Err "expiration"}}<p class="field-error" id="expiration-error">{{.}}</p>{{end}}
+    </div>
+    <div class="field field-wide">
+      <label for="tags">タグ <span class="legend-sub">任意・空白かカンマで区切る</span></label>
+      <input id="tags" name="tags" type="text" class="mono" autocomplete="off" autocapitalize="off" spellcheck="false"
+        value="{{.Form.Get "tags"}}" placeholder="tag:server" aria-describedby="tags-hint{{if .Form.Err "tags"}} tags-error{{end}}"{{if .Form.Err "tags"}} aria-invalid="true"{{end}}>
+      {{with .Form.Err "tags"}}<p class="field-error" id="tags-error">{{.}}</p>{{end}}
+      <p class="hint" id="tags-hint">このキーで登録した端末にタグが付きます。タグは、先に ACL の <span class="mono">tagOwners</span> に書いておく必要があります。</p>
+    </div>
+    <div class="field field-wide">
+      <div class="plugins plugins-2">
+        <label class="plugin">
+          <input type="checkbox" name="reusable" value="on"{{if .Form.Has "reusable" "on"}} checked{{end}}>
+          <span class="plugin-body"><span class="plugin-name">使い回す</span><span class="plugin-sum">期限までに、何台の端末でも登録できます。外すと 1 台だけです。</span></span>
+        </label>
+        <label class="plugin">
+          <input type="checkbox" name="ephemeral" value="on"{{if .Form.Has "ephemeral" "on"}} checked{{end}}>
+          <span class="plugin-body"><span class="plugin-name">一時的な端末にする</span><span class="plugin-sum">しばらくつながらないと、端末を自動で消します。コンテナなどに向きます。</span></span>
+        </label>
+      </div>
+    </div>
+    <div class="actions"><button type="submit" class="btn btn-secondary">{{template "icon-plus"}}キーを作る</button></div>
+  </form>
+</section>
+
+{{if .Data.Keys}}
+<div class="table-wrap section-gap">
+<table class="table table-stack" data-testid="keys">
+  <thead><tr><th scope="col">状態</th><th scope="col">ID</th><th scope="col">ユーザー</th><th scope="col">種類</th><th scope="col">タグ</th><th scope="col">期限</th><th scope="col">作成</th></tr></thead>
+  <tbody>
+  {{range .Data.Keys}}
+  <tr{{if ne .State.Tone "ok"}} class="is-dim"{{end}}>
+    <td data-label="状態" class="nowrap">{{template "led-label" dict "Tone" .State.Tone "Label" .State.Label}}</td>
+    <td data-label="ID"><a class="rowlink mono" href="/instances/{{$i.ID}}/keys/{{.ID}}">{{.ID}}</a></td>
+    <td data-label="ユーザー" class="mono">{{with .User}}{{.Name}}{{else}}<span class="muted">—</span>{{end}}</td>
+    <td data-label="種類" class="nowrap">{{if .Reusable}}使い回し{{else}}1 回{{end}}{{if .Ephemeral}}・一時的{{end}}</td>
+    <td data-label="タグ">{{template "tags" .Tags}}</td>
+    <td data-label="期限" class="mono nowrap">{{.Expiry}}</td>
+    <td data-label="作成" class="mono nowrap">{{date .CreatedAt}}</td>
+  </tr>
+  {{end}}
+  </tbody>
+</table>
+</div>
+<p class="hint">キーの本体は作ったときにしか表示できません。なくした場合は、新しく作ってください。</p>
+{{else}}
+<section class="empty section-gap"><h2 class="empty-title">まだ認証キーはありません</h2></section>
+{{end}}
+{{end}}
+{{end}}

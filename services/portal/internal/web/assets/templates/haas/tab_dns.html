@@ -1,0 +1,72 @@
+{{define "content"}}{{$i := .Data.Instance}}
+{{template "inst-header" .}}
+
+<div class="notice notice-warn" role="note"><span class="led led-wait" aria-hidden="true"></span><div>保存すると、Headscale を再起動して反映します。数十秒かかり、そのあいだはほかのタブを開けません。</div></div>
+
+{{if eq .Form.Name "dns"}}{{template "form-message" .}}{{end}}
+<form method="post" action="/instances/{{$i.ID}}/dns" class="form form-wide" novalidate>
+  {{template "csrf" .}}
+
+  <section class="panel">
+    <h2 class="panel-title">MagicDNS</h2>
+    <div class="plugins plugins-compact">
+      <label class="plugin">
+        <input type="checkbox" name="magic_dns" value="on"{{if .Form.Has "magic_dns" "on"}} checked{{end}}>
+        <span class="plugin-body"><span class="plugin-name">MagicDNS を使う</span><span class="plugin-sum">端末どうしを IP アドレスではなく <span class="mono">&lt;端末の名前&gt;.&lt;ベースドメイン&gt;</span> の名前で呼べるようにします。</span></span>
+      </label>
+    </div>
+    <div class="field field-gap">
+      <label for="base_domain">ベースドメイン</label>
+      <input id="base_domain" name="base_domain" type="text" class="mono" required maxlength="253" autocomplete="off" autocapitalize="off" spellcheck="false"
+        value="{{.Form.Get "base_domain"}}" aria-describedby="base_domain-hint{{if .Form.Err "base_domain"}} base_domain-error{{end}}"{{if .Form.Err "base_domain"}} aria-invalid="true"{{end}}>
+      {{with .Form.Err "base_domain"}}<p class="field-error" id="base_domain-error">{{.}}</p>{{end}}
+      <p class="hint" id="base_domain-hint">既定は <span class="mono">{{.Data.DefaultBase}}</span> です。Headscale の URL のホスト名（<span class="mono">{{$i.FQDN}}</span>）と同じ名前にも、その親や子のドメインにもできません。</p>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2 class="panel-title">ネームサーバー</h2>
+    <div class="field">
+      <label for="nameservers">ネームサーバー <span class="legend-sub">1 行に 1 つ</span></label>
+      <textarea id="nameservers" name="nameservers" rows="3" class="mono" spellcheck="false"
+        aria-describedby="nameservers-hint{{if .Form.Err "nameservers"}} nameservers-error{{end}}"{{if .Form.Err "nameservers"}} aria-invalid="true"{{end}}>{{.Form.Get "nameservers"}}</textarea>
+      {{with .Form.Err "nameservers"}}<p class="field-error" id="nameservers-error">{{.}}</p>{{end}}
+      <p class="hint" id="nameservers-hint">IP アドレスか、DNS over HTTPS の URL を書きます。</p>
+    </div>
+    <div class="plugins plugins-compact field-gap">
+      <label class="plugin">
+        <input type="checkbox" name="override_local_dns" value="on"{{if .Form.Has "override_local_dns" "on"}} checked{{end}}>
+        <span class="plugin-body"><span class="plugin-name">端末の DNS 設定を上書きする</span><span class="plugin-sum">端末がもともと使っているネームサーバーの代わりに、上のネームサーバーを使わせます。</span></span>
+      </label>
+    </div>
+    <div class="field field-gap">
+      <label for="split">分割 DNS <span class="legend-sub">任意・1 行に「ドメイン ネームサーバー」</span></label>
+      <textarea id="split" name="split" rows="3" class="mono" spellcheck="false" placeholder="corp.example.com 10.0.0.53"
+        aria-describedby="split-hint{{if .Form.Err "split"}} split-error{{end}}"{{if .Form.Err "split"}} aria-invalid="true"{{end}}>{{.Form.Get "split"}}</textarea>
+      {{with .Form.Err "split"}}<p class="field-error" id="split-error">{{.}}</p>{{end}}
+      <p class="hint" id="split-hint">そのドメインの名前だけを、指定したネームサーバーで引きます。ネームサーバーは空白で区切って複数書けます。</p>
+    </div>
+    <div class="field field-gap">
+      <label for="search_domains">検索ドメイン <span class="legend-sub">任意・1 行に 1 つ</span></label>
+      <textarea id="search_domains" name="search_domains" rows="2" class="mono" spellcheck="false"{{if .Form.Err "search_domains"}} aria-invalid="true" aria-describedby="search_domains-error"{{end}}>{{.Form.Get "search_domains"}}</textarea>
+      {{with .Form.Err "search_domains"}}<p class="field-error" id="search_domains-error">{{.}}</p>{{end}}
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2 class="panel-title">追加のレコード</h2>
+    <div class="field">
+      <label for="extra_records">レコード <span class="legend-sub">任意・1 行に「名前 種類 値」</span></label>
+      <textarea id="extra_records" name="extra_records" rows="4" class="mono" spellcheck="false" placeholder="nas.{{.Data.SavedBase}} A 100.64.0.5"
+        aria-describedby="extra_records-hint{{if .Form.Err "extra_records"}} extra_records-error{{end}}"{{if .Form.Err "extra_records"}} aria-invalid="true"{{end}}>{{.Form.Get "extra_records"}}</textarea>
+      {{with .Form.Err "extra_records"}}<p class="field-error" id="extra_records-error">{{.}}</p>{{end}}
+      <p class="hint" id="extra_records-hint">MagicDNS で引ける名前を足します。種類は A（IPv4）か AAAA（IPv6）です。500 件まで。</p>
+    </div>
+  </section>
+
+  <div class="actions actions-end">
+    <a class="btn btn-quiet" href="/instances/{{$i.ID}}/dns">元に戻す</a>
+    <button type="submit" class="btn btn-primary">保存して再起動する</button>
+  </div>
+</form>
+{{end}}

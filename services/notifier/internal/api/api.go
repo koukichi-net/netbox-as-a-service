@@ -34,11 +34,22 @@ type Server struct {
 	Token string
 	// ReadOnlyToken は一覧の取得だけができるトークン（READONLY_API_TOKEN。省略可）
 	ReadOnlyToken string
-	// URLs は data の URL に許すホストとスキーム（ALLOWED_URL_HOSTS、REQUIRE_HTTPS_URLS）
+	// URLs は data の URL に許すホストとスキーム（ALLOWED_URL_HOSTS、REQUIRE_HTTPS_URLS）。NaaS と auth のテンプレートに使う
 	URLs *validate.URLPolicy
-	Log  *slog.Logger
+	// HaaSURLs は HaaS のテンプレート（haas_*）に使う（HAAS_ALLOWED_URL_HOSTS）。nil ならどの URL も通さない
+	HaaSURLs *validate.URLPolicy
+	Log      *slog.Logger
 	// Wake は新しいメッセージを積んだことをワーカーに知らせる（省略可）
 	Wake chan<- struct{}
+}
+
+// urlPolicy はテンプレートの製品の URL の許可リストを返す。HaaS のホスト（利用者が設定した OIDC の発行元へ
+// 転送しうるテナントの Headscale など）を、NaaS と auth のメールのリンク先として通さないため、製品ごとに分ける
+func (s *Server) urlPolicy(template string) *validate.URLPolicy {
+	if render.ProductOf(template) == render.ProductHaaS {
+		return s.HaaSURLs
+	}
+	return s.URLs
 }
 
 // maxPage は page の上限。OFFSET が桁あふれしないようにする
@@ -120,7 +131,7 @@ func (s *Server) createMessage(w http.ResponseWriter, r *http.Request) {
 		fields["template"] = "必須です"
 	} else {
 		var errs map[string]string
-		data, errs = render.Validate(req.Template, req.Data, s.URLs)
+		data, errs = render.Validate(req.Template, req.Data, s.urlPolicy(req.Template))
 		for k, v := range errs {
 			fields[k] = v
 		}

@@ -1,0 +1,42 @@
+{{define "content"}}
+<div class="page-head">
+  <h1 class="page-title">インスタンス <span class="page-count mono">{{.Data.Total}}</span></h1>
+</div>
+<form method="get" action="/haas/instances" class="filters" role="search">
+  <div class="field field-inline">
+    <label for="q">検索</label>
+    <input id="q" name="q" type="search" value="{{.Data.Q}}" placeholder="ID、メールアドレス">
+  </div>
+  <div class="field field-inline">
+    <label for="status">状態</label>
+    <select id="status" name="status">
+      <option value="">削除済み以外</option>
+      {{range .Data.Statuses}}<option value="{{.}}"{{if eq . $.Data.Status}} selected{{end}}>{{(status .).Label}}</option>{{end}}
+    </select>
+  </div>
+  <button type="submit" class="btn btn-secondary">絞り込む</button>
+</form>
+
+{{if .Data.Items}}
+<div class="table-wrap">
+<table class="table">
+  <thead><tr><th scope="col">状態</th><th scope="col">ホスト名</th><th scope="col">所有者</th><th scope="col">版</th><th scope="col">有効期限</th><th scope="col">更新</th></tr></thead>
+  <tbody>
+  {{range .Data.Items}}{{$c := .Instance}}
+  <tr>
+    <td class="nowrap">{{template "istatus" $c}}</td>
+    <td><a class="rowlink" href="/haas/instances/{{.ID}}">{{template "fqdn" $c}}</a></td>
+    <td><span class="cell-2"><span>{{.OwnerName}}</span><span class="mono muted">{{.OwnerEmail}}</span></span></td>
+    <td class="mono">{{if .HeadscaleVersion}}{{.HeadscaleVersion}}{{else}}<span class="muted">—</span>{{end}}</td>
+    <td class="nowrap">{{if showsExpiry $c}}{{$e := expiry $c}}<span class="cell-2"><span class="mono">{{date $e.At}}</span>{{if $e.Tone}}<span class="small exp-left exp-{{$e.Tone}}">{{template "days-left" $e}}</span>{{end}}</span>{{else}}<span class="muted">—</span>{{end}}</td>
+    <td class="mono nowrap">{{when .UpdatedAt}}</td>
+  </tr>
+  {{end}}
+  </tbody>
+</table>
+</div>
+{{template "pager" .Data.Pager}}
+{{else}}
+<section class="empty"><h2 class="empty-title">該当するインスタンスはありません</h2></section>
+{{end}}
+{{end}}

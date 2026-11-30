@@ -1,4 +1,5 @@
-// 画面の小さな動き：状態の取り直し、netbox_id の空き確認、削除の確認。
+// 画面の小さな動き：状態の取り直し、ID（netbox_id、headscale_id）の空き確認、削除の確認、
+// 作ったキーを見せた画面の URL の置き換え、コピー、タブの位置。
 (function () {
   "use strict";
 
@@ -51,12 +52,13 @@
   }
 
   // 申請画面：入力に合わせてホスト名を表示し、規則と空きを確かめる。
+  // 対象は data-check-url を持つ入力欄（NaaS は netbox_id、HaaS は headscale_id）。結果は「<id>-check」に出す。
   var ID_RE = /^[a-z0-9]+(-[a-z0-9]+)*$/;
-  function setupNetboxID() {
-    var input = document.getElementById("netbox_id");
+  function setupIDCheck() {
+    var input = document.querySelector("input[data-check-url]");
     if (!input) return;
     var preview = document.querySelector("[data-preview-id]");
-    var check = document.getElementById("netbox_id-check");
+    var check = document.getElementById(input.id + "-check");
     var text = check.querySelector("[data-check-text]");
     var retry = check.querySelector("[data-check-retry]");
     var base = input.getAttribute("data-check-url");
@@ -129,6 +131,50 @@
     });
   }
 
+  // 作ったキーを一度だけ見せた画面（POST の応答）は、アドレスバーを一覧の URL に置き換える。
+  // 読み直したときに同じ POST を送り直さず、キーの無い画面を開くようにする。
+  function setupReplaceURL() {
+    var url = document.body.getAttribute("data-replace-url");
+    if (url && window.history && history.replaceState) history.replaceState(null, "", url);
+  }
+
+  // コピーのボタン：data-copy に書いた id の要素の文字をクリップボードに入れる。
+  function setupCopy() {
+    var buttons = document.querySelectorAll("button[data-copy]");
+    Array.prototype.forEach.call(buttons, function (btn) {
+      var target = document.getElementById(btn.getAttribute("data-copy"));
+      if (!target || !navigator.clipboard) { btn.hidden = true; return; }
+      btn.hidden = false;
+      var label = btn.textContent;
+      btn.addEventListener("click", function () {
+        navigator.clipboard.writeText(target.textContent.trim()).then(function () {
+          btn.textContent = btn.getAttribute("data-copied") || label;
+          setTimeout(function () { btn.textContent = label; }, 2000);
+        }, function () {});
+      });
+    });
+  }
+
+  // 横に並べたタブが画面に収まらないとき、いまのタブが見える位置まで送り、
+  // 隠れている側があることを端の薄い影で見せる（.tabs-wrap に has-before・has-after を付ける）。
+  function setupTabs() {
+    var nav = document.querySelector(".tabs");
+    if (!nav) return;
+    var wrap = nav.parentNode;
+    var cur = nav.querySelector('[aria-current="page"]');
+    if (cur && nav.scrollWidth > nav.clientWidth) {
+      nav.scrollLeft = Math.max(0, cur.offsetLeft - (nav.clientWidth - cur.offsetWidth) / 2);
+    }
+    function edges() {
+      var more = nav.scrollWidth - nav.clientWidth;
+      wrap.classList.toggle("has-before", more > 1 && nav.scrollLeft > 1);
+      wrap.classList.toggle("has-after", more > 1 && nav.scrollLeft < more - 1);
+    }
+    nav.addEventListener("scroll", edges, { passive: true });
+    window.addEventListener("resize", edges);
+    edges();
+  }
+
   // 送信ボタンの二度押しを防ぐ。
   function setupSubmitOnce() {
     document.addEventListener("submit", function (e) {
@@ -141,9 +187,12 @@
   }
 
   document.addEventListener("DOMContentLoaded", function () {
+    setupReplaceURL();
     startPolling();
-    setupNetboxID();
+    setupIDCheck();
     setupConfirm();
+    setupCopy();
+    setupTabs();
     setupSubmitOnce();
   });
 })();

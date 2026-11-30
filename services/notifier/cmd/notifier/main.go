@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/mail"
 	"os"
 	"os/signal"
 	"syscall"
@@ -36,6 +37,9 @@ func run(log *slog.Logger) error {
 	cfg, err := config.Load()
 	if err != nil {
 		return err
+	}
+	for _, w := range cfg.Warnings {
+		log.Warn(w)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -80,6 +84,7 @@ func run(log *slog.Logger) error {
 			return mailer.Send(ctx, smtpCfg, from, to, msg)
 		},
 		From:         cfg.MailFrom,
+		ProductFrom:  map[render.Product]*mail.Address{render.ProductHaaS: cfg.HaaSMailFrom},
 		EnvelopeFrom: cfg.MailEnvelopeFrom,
 		Retry:        cfg.RetryIntervals,
 		Poll:         cfg.PollInterval,
@@ -104,7 +109,7 @@ func run(log *slog.Logger) error {
 		Addr: cfg.ListenAddr,
 		Handler: (&api.Server{
 			Store: st, Renderer: rnd, Token: cfg.InternalAPIToken, ReadOnlyToken: cfg.ReadOnlyAPIToken,
-			URLs: cfg.URLPolicy, Log: log.With("component", "api"), Wake: wake,
+			URLs: cfg.URLPolicy, HaaSURLs: cfg.HaaSURLPolicy, Log: log.With("component", "api"), Wake: wake,
 		}).Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,

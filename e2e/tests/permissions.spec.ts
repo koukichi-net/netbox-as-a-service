@@ -197,8 +197,9 @@ test("アカウントの画面でパスワードを変えられる", async ({ pa
   const old = { ...a };
   await changePassword(page, a, `changed-${rand(10)}`);
   await shoot(page, "auth-account");
-  // アカウントの画面から利用者ポータルに戻れる（clients.yaml の home_url）
-  await page.getByTestId("home-link").click();
+  // アカウントの画面から利用者ポータルに戻れる（clients.yaml の home_url）。
+  // HaaS を足したので「戻る」は NaaS と HaaS の 2 つ並ぶ。NaaS の利用者ポータルへのものを押す
+  await page.locator(`[data-testid="home-link"][href="${USER_URL}/"]`).click();
   await expect(page).toHaveURL(new RegExp(`^${USER_URL}/`));
   await page.goto(`${USER_URL}/instances`);
   await logout(page);

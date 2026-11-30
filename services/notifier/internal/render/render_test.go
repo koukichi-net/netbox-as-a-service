@@ -12,7 +12,8 @@ import (
 
 // testURLs は見本の URL のホストを許すポリシー。
 var testURLs = func() *validate.URLPolicy {
-	hosts, err := validate.ParseHostPatterns("naas.example.com,naas.example.com:8443,*.naas.example.com,id.example.com")
+	hosts, err := validate.ParseHostPatterns("naas.example.com,naas.example.com:8443,*.naas.example.com,id.example.com," +
+		"haas.example.com,*.haas.example.com")
 	if err != nil {
 		panic(err)
 	}
@@ -43,6 +44,18 @@ func sampleData() map[string]map[string]any {
 		},
 		"instance_extended": {"name": "山田 太郎", "netbox_id": "lab-01", "expires_at": "2027年2月26日"},
 		"instance_expired":  {"name": "山田 太郎", "netbox_id": "lab-01"},
+
+		"haas_request_received":  {"name": "山田 太郎", "headscale_id": "acme-vpn", "fqdn": "acme-vpn.haas.example.com"},
+		"haas_admin_new_request": {"headscale_id": "acme-vpn", "requester_email": "taro@example.com", "admin_url": "https://naas.example.com:8443/haas/instances/01J"},
+		"haas_request_rejected":  {"name": "山田 太郎", "headscale_id": "acme-vpn", "reason": "用途を教えてください。\n再申請をお待ちしています。"},
+		"haas_instance_ready":    {"name": "山田 太郎", "headscale_id": "acme-vpn", "url": "https://acme-vpn.haas.example.com"},
+		"haas_instance_deleted":  {"name": "山田 太郎", "headscale_id": "acme-vpn"},
+		"haas_instance_expiring": {
+			"name": "山田 太郎", "headscale_id": "acme-vpn", "url": "https://acme-vpn.haas.example.com",
+			"expires_at": "2027年1月27日", "days_left": float64(10), "portal_url": "https://haas.example.com/instances/01J",
+		},
+		"haas_instance_extended": {"name": "山田 太郎", "headscale_id": "acme-vpn", "expires_at": "2027年2月26日"},
+		"haas_instance_expired":  {"name": "山田 太郎", "headscale_id": "acme-vpn"},
 	}
 }
 
@@ -52,8 +65,8 @@ func TestAllTemplatesRender(t *testing.T) {
 		t.Fatal(err)
 	}
 	samples := sampleData()
-	if len(samples) != len(Specs) || len(Specs) != 12 {
-		t.Fatalf("テンプレートは 12 種のはず: specs=%d samples=%d", len(Specs), len(samples))
+	if len(samples) != len(Specs) || len(Specs) != 20 {
+		t.Fatalf("テンプレートは 20 種（NaaS と auth の 12 種、HaaS の 8 種）のはず: specs=%d samples=%d", len(Specs), len(samples))
 	}
 	dump := os.Getenv("RENDER_DUMP_DIR") // 目視の確認用に書き出す
 	for _, name := range Names() {
@@ -382,6 +395,108 @@ func TestBrandName(t *testing.T) {
 	}
 	if strings.Contains(out.HTML, "iikanzi ID") || !strings.Contains(out.HTML, DefaultBrand) {
 		t.Error("instance_deleted のサービス名は変えられない")
+	}
+}
+
+func TestProductOf(t *testing.T) {
+	for name, want := range map[string]Product{
+		"instance_ready": ProductNaaS, "verify_email": ProductNaaS, "haas_instance_ready": ProductHaaS, "haas_admin_new_request": ProductHaaS,
+	} {
+		if got := ProductOf(name); got != want {
+			t.Errorf("%s: %q", name, got)
+		}
+	}
+	if BrandOf("instance_ready") != DefaultBrand || BrandOf("haas_instance_ready") != HaaSBrand {
+		t.Fatal("BrandOf")
+	}
+}
+
+// HaaS のテンプレートは、件名・本文・外枠のどこにも NetBox を出さず、サービス名は Headscale as a Service にする
+func TestHaaSTemplatesBrand(t *testing.T) {
+	r, _ := New()
+	n := 0
+	for _, name := range Names() {
+		if ProductOf(name) != ProductHaaS {
+			continue
+		}
+		n++
+		// NaaS の同名のテンプレートがあり、項目は netbox_id を headscale_id にして admin_* を除いたもの
+		naas := strings.TrimPrefix(name, HaaSPrefix)
+		var want []string
+		for _, f := range Specs[naas] {
+			switch f.Name {
+			case "admin_username", "admin_password":
+				continue
+			case "netbox_id":
+				want = append(want, "headscale_id")
+			default:
+				want = append(want, f.Name)
+			}
+		}
+		var got []string
+		for _, f := range Specs[name] {
+			got = append(got, f.Name)
+		}
+		if strings.Join(got, ",") != strings.Join(want, ",") {
+			t.Errorf("%s の項目: %v（期待 %v）", name, got, want)
+		}
+		data, errs := Validate(name, sampleData()[name], testURLs)
+		if errs != nil {
+			t.Fatalf("%s: %v", name, errs)
+		}
+		out, err := r.Render(name, data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, bad := range []string{"NetBox", "netbox", DefaultBrand, "パスワード"} {
+			if strings.Contains(out.Subject+out.Text+out.HTML, bad) {
+				t.Errorf("%s に %q が含まれている", name, bad)
+			}
+		}
+		if !strings.Contains(out.Subject, "Headscale") {
+			t.Errorf("%s の件名: %q", name, out.Subject)
+		}
+		if !strings.Contains(out.Text, HaaSBrand) || strings.Count(out.HTML, HaaSBrand) < 2 {
+			t.Errorf("%s: サービス名（text の署名、HTML の外枠の上下）", name)
+		}
+	}
+	if n != 8 {
+		t.Fatalf("HaaS のテンプレートは 8 種のはず: %d", n)
+	}
+}
+
+func TestHaaSInstanceReady(t *testing.T) {
+	r, _ := New()
+	d := sampleData()["haas_instance_ready"]
+	data, _ := Validate("haas_instance_ready", d, testURLs)
+	out, err := r.Render("haas_instance_ready", data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []string{"ユーザーと認証キー", "tailscale up --login-server https://acme-vpn.haas.example.com --authkey"} {
+		if !strings.Contains(out.Text, s) || !strings.Contains(out.HTML, s) {
+			t.Errorf("%q がない", s)
+		}
+	}
+	if strings.Contains(out.Text, "有効期限") {
+		t.Error("日数が無いのに有効期限の案内が出ている")
+	}
+	// 日数が 3 つそろうと有効期限の案内が出る
+	d["ttl_days"], d["extend_days"], d["extend_window_days"] = 60, 30, 10
+	data, _ = Validate("haas_instance_ready", d, testURLs)
+	out, err = r.Render("haas_instance_ready", data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []string{"使えるようになってから 60 日", "期限の 10 日前から", "30 日ずつ延長"} {
+		if !strings.Contains(out.Text, s) || !strings.Contains(out.HTML, s) {
+			t.Errorf("%q がない", s)
+		}
+	}
+	// HaaS のホストでない URL は通さない（ALLOWED_URL_HOSTS）
+	d["url"] = "https://evil.example.org"
+	if _, errs := Validate("haas_instance_ready", d, testURLs); errs["data.url"] == "" {
+		t.Error("許可していないホストが通った")
 	}
 }
 

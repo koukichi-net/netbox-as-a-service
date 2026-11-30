@@ -15,3 +15,11 @@ clients:
     post_logout_redirect_uris: ["http://naas.localhost:8081/login"]
     required_group: naas-admin
     access_token_ttl: 8h
+  # HaaS の利用者ポータル（docs/haas-design.md）
+  - id: haas-user-portal
+    name: Headscale as a Service
+    secret_file: /run/secrets/oidc_haas_user_portal_secret
+    redirect_uris: ["http://haas.localhost:8080/auth/callback"]
+    post_logout_redirect_uris: ["http://haas.localhost:8080/"]
+    home_url: http://haas.localhost:8080/
+    required_group: ""

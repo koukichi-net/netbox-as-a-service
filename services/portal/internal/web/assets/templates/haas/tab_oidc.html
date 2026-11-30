@@ -1,0 +1,114 @@
+{{define "content"}}{{$i := .Data.Instance}}
+{{template "inst-header" .}}
+
+<div class="notice notice-warn" role="note"><span class="led led-wait" aria-hidden="true"></span><div>保存すると、Headscale を再起動して反映します。発行元に接続できないなど設定に誤りがあると Headscale が起動できないため、そのときは元の設定に戻します。</div></div>
+
+<section class="panel">
+  <h2 class="panel-title">ID プロバイダーに登録する値</h2>
+  <dl class="props">
+    <div><dt>リダイレクト URI</dt><dd><span class="mono break" id="redirect-uri" data-testid="redirect-uri">{{.Data.RedirectURI}}</span> <button type="button" class="btn btn-quiet btn-sm" data-copy="redirect-uri" data-copied="コピーしました" hidden>コピー</button></dd></div>
+  </dl>
+  <p class="hint">ID プロバイダー（Google、Microsoft Entra ID、Keycloak など）でクライアントを作るときに、この URI を登録します。</p>
+</section>
+
+{{if eq .Form.Name "oidc"}}{{template "form-message" .}}{{end}}
+<form method="post" action="/instances/{{$i.ID}}/oidc" class="form form-wide section-gap" novalidate>
+  {{template "csrf" .}}
+  <section class="panel">
+    <h2 class="panel-title">接続</h2>
+    <div class="plugins plugins-compact">
+      <label class="plugin">
+        <input type="checkbox" name="enabled" value="on"{{if .Form.Has "enabled" "on"}} checked{{end}}>
+        <span class="plugin-body"><span class="plugin-name">OIDC でログインできるようにする</span><span class="plugin-sum">認証キーがなくても、ID プロバイダーでログインして端末を登録できます。</span></span>
+      </label>
+    </div>
+    <div class="field field-gap">
+      <label for="issuer">発行元（issuer）</label>
+      <input id="issuer" name="issuer" type="text" inputmode="url" class="mono" maxlength="2048" autocomplete="off" spellcheck="false" placeholder="https://login.example.com"
+        value="{{.Form.Get "issuer"}}"{{if .Form.Err "issuer"}} aria-invalid="true" aria-describedby="issuer-error"{{end}}>
+      {{with .Form.Err "issuer"}}<p class="field-error" id="issuer-error">{{.}}</p>{{end}}
+    </div>
+    <div class="field field-gap">
+      <label for="client_id">クライアント ID</label>
+      <input id="client_id" name="client_id" type="text" class="mono" maxlength="512" autocomplete="off" spellcheck="false"
+        value="{{.Form.Get "client_id"}}"{{if .Form.Err "client_id"}} aria-invalid="true" aria-describedby="client_id-error"{{end}}>
+      {{with .Form.Err "client_id"}}<p class="field-error" id="client_id-error">{{.}}</p>{{end}}
+    </div>
+    <div class="field field-gap">
+      <label for="client_secret">クライアントシークレット</label>
+      <input id="client_secret" name="client_secret" type="password" class="mono" maxlength="1024" autocomplete="new-password" spellcheck="false"
+        placeholder="{{if .Data.SecretSet}}設定済み（変えるときだけ入力）{{end}}" aria-describedby="client_secret-hint{{if .Form.Err "client_secret"}} client_secret-error{{end}}"{{if .Form.Err "client_secret"}} aria-invalid="true"{{end}}>
+      {{with .Form.Err "client_secret"}}<p class="field-error" id="client_secret-error">{{.}}</p>{{end}}
+      <p class="hint" id="client_secret-hint" data-testid="secret-state">{{if .Data.SecretSet}}設定済みです。空のまま保存すると、いまの値を使い続けます。{{else}}まだ設定していません。{{end}}入力した値は、この画面に二度と表示しません。</p>
+    </div>
+    <div class="field field-gap">
+      <label for="scope">スコープ <span class="legend-sub">空白で区切る</span></label>
+      <input id="scope" name="scope" type="text" class="mono" autocomplete="off" spellcheck="false"
+        value="{{.Form.Get "scope"}}"{{if .Form.Err "scope"}} aria-invalid="true" aria-describedby="scope-error"{{end}}>
+      {{with .Form.Err "scope"}}<p class="field-error" id="scope-error">{{.}}</p>{{end}}
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2 class="panel-title">ログインできる人</h2>
+    <p class="panel-lead">どれも空なら、ID プロバイダーでログインできる人は誰でも端末を登録できます。</p>
+    <div class="form-grid">
+      <div class="field">
+        <label for="allowed_domains">メールのドメイン <span class="legend-sub">1 行に 1 つ</span></label>
+        <textarea id="allowed_domains" name="allowed_domains" rows="3" class="mono" spellcheck="false" placeholder="example.com"{{if .Form.Err "allowed_domains"}} aria-invalid="true" aria-describedby="allowed_domains-error"{{end}}>{{.Form.Get "allowed_domains"}}</textarea>
+        {{with .Form.Err "allowed_domains"}}<p class="field-error" id="allowed_domains-error">{{.}}</p>{{end}}
+      </div>
+      <div class="field">
+        <label for="allowed_users">ユーザー <span class="legend-sub">1 行に 1 つ</span></label>
+        <textarea id="allowed_users" name="allowed_users" rows="3" class="mono" spellcheck="false" placeholder="alice@example.com"{{if .Form.Err "allowed_users"}} aria-invalid="true" aria-describedby="allowed_users-error"{{end}}>{{.Form.Get "allowed_users"}}</textarea>
+        {{with .Form.Err "allowed_users"}}<p class="field-error" id="allowed_users-error">{{.}}</p>{{end}}
+      </div>
+      <div class="field">
+        <label for="allowed_groups">グループ <span class="legend-sub">1 行に 1 つ</span></label>
+        <textarea id="allowed_groups" name="allowed_groups" rows="3" class="mono" spellcheck="false"{{if .Form.Err "allowed_groups"}} aria-invalid="true" aria-describedby="allowed_groups-error"{{end}}>{{.Form.Get "allowed_groups"}}</textarea>
+        {{with .Form.Err "allowed_groups"}}<p class="field-error" id="allowed_groups-error">{{.}}</p>{{end}}
+      </div>
+    </div>
+    <div class="plugins plugins-compact field-gap">
+      <label class="plugin">
+        <input type="checkbox" name="email_verified_required" value="on"{{if .Form.Has "email_verified_required" "on"}} checked{{end}}>
+        <span class="plugin-body"><span class="plugin-name">確認済みのメールアドレスだけを受け付ける</span><span class="plugin-sum">ID プロバイダーがメールアドレスを確認済みとしている人だけを通します。</span></span>
+      </label>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2 class="panel-title">詳しい設定</h2>
+    <div class="form-grid">
+      <div class="field">
+        <label for="pkce_method">PKCE の方式</label>
+        <select id="pkce_method" name="pkce_method"{{if .Form.Err "pkce_method"}} aria-invalid="true" aria-describedby="pkce_method-error"{{end}}>
+          <option value="S256"{{if eq (.Form.Get "pkce_method") "S256"}} selected{{end}}>S256</option>
+          <option value="plain"{{if eq (.Form.Get "pkce_method") "plain"}} selected{{end}}>plain</option>
+        </select>
+        {{with .Form.Err "pkce_method"}}<p class="field-error" id="pkce_method-error">{{.}}</p>{{end}}
+      </div>
+      <div class="field">
+        <label for="extra_params">認可要求に足すパラメーター <span class="legend-sub">任意・1 行に「名前=値」</span></label>
+        <textarea id="extra_params" name="extra_params" rows="2" class="mono" spellcheck="false" placeholder="prompt=select_account"{{if .Form.Err "extra_params"}} aria-invalid="true" aria-describedby="extra_params-error"{{end}}>{{.Form.Get "extra_params"}}</textarea>
+        {{with .Form.Err "extra_params"}}<p class="field-error" id="extra_params-error">{{.}}</p>{{end}}
+      </div>
+    </div>
+    <div class="plugins plugins-compact field-gap">
+      <label class="plugin">
+        <input type="checkbox" name="pkce" value="on"{{if .Form.Has "pkce" "on"}} checked{{end}}>
+        <span class="plugin-body"><span class="plugin-name">PKCE を使う</span><span class="plugin-sum">ID プロバイダーが対応していれば、使ってください。</span></span>
+      </label>
+      <label class="plugin">
+        <input type="checkbox" name="use_expiry_from_token" value="on"{{if .Form.Has "use_expiry_from_token" "on"}} checked{{end}}>
+        <span class="plugin-body"><span class="plugin-name">ID トークンの期限を端末の期限にする</span><span class="plugin-sum">外すと、端末の期限は Headscale の設定（既定は期限なし）に従います。</span></span>
+      </label>
+    </div>
+  </section>
+
+  <div class="actions actions-end">
+    <a class="btn btn-quiet" href="/instances/{{$i.ID}}/oidc">元に戻す</a>
+    <button type="submit" class="btn btn-primary">保存して再起動する</button>
+  </div>
+</form>
+{{end}}

@@ -1,0 +1,34 @@
+{{define "content"}}{{$i := .Data.Instance}}
+{{template "inst-header" .}}
+{{if .Data.Unavailable}}{{template "hs-unavailable" .}}{{else}}
+
+{{if .Data.Empty}}
+<div class="notice notice-warn" role="status" data-testid="acl-empty"><span class="led led-wait" aria-hidden="true"></span><div>ACL はまだ保存していません。いまはこの Headscale のすべての端末どうしがつながります（全許可）。入力欄の例は、いまと同じ動きのポリシーです。</div></div>
+{{end}}
+{{if .Data.Checked}}
+<div class="notice" role="status" data-testid="acl-checked"><span class="led led-ok" aria-hidden="true"></span><div>問題は見つかりませんでした。まだ保存していません。</div></div>
+{{end}}
+
+<section class="panel">
+  <div class="panel-head">
+    <h2 class="panel-title">ポリシー</h2>
+    {{if not .Data.Empty}}<p class="panel-meta">最後の保存 <span class="mono">{{.Data.UpdatedAt}}</span></p>{{end}}
+  </div>
+  {{if eq .Form.Name "acl"}}{{template "form-message" .}}{{end}}
+  <form method="post" action="/instances/{{$i.ID}}/acl" class="form" novalidate>
+    {{template "csrf" .}}
+    <div class="field">
+      <label for="policy" class="sr-only">ポリシー（HuJSON）</label>
+      <textarea id="policy" name="policy" rows="22" class="mono code-input" spellcheck="false" autocomplete="off" autocapitalize="off"
+        aria-describedby="policy-hint{{if .Form.Err "policy"}} policy-error{{end}}"{{if .Form.Err "policy"}} aria-invalid="true"{{end}}>{{.Form.Get "policy"}}</textarea>
+      {{with .Form.Err "policy"}}<p class="field-error" id="policy-error">{{.}}</p>{{end}}
+      <p class="hint" id="policy-hint">HuJSON（コメントと末尾のカンマを書ける JSON）で書きます。<span class="mono">acls</span> か <span class="mono">grants</span> を 1 つ以上書いてください。保存すると、すぐにすべての端末に反映されます。書き方は <a href="https://headscale.net/stable/ref/acls/" target="_blank" rel="noopener noreferrer">Headscale の説明</a>を見てください。</p>
+    </div>
+    <div class="actions">
+      <button type="submit" name="action" value="check" class="btn btn-secondary">確かめる</button>
+      <button type="submit" name="action" value="save" class="btn btn-primary">保存する</button>
+    </div>
+  </form>
+</section>
+{{end}}
+{{end}}

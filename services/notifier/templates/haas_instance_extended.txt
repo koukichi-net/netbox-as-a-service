@@ -1,0 +1,13 @@
+{{define "subject"}}Headscale の有効期限を延長しました（{{.headscale_id}}）{{end}}
+{{.name}} 様
+
+Headscale「{{.headscale_id}}」の有効期限を延長しました。
+
+新しい有効期限：
+{{.expires_at}}
+
+引き続きご利用ください。
+
+--
+Headscale as a Service
+このメールは送信専用です。返信いただいてもお答えできません。

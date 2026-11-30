@@ -5,13 +5,13 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <meta name="referrer" content="same-origin">
-<title>{{if .Title}}{{.Title}} · {{end}}{{if eq .Portal "admin"}}NaaS 管理{{else}}NetBox as a Service{{end}}</title>
+<title>{{if .Title}}{{.Title}} · {{end}}{{if eq .Portal "admin"}}{{if eq .Product "haas"}}HaaS 管理{{else}}NaaS 管理{{end}}{{else}}{{.Brand.Name}}{{end}}</title>
 <link rel="icon" href="{{asset "icon.svg"}}" type="image/svg+xml">
 <link rel="stylesheet" href="{{asset "css/app.css"}}">
 <script src="{{asset "js/app.js"}}" defer></script>
 {{if .PollURL}}<noscript><meta http-equiv="refresh" content="5"></noscript>{{end}}
 </head>
-<body{{if .PollURL}} data-poll-url="{{.PollURL}}" data-poll-sig="{{.PollSig}}"{{end}}>
+<body{{if .PollURL}} data-poll-url="{{.PollURL}}" data-poll-sig="{{.PollSig}}"{{end}}{{with .ReplaceURL}} data-replace-url="{{.}}"{{end}}>
 <a class="skip" href="#main">本文へ移動</a>
 {{template "shell" .}}
 </body>
@@ -52,7 +52,8 @@
 {{/* 残りの日数の短い表示 */}}
 {{define "days-left"}}{{if .Expired}}期限切れ{{else if eq .DaysLeft 0}}今日まで{{else}}あと {{.DaysLeft}} 日{{end}}{{end}}
 
-{{/* 有効期限と延長のボタン。引数は I（インスタンス）、CSRF、Admin。日数と延長できる時刻は tenant の値 */}}
+{{/* 有効期限と延長のボタン。引数は I（インスタンス）、CSRF、Admin。日数と延長できる時刻は tenant の値。
+   Base は延長のフォームの送り先の前に付けるパス（管理者ポータルの HaaS は /haas）、Noun は消えるものの名前（既定 NetBox） */}}
 {{define "expiry-panel"}}{{$i := .I}}{{$e := expiry $i}}{{$can := or .Admin $i.Extendable}}
 <section class="panel expiry{{with $e.Tone}} expiry-{{.}}{{end}}" data-testid="expiry" data-tone="{{$e.Tone}}">
   <div class="expiry-head">
@@ -60,13 +61,13 @@
       <h2 class="panel-title">有効期限</h2>
       <p class="expiry-date"><time class="expiry-day" data-testid="expires-at" datetime="{{rfc3339 $e.At}}"><span data-testid="expiry-date">{{$e.Date}}</span></time><span class="expiry-left">{{if $e.Tone}}<span class="led led-{{if eq $e.Tone "warn"}}wait{{else}}bad{{end}}" aria-hidden="true"></span>{{end}}{{template "days-left" $e}}</span></p>
     </div>
-    <form method="post" action="/instances/{{$i.ID}}/extend" class="expiry-form">
+    <form method="post" action="{{with .Base}}{{.}}{{end}}/instances/{{$i.ID}}/extend" class="expiry-form">
       <input type="hidden" name="csrf" value="{{.CSRF}}">
       <button type="submit" class="btn btn-secondary" data-testid="extend" aria-describedby="extend-note"{{if not $can}} disabled{{end}}>{{with $e.ExtendDays}}{{.}} 日{{end}}延長する</button>
     </form>
   </div>
   <p class="expiry-note" id="extend-note" data-testid="extend-note">{{if $can}}{{with $e.NewDate}}延長すると、有効期限が <strong class="strong">{{.}}</strong> になります。{{end}}{{if and .Admin (not $i.Extendable) $e.From (not $e.Open)}}利用者が自分で延長できるのは {{$e.From}}からです。{{end}}{{else if and $e.From (not $e.Open)}}{{with $i.ExtendWindowDays}}有効期限の {{.}} 日前、{{end}}<strong class="strong">{{$e.From}}</strong>から延長できます。{{else}}いまの状態では延長できません。{{end}}</p>
-  <p class="hint">期限が来ると、NetBox とデータは削除され、元に戻せません。{{with $e.ExtendDays}}延長は 1 回につき {{.}} 日です。{{end}}</p>
+  <p class="hint">期限が来ると、{{with .Noun}}{{.}}{{else}}NetBox{{end}} とデータは削除され、元に戻せません。{{with $e.ExtendDays}}延長は 1 回につき {{.}} 日です。{{end}}</p>
 </section>
 {{end}}
 

@@ -1,8 +1,9 @@
 # 運用の手引き
 
 本番のサーバーでの配備、更新、バックアップ、サービスの追加、障害の見方をまとめる。構成の正本は `docs/design.md` の 13 章。
+2 つ目の製品 HaaS（Headscale as a Service。設計は `docs/haas-design.md`）の配備と運用は 7 章で扱う。
 
-- compose プロジェクトは 2 つ：`platform`（`platform/`。Traefik と mailserver）と `naas`（直下。NaaS 本体）
+- compose プロジェクトは 2 つ：`platform`（`platform/`。Traefik と mailserver）と `naas`（直下。NaaS 本体と HaaS のサービス）
 - 操作は `make`（リポジトリの直下で実行）。`make help` で一覧が出る
 - 設定は `deploy/env/prod.env`、秘密は `secrets/`（どちらも git に入れない）
 
@@ -90,10 +91,12 @@ sudo deploy/firewall.sh status     # 規則と当たった回数
 
 規則の中身：
 
-- テナントの網（198.18.0.0/20、198.18.16.0/24）から、外向きの 25/tcp、ホスト自身、プライベートアドレス、100.64.0.0/10、169.254.0.0/16 への通信を落とす。naas-tenant-edge の中は Traefik（198.18.16.2）との通信だけを通す
+- テナントの網（198.18.0.0/20、198.18.16.0/24）から、外向きの 25/tcp、ホスト自身、プライベートアドレス、100.64.0.0/10、169.254.0.0/16 への通信を落とす。naas-tenant-edge の中でテナントから始めてよいのは、Traefik（198.18.16.2）の 80/443（tcp）への接続だけ（Traefik から始まる接続とその戻りは通る）
+- HaaS のテナントの網（198.18.32.0/20、198.18.20.0/24）も同じ規則で絞る。haas-tenant-edge の中でテナントから始めてよいのは Traefik（198.18.20.2）への接続だけ。haas-control（198.18.20.3）が始める通信は、テナントの Headscale への接続だけを通し、ほかの宛先へのものは落とす（7.1）
 - 8443/tcp は `tailscale0` から来たものだけを通す（IPv4 と IPv6。IPv6 の規則は、8443 を IPv6 で公開しないので備えとして入れている）
 - 80/443 の IPv6 は、Docker が自分の規則（ip6tables の DNAT）で通す。`firewall.sh` は IPv6 の 80/443 に何もしない
-- Docker を再起動すると入れ直す（ユニットが `docker.service` に連動する）。`firewall.sh` を直したら `install` し直す
+- Docker を再起動すると規則も入れ直される（ユニットが `docker.service` に連動する）。`firewall.sh` を直したら `install` し直す。
+  `make prod-up` は、入っている規則（`/usr/local/sbin/naas-firewall`）が `deploy/firewall.sh` と違うときと、規則が入っていないときに、何もせずに止まる
 - 上の規則のほかに、ホストのファイアウォール（ufw など）で 22（SSH）、80、443、25 を開けておく（80/443 は IPv4 と IPv6）。Docker が公開するポートは ufw の規則を通らないので、絞る規則は `firewall.sh`（DOCKER-USER）に書く
 - 外向きの 25/tcp を事業者が塞いでいないか確かめる（`docs/mail.md` 6 章）
 
@@ -109,8 +112,13 @@ Cloudflare に登録する（どれも「DNS only」。プロキシしない）�
 | *.naas.iikanzi.com | AAAA | 2403:bd80:c000::30 |
 | id.iikanzi.com | A | 103.202.216.12 |
 | id.iikanzi.com | AAAA | 2403:bd80:c000::30 |
+| haas.iikanzi.com | A | 103.202.216.12 |
+| haas.iikanzi.com | AAAA | 2403:bd80:c000::30 |
+| *.haas.iikanzi.com | A | 103.202.216.12 |
+| *.haas.iikanzi.com | AAAA | 2403:bd80:c000::30 |
 
-- 値の正本は `prod.env` の `PUBLIC_IP` と `PUBLIC_IPV6`。`make print-web-dns` で上の表と同じものが出る
+- 値の正本は `prod.env` の `PUBLIC_IP` と `PUBLIC_IPV6`。`make print-web-dns` で上の表と同じものが出る（HaaS の 4 行が出るのは `HAAS_BASE_DOMAIN` があるときだけ）
+- HaaS の名前を Cloudflare のプロキシに通すと、Tailscale のクライアントがつながらない（7.2）
 - AAAA は、入口が IPv6 で待つようになってから登録する（IPv4 だけで動いている本番を切り替えるときは 2.1 の手順のあと）
 - 管理者ポータルの名前は公開 DNS に載せない
 - `mail.naas.iikanzi.com` には A だけを置く（`docs/mail.md` 3 章）。個別のレコードがある名前にはワイルドカードが効かないので、`*.naas.iikanzi.com` の AAAA を置いても `mail.naas.iikanzi.com` に AAAA は付かない
@@ -122,7 +130,9 @@ Cloudflare に登録する（どれも「DNS only」。プロキシしない）�
 make prod-up
 ```
 
-NetBox のイメージがなければ先に組み（`make netbox-image`。十数分かかる）、秘密を `secrets/` に作り（既存のファイルは作り直さない）、`platform` → `naas` の順に起動する。
+NetBox のイメージがなければ先に組み（`make netbox-image`。十数分かかる）、MCP サーバーと Headscale のイメージを手元に無ければ取り、秘密を `secrets/` に作り（既存のファイルは作り直さない）、`platform` → MySQL → `naas` の順に起動する。
+MySQL を起動したら、DB とユーザーを足すスクリプト（`deploy/mysql/init/01-databases.sh`。すでにあれば何もしない）を流してから、ほかのサービスを起動する。
+1.4 のファイアウォールが入っていないか、`deploy/firewall.sh` と違うと、`make prod-up` は止まる。
 初回は Let's Encrypt の証明書の取得に 1〜2 分かかる。`make prod-logs` で `Unable to obtain ACME certificate` が出ていないか見る。
 
 ### 1.7 最初の管理者のログイン
@@ -140,6 +150,7 @@ make prod-up      # 変わったサービスだけ作り直される
 ```
 
 - `deploy/env/prod.env.example` に項目が増えていたら `prod.env` にも足す（`diff deploy/env/prod.env.example deploy/env/prod.env`）
+- `deploy/firewall.sh` が変わっていたら、`make prod-up` の前に `sudo deploy/firewall.sh install` でファイアウォールを入れ直す（入れ直さないと `make prod-up` が止まる）
 - NetBox のイメージを新しくする：`make netbox-image`（同じ土台とカタログなら組み直さない。`REBUILD=1 make netbox-image` で組み直す）。既存のテナントは記録したイメージのまま動き、新しく構築するテナントから新しいイメージを使う
 - 止めるときは `make prod-down`（データとテナントは残る。テナントの NetBox は動き続ける）
 
@@ -279,6 +290,10 @@ trivy（修正版のあるもの、HIGH 以上）で残るのは、公式イメ�
 | NaaS の DB | ボリューム `naas_mysql-data` | `docker exec naas-mysql-1 sh -c 'mysqldump -uroot -p"$(cat /run/secrets/mysql_root_password)" --single-transaction --all-databases'` で取る。中身は秘密として扱う |
 | テナントの記録 | ボリューム `naas_provisioner-state` | テナントごとの秘密、網のアドレス、イメージの記録 |
 | テナントのデータ | ボリューム `naas-t-<id>_postgres` など | テナントごとの NetBox の DB とファイル |
+| HaaS の暗号鍵 | `secrets/haas_data_key` | haas-tenant が DB に入れる Headscale の API キーと OIDC のクライアントシークレットを暗号化している。失うと、暗号化した値が読めなくなる。DB とは別の場所に保管する |
+| HaaS の DB | ボリューム `naas_mysql-data`（DB `haas_tenant`） | NaaS の DB と同じ `mysqldump --all-databases` に入る |
+| HaaS のテナントの記録 | ボリューム `naas_haas-provisioner-state` | テナントごとの compose と `config.yaml`、運営用の API キー、網のアドレス |
+| HaaS のテナントのデータ | ボリューム `haas-t-<id>_*` | テナントごとの Headscale の SQLite と noise の鍵（失うと端末をつなぎ直すことになる）。動かしたままでは、一貫した写しは取れない（`docs/haas-design.md` 9 章） |
 | DKIM の鍵 | ボリューム `platform_dkim-keys` | 失うと DNS の登録をやり直す |
 | 証明書 | ボリューム `platform_letsencrypt`、`/var/lib/naas/tailscale-cert/` | 失っても取り直せるが、発行の回数の上限に注意 |
 | 設定 | `deploy/env/prod.env` | |
@@ -293,7 +308,7 @@ trivy（修正版のあるもの、HIGH 以上）で残るのは、公式イメ�
 
 1. そのサービスの compose で、外部ネットワーク `edge`（`external: true`）につなぐ
 2. 経路を書いたファイル（例 `myapp.yml`）を、外部ボリューム `edge-dynamic` に置く。NaaS の `traefik-config`（`deploy/traefik/install.sh`）と同じく、一時ファイル（拡張子 `.tmp`）に書いてから `mv` で置く
-3. ルーターやミドルウェアの名前には、サービスの名前を前置する（例 `myapp-web`）。`naas-` と `tenant-` で始まる名前は NaaS が使う
+3. ルーターやミドルウェアの名前には、サービスの名前を前置する（例 `myapp-web`）。`naas-` と `tenant-` で始まる名前は NaaS が、`haas-` で始まる名前は HaaS が使う
 4. 証明書はルーターで宣言する：`tls: { certResolver: le, domains: [{ main: myapp.iikanzi.com }] }`。DNS の A レコードを足す
 5. エントリーポイントは `websecure`（443）。HTTP（80）は自動で https に転送される
 
@@ -337,5 +352,99 @@ trivy（修正版のあるもの、HIGH 以上）で残るのは、公式イメ�
 | メールが届かない | 管理者ポータルの「メール」（notifier の送信履歴）。`docker logs platform-mailserver-1` の `status=deferred` / `bounced`（`docs/mail.md` 9 章） |
 | 容量の上限で承認できない | `MAX_TOTAL_INSTANCES`（prod.env）。`docker stats` でメモリを見て決める（MCP サーバーを動かすテナントは約 0.1 GiB 多い） |
 | メモリ不足で落ちる | `docker inspect -f '{{.State.OOMKilled}}' <コンテナ>`。各サービスの `mem_limit` |
+| HaaS で起きたこと | 7.5 |
 
 ログはすべて `docker logs <コンテナ>`（json-file、10MB × 5 で回る）。
+
+## 7. HaaS（Headscale as a Service）
+
+利用者が申請し、管理者が承認すると、その利用者専用の Headscale（Tailscale の制御サーバー）が `https://<headscale_id>.haas.iikanzi.com` で使えるようになる。
+設計の正本は `docs/haas-design.md`。NaaS と同じ compose プロジェクト `naas` に HaaS のサービスを足し、入口（Traefik）、メール（mailserver、notifier）、ID 基盤（auth）、MySQL、管理者ポータルを共有する。
+
+### 7.1 構成と名前
+
+| もの | 名前・値 |
+|---|---|
+| サービス | `haas-tenant`（申請と状態。DB `haas_tenant`）、`haas-provisioner`（テナントの Headscale を docker compose で作る。docker.sock を持つ）、`haas-control`（ポータルからの操作を Headscale の REST API に中継する）、`haas-user-portal`（利用者の画面） |
+| 利用者ポータル | `https://haas.iikanzi.com`（`HAAS_USER_PORTAL_URL`） |
+| テナント | compose プロジェクト `haas-t-<id>`、ラベル `io.haas.tenant=<id>`、コンテナ `haas-t-<id>-headscale-1`、Traefik の設定 `/dynamic/haas-tenant-<id>.yml` |
+| 管理者ポータル | NaaS と同じ URL の `/haas/` の下。管理者のグループは `naas-admin` を共用する |
+| 網 `haas-tenant-edge` | 198.18.20.0/24、ブリッジ名 `haas-tedge`。Traefik は .2、haas-control は .3、テナントは .128 以降（`platform/compose.yaml`） |
+| テナントごとの網 | 198.18.32.0/20 から /28 ずつ割り当てる（haas-provisioner の `TENANT_SUBNET_POOL`） |
+| ボリューム | `naas_haas-provisioner-state`（テナントの記録）、`haas-t-<id>_*`（テナントのデータ） |
+| Traefik の経路 | `deploy/traefik/haas.prod.yml`（traefik-config が `/dynamic/haas.yml` として置く。中身は、利用者ポータル、`haas.iikanzi.com` と `*.haas.iikanzi.com` の証明書、テナント用のミドルウェア `haas-tenant-headers`） |
+| メール | notifier のテンプレート `haas_*`。差出人は `HAAS_MAIL_FROM`（`Headscale as a Service <haas-admin@iikanzi.com>`）。本文の URL に許すホストは `HAAS_ALLOWED_URL_HOSTS`（HaaS のポータル、テナント、管理者ポータル）だけで、NaaS の `ALLOWED_URL_HOSTS` とは別に持つ |
+| トークン | ポータル → haas-tenant は `haas_user_portal_api_token` / `haas_admin_portal_api_token`、ポータル → haas-control は `haas_portal_control_user_token` / `haas_portal_control_admin_token`（別の値）、haas-control → haas-tenant は `haas_control_api_token`。haas-control は Headscale と同じ網にあるので、haas-tenant の利用者向け・管理向けの経路で使うトークンは持たせない |
+
+ファイアウォールの規則（`deploy/firewall.sh`）：
+
+- HaaS のテナントの網（198.18.32.0/20、198.18.20.0/24）から、外向きの 25/tcp、ホスト自身（80/443 を除く）、プライベートアドレス、100.64.0.0/10、169.254.0.0/16 への通信を落とす（NaaS のテナントと同じ）
+- `haas-tedge` の中でテナントから始めてよいのは Traefik（.2）の 80/443（tcp）への接続だけ。テナントどうし、テナントから haas-control への接続、Traefik のほかのポート（8443 など）への接続は落とす。NaaS の `naas-tedge` も同じ
+- haas-control（.3）が始める通信は、`haas-tedge` の中（テナントの Headscale）へのものだけを通す。haas-control の既定経路はこの網になるが、外へは出さない
+- Headscale は起動のときに Tailscale の DERP の一覧（`controlplane.tailscale.com`）を取りに行き、OIDC を使う設定なら発行元にもつなぐ。外向きの 443 は通る
+
+Traefik と Headscale の接続：Tailscale のクライアントは `POST /ts2021` に `Upgrade: tailscale-control-protocol` を付けて接続を切り替え、そのまま長くつなぐ。
+テナントの経路には応答のヘッダーを足すミドルウェアと回数の上限（`haas-tenant-ratelimit`。数えるのは切り替えまでの HTTP の要求だけ）だけを付け、エントリーポイントのタイムアウトも変えていない。
+Traefik v3.7.20 で、`haas-tenant-headers` と同じミドルウェアを付けた経路に `POST` の Upgrade を送ると 101 が返り、切り替えたあとの接続を 200 秒何も流さずに置いても切れないことを確かめた（`readTimeout` 60 秒と `idleTimeout` 180 秒の既定のまま。相手は Upgrade に応じる試験用のサーバーで、本物の Headscale と Tailscale のクライアントではまだ試していない）。
+
+### 7.2 初めて入れる（動いている NaaS の本番に足す）
+
+影響：
+
+- Traefik が作り直される（`haas-tenant-edge` につなぐため）。80/443/8443 が数秒つながらない
+- mysql が作り直される（秘密 `db_haas_tenant_password` が増えるため）。数秒〜数十秒、NaaS の DB が使えない。上げる前に 3 章の方法で `mysqldump` を取っておく
+- auth（秘密 `oidc_haas_user_portal_secret` が増える）、notifier（`HAAS_MAIL_FROM` と URL のホストが増える）、admin-portal（HaaS の設定が増える）も作り直される。ログインと管理者ポータルが数秒〜数十秒使えない。送信の依頼は notifier の DB に残り、起動後に送られる
+- テナントの NetBox は止まらない（Traefik が止まっている間だけ外から届かない）。この作業は、構築や削除のジョブが動いていない時間に行う
+
+手順（`sudo` は 4 だけ）：
+
+1. DNS：Cloudflare に `haas.iikanzi.com` と `*.haas.iikanzi.com` の A と AAAA を足す（1.5 の表。どれも「DNS only」。プロキシを通すと Tailscale のクライアントの接続が通らない）。
+   CAA を置く場合は `haas.iikanzi.com` に `0 issue "letsencrypt.org"` と `0 issuewild "letsencrypt.org"`（ワイルドカードの証明書を取るので両方）
+2. 取得：`cd <置き場所> && git pull`
+3. 設定：`diff deploy/env/prod.env.example deploy/env/prod.env` で増えた HaaS の項目を `prod.env` に足す。
+   `HAAS_BASE_DOMAIN`、`HAAS_USER_PORTAL_URL`、`HAAS_ALLOWED_URL_HOSTS` は必須。足りないと、`make prod-up` は何も変える前（Traefik や mysql を作り直す前）に止まる。
+   `HAAS_MAIL_FROM` は省ける（省くと notifier の既定の `Headscale as a Service <haas-admin@iikanzi.com>` になる）。書くなら `MAIL_FROM` と同じ `@iikanzi.com` のアドレスにする（DKIM の署名ドメイン。違うと notifier が起動時に注意をログに出す）。
+   `HAAS_MAX_INSTANCES_PER_USER`、`HAAS_MAX_TOTAL_INSTANCES`、`HAAS_INSTANCE_TTL_DAYS`、`HAAS_EXTEND_DAYS`、`HAAS_EXTEND_WINDOW_DAYS` は省けば既定値（3、50、60、30、10）
+4. ファイアウォールを入れ直す：`sudo deploy/firewall.sh install`、続けて `sudo deploy/firewall.sh status` で `NAAS-FW` に `haas-tedge`、`198.18.32.0/20`、`198.18.20.3` の行があることを確かめる。
+   入れ直さないと、次の `make prod-up` は止まる
+5. 起動：`make prod-up`。これは HaaS の秘密を `secrets/` に足し（既存のファイルは作り直さない）、Headscale のイメージを取り、`platform` → MySQL（DB `haas_tenant` とユーザーを足す）→ `naas` の順に起動する
+6. 確かめる：
+   - `docker compose -p naas --env-file deploy/env/prod.env -f compose.yaml -f compose.prod.yaml ps` で `haas-tenant`、`haas-provisioner`、`haas-control`、`haas-user-portal` が healthy
+   - `docker exec platform-traefik-1 ls /dynamic` に `haas.yml` がある。Traefik のログに `Unable to obtain ACME certificate` が出ていない（`haas.iikanzi.com` と `*.haas.iikanzi.com` の証明書を取る。1〜2 分かかる）
+   - `https://haas.iikanzi.com` を開くとログインに進み、ID 基盤の画面のログイン先が「Headscale as a Service」になっている
+   - 利用者として申請し、管理者ポータルの HaaS の画面で承認すると、構築が終わって `haas_instance_ready` のメールが届く。`curl -s -o /dev/null -w '%{http_code}\n' https://<id>.haas.iikanzi.com/health` が 200
+   - 端末で `tailscale up --login-server https://<id>.haas.iikanzi.com --authkey <ポータルで作った認証キー>` を実行し、ポータルの「端末」に出る。サーバー自身は端末として使わない（サーバーの Tailscale は管理者ポータルに使っていて、1 台が同時に入れる tailnet は 1 つだけ）
+
+戻し方：先に HaaS のテナントを管理者ポータルからすべて削除する（削除しないと `haas-t-<id>` のコンテナが残り、記録と食い違う）。
+そのあと `git checkout <前のコミット>` → `docker compose -p naas --env-file deploy/env/prod.env -f compose.yaml -f compose.prod.yaml up -d --remove-orphans --wait`（HaaS のサービスを消す）→ `make prod-up`。
+DB `haas_tenant`、`secrets/` の HaaS の秘密、ボリューム `naas_haas-provisioner-state`、網 `haas-tenant-edge` は残る（残っていても NaaS に影響しない）。
+
+### 7.3 Headscale のイメージ
+
+- イメージ名は `services/haas-provisioner/internal/stack/headscale-image.txt` の 1 行（`ghcr.io/juanfont/headscale:<版>@sha256:<digest>`）。haas-provisioner と Makefile が読むのはこのファイルだけ
+- `make dev-up` と `make prod-up` は、手元に無ければ先に取る（`make headscale-image`）。イメージ名のファイルが無いと、そこで止まる
+- 版の更新は 1.0 では扱わない。Headscale はマイナー版の飛び越しと格下げを拒むので、ファイルを書き換えても、動いているテナントは、構築したときのイメージ（`headscale_image`）のまま動き続ける（`docs/haas-design.md` 3.4）
+
+### 7.4 容量
+
+- 待機中の Headscale は 1 テナントあたり約 15〜20MiB。上限は haas-provisioner の `HEADSCALE_MEM_LIMIT`（128m）、`HEADSCALE_CPUS`（0.5）、`HEADSCALE_PIDS_LIMIT`（128）
+- 全体の上限は `HAAS_MAX_TOTAL_INSTANCES`（既定 50）。NaaS の `MAX_TOTAL_INSTANCES` とは別に数える。メモリは NaaS のテナントと同じホストで分け合うので、`docker stats` を見て両方の上限を決める
+
+### 7.5 障害の見方
+
+| 症状 | 見るところ |
+|---|---|
+| `haas.iikanzi.com` が開けない・証明書のエラー | DNS の A と AAAA（7.2 の 1）。Traefik のログの `Unable to obtain ACME certificate`。`docker exec platform-traefik-1 cat /dynamic/haas.yml` でファイルが読めるか（traefik-config のログ：`docker logs naas-traefik-config-1`） |
+| ログインで「ログイン先が見つからない」・redirect_uri のエラー | `deploy/auth/clients.prod.yaml` の `haas-user-portal` と、auth に秘密 `oidc_haas_user_portal_secret` が渡っているか。clients のファイルを直したら auth を作り直す |
+| 構築が終わらない・失敗する | 管理者ポータルの HaaS のインスタンスの履歴と `last_error`。`docker logs naas-haas-provisioner-1`。`docker ps -a --filter label=io.haas.tenant=<id>` と `docker logs haas-t-<id>-headscale-1` |
+| Headscale が起動しない | Headscale は起動のときに DERP の一覧（`controlplane.tailscale.com`）が取れないと止まる。外向きの 443 が通っているか。OIDC の設定を変えた直後なら、発行元に届かないと起動に失敗し、設定は前の値に戻る（インスタンスの履歴） |
+| テナントの URL が 404 | `docker exec platform-traefik-1 ls /dynamic` に `haas-tenant-<id>.yml` があるか |
+| `tailscale up` がつながらない | `curl -s -o /dev/null -w '%{http_code}\n' https://<id>.haas.iikanzi.com/health` が 200 か。Cloudflare のプロキシが「DNS only」になっているか（プロキシを通すと接続の切り替えが通らない）。Traefik のアクセスログ（パスは残さない）で、ルーター `haas-tenant-<id>@file` の要求に 101 が出ているか |
+| ポータルのユーザー・端末などのタブが 502（`upstream_unavailable`） | haas-control から Headscale に届かない。`docker inspect naas-haas-control-1` で `haas-tenant-edge` の 198.18.20.3 につながっているか。`sudo deploy/firewall.sh status` の `-s 198.18.20.3 -o haas-tedge` の行が当たっているか（入れ直し忘れ。7.2 の 4）。Headscale のコンテナが動いているか |
+| ポータルのタブが 409（`not_running`） | インスタンスが `running` でない（構築中・設定の反映中）。反映が終わるのを待つ |
+| 429 が多い | Traefik の回数の上限（利用者ポータルは `haas-ratelimit`、テナントは `haas-tenant-ratelimit`。`deploy/traefik/haas.prod.yml`） |
+| HaaS のメールが届かない・送られない | 管理者ポータルの「メール」。haas-tenant のログに notifier の 422 があれば、URL のホストが `HAAS_ALLOWED_URL_HOSTS` に無い。差出人は `HAAS_MAIL_FROM`（@iikanzi.com であること） |
+| `make prod-up` が「ファイアウォールが deploy/firewall.sh と違う」「naas-firewall.service が動いていません」で止まる | `sudo deploy/firewall.sh install` で入れ直す（7.2 の 4）。動かない理由は `systemctl status naas-firewall.service` と `journalctl -u naas-firewall.service` で見る |
+| `make prod-up` が「設定が足りません」で止まる | 直前に出る `required variable ... is missing a value` の変数を `prod.env` に足す（`diff deploy/env/prod.env.example deploy/env/prod.env`）。このときはまだ何も変わっていない |
+| ポータルに「接続を直す」が出る（haas-control の 502 `operator_key_rejected`） | Headscale が運営用の API キーを受け付けない。利用者が自分の API キーで Headscale を直接呼び、運営用のキーを失効させたか消したときに起きる（防げない）。利用者か管理者が「接続を直す」を押すと、haas-tenant が設定を変えない作り直し（reconfigure）を積み、haas-provisioner が運営用のキーを作り直すと、ポータルから操作できる状態に戻る。データ（ユーザー、端末、設定）は消えない。続けて起きるなら、利用者に運営用のキーを消さないよう伝える |
+| `secrets/haas_data_key` を失った・変えてしまった | haas-tenant が DB に保存した運営用の API キーと、利用者が設定した OIDC のクライアントシークレットを読めなくなる。バックアップ（3 章）から戻す。戻せないときは、運営用のキーはインスタンスごとに「接続を直す」で作り直し、OIDC のシークレットは利用者に入れ直してもらう。`haas_data_key` を作り直さない（`deploy/gen-secrets.sh` は既存のファイルを上書きしない） |

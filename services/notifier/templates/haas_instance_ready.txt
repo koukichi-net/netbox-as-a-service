@@ -1,0 +1,21 @@
+{{define "subject"}}Headscale が使えるようになりました（{{.headscale_id}}）{{end}}
+{{.name}} 様
+
+申請いただいた Headscale「{{.headscale_id}}」が使えるようになりました。
+
+URL：
+{{.url}}
+
+端末をつなぐには、まずポータルのこのインスタンスの画面で、ユーザーと認証キー（事前認証キー）を作ってください。
+作った認証キーを使って、端末で次のコマンドを実行してください。
+
+tailscale up --login-server {{.url}} --authkey <認証キー>
+{{- if and .ttl_days .extend_days .extend_window_days}}
+
+この Headscale の有効期限は、使えるようになってから {{.ttl_days}} 日です。期限の {{.extend_window_days}} 日前から、ポータルで {{.extend_days}} 日ずつ延長できます。
+延長しないまま期限の日を迎えると、Headscale とデータは削除されます。削除したものは元に戻せません。
+{{- end}}
+
+--
+Headscale as a Service
+このメールは送信専用です。返信いただいてもお答えできません。

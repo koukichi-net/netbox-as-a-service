@@ -135,6 +135,7 @@ func (s *Server) funcs() template.FuncMap {
 		"dict":        dict,
 		"eventDetail": eventDetail,
 		"hops":        HopsFor,
+		"join":        strings.Join,
 	}
 }
 
@@ -245,6 +246,10 @@ func EventLabel(e api.Event) string {
 		return "再試行"
 	case "plugins_changed":
 		return "プラグイン変更"
+	case "settings_changed":
+		return "設定の変更"
+	case "repair_requested":
+		return "接続の修復（作り直し）"
 	case "reconfigure_rolled_back":
 		return "変更の巻き戻し"
 	case "delete_requested":
@@ -288,6 +293,12 @@ func MailTemplateLabel(t string) string {
 		return "構築完了"
 	case "instance_deleted":
 		return "削除完了"
+	}
+	// HaaS のテンプレート（haas_ で始まる）は、NaaS の同じ名前のものに製品の名前を添える。
+	if rest, ok := strings.CutPrefix(t, "haas_"); ok {
+		if l := MailTemplateLabel(rest); l != rest {
+			return l + "（Headscale）"
+		}
 	}
 	return t
 }

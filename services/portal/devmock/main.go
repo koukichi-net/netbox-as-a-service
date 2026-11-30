@@ -1,4 +1,5 @@
 // devmock は auth（OIDC と管理 API）/ tenant / notifier の偽物を 1 つのポートで動かす（開発と画面の撮影用）。
+// HaaS の haas-tenant と haas-control の偽物は、同じポートの /haas の下で動かす（TENANT_URL と CONTROL_URL に http://<addr>/haas を渡す）。
 //
 //	go run ./devmock -addr 127.0.0.1:18510 -user-portal http://127.0.0.1:18501 -admin-portal http://127.0.0.1:18502
 //
@@ -21,9 +22,14 @@ var DevTokens = fakeupstream.Tokens{
 	TenantUser: "dev-tenant-user", TenantAdmin: "dev-tenant-admin", AuthAdmin: "dev-auth-admin", Notifier: "dev-notifier",
 }
 
+// HaaS の開発用のダミー値。
+var DevHaaSTokens = fakeupstream.HaaSTokens{User: "dev-haas-user", Admin: "dev-haas-admin",
+	ControlUser: "dev-haas-control-user", ControlAdmin: "dev-haas-control-admin"}
+
 const (
 	devUserSecret  = "dev-user-portal-secret"
 	devAdminSecret = "dev-admin-portal-secret"
+	devHaaSSecret  = "dev-haas-user-portal-secret"
 )
 
 func main() {
@@ -32,6 +38,8 @@ func main() {
 	base := flag.String("base-domain", "naas.iikanzi.com", "BASE_DOMAIN")
 	userPortal := flag.String("user-portal", "http://127.0.0.1:18501", "利用者ポータルの公開 URL")
 	adminPortal := flag.String("admin-portal", "http://127.0.0.1:18502", "管理者ポータルの公開 URL")
+	haasPortal := flag.String("haas-portal", "http://127.0.0.1:18503", "HaaS の利用者ポータルの公開 URL")
+	haasBase := flag.String("haas-base-domain", "haas.iikanzi.com", "HaaS の BASE_DOMAIN")
 	advance := flag.Duration("advance", 0, "操作したインスタンスを次の状態へ進めるまでの時間（0 なら進めない）")
 	maxTotal := flag.Int("max-total", 0, "全体のインスタンス数の上限（0 なら無制限）")
 	flag.Parse()
@@ -44,10 +52,28 @@ func main() {
 	f.MaxTotal = *maxTotal
 	f.Seed()
 	f.SeedClients(*userPortal, *adminPortal, devUserSecret, devAdminSecret)
+	f.SeedHaaSClient(*haasPortal, devHaaSSecret)
+
+	h := fakeupstream.NewHaaS(DevHaaSTokens, *haasBase)
+	h.Advance = *advance
+	h.MaxTotal = *maxTotal
+	h.Seed()
+	mux := http.NewServeMux()
+	mux.Handle("/haas/", http.StripPrefix("/haas", h))
+	mux.HandleFunc("POST /_fake/haas/reset", func(w http.ResponseWriter, r *http.Request) {
+		h.Reset()
+		w.WriteHeader(204)
+	})
+	// 撮影用：運営用の API キーが無効になった状態を作る（作り直しで直る）
+	mux.HandleFunc("POST /_fake/haas/operator_key", func(w http.ResponseWriter, r *http.Request) {
+		h.Mu(func() { h.OperatorKeyRejected[r.URL.Query().Get("id")] = true })
+		w.WriteHeader(204)
+	})
+	mux.Handle("/", f)
 
 	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	log.Info("devmock listening", "addr", *addr, "issuer", *issuer, "advance", advance.String())
-	srv := &http.Server{Addr: *addr, Handler: f, ReadHeaderTimeout: 5 * time.Second}
+	srv := &http.Server{Addr: *addr, Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 	if err := srv.ListenAndServe(); err != nil {
 		log.Error("serve", "err", err)
 		os.Exit(1)

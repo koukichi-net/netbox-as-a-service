@@ -1,0 +1,51 @@
+{{define "content"}}{{$i := .Data.Instance}}{{$u := .Data.User}}
+{{template "inst-header" .}}
+{{template "sub-back" dict "Href" (printf "/instances/%s/users" $i.ID) "Label" "ユーザーの一覧"}}
+{{if .Data.Unavailable}}{{template "hs-unavailable" .}}{{else}}
+<h2 class="sub-head mono" data-testid="user-name">{{$u.Name}}</h2>
+
+<div class="cols cols-top">
+  <section class="panel">
+    <h2 class="panel-title">詳細</h2>
+    <dl class="props">
+      <div><dt>名前</dt><dd class="mono">{{$u.Name}}</dd></div>
+      <div><dt>表示名</dt><dd>{{if $u.DisplayName}}{{$u.DisplayName}}{{else}}<span class="muted">—</span>{{end}}</dd></div>
+      <div><dt>メールアドレス</dt><dd class="mono break">{{if $u.Email}}{{$u.Email}}{{else}}<span class="muted">—</span>{{end}}</dd></div>
+      <div><dt>ID</dt><dd class="mono">{{$u.ID}}</dd></div>
+      <div><dt>作成日時</dt><dd class="mono">{{when $u.CreatedAt}}</dd></div>
+      {{if .Data.NodesKnown}}<div><dt>端末</dt><dd>{{if .Data.UserNodes}}<ul class="linklist">{{range .Data.UserNodes}}<li><a class="mono" href="/instances/{{$i.ID}}/nodes/{{.ID}}">{{.Name}}</a></li>{{end}}</ul>{{else}}<span class="muted">なし</span>{{end}}</dd></div>{{end}}
+    </dl>
+  </section>
+
+  <section class="panel">
+    <h2 class="panel-title">名前を変える</h2>
+    {{if eq .Form.Name "rename"}}{{template "form-message" .}}{{end}}
+    <form method="post" action="/instances/{{$i.ID}}/users/{{$u.ID}}/rename" class="form" novalidate>
+      {{template "csrf" .}}
+      <div class="field">
+        <label for="new_name">新しい名前</label>
+        <input id="new_name" name="new_name" type="text" class="mono" required maxlength="63" autocomplete="off" autocapitalize="off" spellcheck="false"
+          value="{{if eq .Form.Name "rename"}}{{.Form.Get "new_name"}}{{else}}{{$u.Name}}{{end}}"{{if .Form.Err "new_name"}} aria-invalid="true" aria-describedby="new_name-error"{{end}}>
+        {{with .Form.Err "new_name"}}<p class="field-error" id="new_name-error">{{.}}</p>{{end}}
+      </div>
+      <div class="actions"><button type="submit" class="btn btn-secondary">名前を変える</button></div>
+    </form>
+  </section>
+</div>
+
+<section class="panel panel-danger">
+  <h2 class="panel-title">ユーザーを削除する</h2>
+  <p><strong class="strong">削除すると元に戻せません。</strong>このユーザーの端末が残っているあいだは削除できないため、先に端末を削除してください。</p>
+  {{if eq .Form.Name "delete"}}{{template "form-message" .}}{{end}}
+  {{with .Form.Err "confirm"}}<p class="field-error" id="confirm-error">{{.}}</p>{{end}}
+  <form method="post" action="/instances/{{$i.ID}}/users/{{$u.ID}}/delete" class="form confirm" data-confirm="{{$u.Name}}">
+    {{template "csrf" .}}
+    <div class="field">
+      <label for="confirm">確認のため <span class="mono kbd">{{$u.Name}}</span> と入力してください</label>
+      <input id="confirm" name="confirm" type="text" class="mono" autocomplete="off" autocapitalize="off" spellcheck="false" required data-confirm-input{{if .Form.Err "confirm"}} aria-invalid="true" aria-describedby="confirm-error"{{end}}>
+    </div>
+    <div class="actions"><button type="submit" class="btn btn-danger" data-confirm-button>削除する</button></div>
+  </form>
+</section>
+{{end}}
+{{end}}

@@ -10,9 +10,9 @@ import (
 
 var allVars = []string{
 	"LISTEN_ADDR", "DB_DSN", "DB_DSN_FILE", "INTERNAL_API_TOKEN", "INTERNAL_API_TOKEN_FILE",
-	"READONLY_API_TOKEN", "READONLY_API_TOKEN_FILE", "ALLOWED_URL_HOSTS", "REQUIRE_HTTPS_URLS",
+	"READONLY_API_TOKEN", "READONLY_API_TOKEN_FILE", "ALLOWED_URL_HOSTS", "HAAS_ALLOWED_URL_HOSTS", "REQUIRE_HTTPS_URLS",
 	"SMTP_HOST", "SMTP_PORT", "SMTP_TLS", "SMTP_HELO_NAME", "SMTP_TIMEOUT", "POLL_INTERVAL", "RETRY_INTERVALS",
-	"MAIL_FROM", "MAIL_ENVELOPE_FROM", "FAILED_DATA_RETENTION", "MESSAGE_RETENTION",
+	"MAIL_FROM", "HAAS_MAIL_FROM", "MAIL_ENVELOPE_FROM", "FAILED_DATA_RETENTION", "MESSAGE_RETENTION",
 }
 
 // setEnv は必須の値をそろえ、over で上書きする（空文字は未設定の扱い）。
@@ -45,6 +45,16 @@ func TestLoadDefaults(t *testing.T) {
 	if c.MailEnvelopeFrom != "naas-admin@iikanzi.com" {
 		t.Fatalf("エンベロープ From の既定は MAIL_FROM のアドレス: %q", c.MailEnvelopeFrom)
 	}
+	if c.HaaSMailFrom == nil || c.HaaSMailFrom.Name != "Headscale as a Service" || c.HaaSMailFrom.Address != "haas-admin@iikanzi.com" {
+		t.Fatalf("HAAS_MAIL_FROM の既定: %+v", c.HaaSMailFrom)
+	}
+	// HAAS_ALLOWED_URL_HOSTS がなければ、HaaS のテンプレートの URL はどれも通らない（注意を出して起動はする）
+	if c.HaaSURLPolicy == nil || len(c.HaaSURLPolicy.Hosts) != 0 || c.HaaSURLPolicy.Check("https://naas.iikanzi.com/") == "" {
+		t.Fatalf("HaaS の URL の既定: %+v", c.HaaSURLPolicy)
+	}
+	if len(c.Warnings) != 1 || !strings.Contains(c.Warnings[0], "HAAS_ALLOWED_URL_HOSTS") {
+		t.Fatalf("注意: %v", c.Warnings)
+	}
 	if c.FailedDataRetention != 24*time.Hour || c.MessageRetention != 90*24*time.Hour {
 		t.Fatalf("保存期間: %v %v", c.FailedDataRetention, c.MessageRetention)
 	}
@@ -71,9 +81,11 @@ func TestLoadValues(t *testing.T) {
 		"READONLY_API_TOKEN_FILE": write("ro", "ro-token\n"),
 		"REQUIRE_HTTPS_URLS":      "true",
 		"SMTP_PORT":               "1025", "SMTP_TIMEOUT": "30s",
-		"MAIL_ENVELOPE_FROM":    "bounce@naas.iikanzi.com",
-		"RETRY_INTERVALS":       "1s, 2s",
-		"FAILED_DATA_RETENTION": "48h", "MESSAGE_RETENTION": "30d",
+		"MAIL_ENVELOPE_FROM":     "bounce@naas.iikanzi.com",
+		"HAAS_MAIL_FROM":         "HaaS 運営 <haas@example.com>",
+		"HAAS_ALLOWED_URL_HOSTS": "haas.iikanzi.com,*.haas.iikanzi.com,naas.iikanzi.com:8443",
+		"RETRY_INTERVALS":        "1s, 2s",
+		"FAILED_DATA_RETENTION":  "48h", "MESSAGE_RETENTION": "30d",
 	})
 	c, err := Load()
 	if err != nil {
@@ -90,6 +102,20 @@ func TestLoadValues(t *testing.T) {
 	}
 	if c.FailedDataRetention != 48*time.Hour || c.MessageRetention != 30*24*time.Hour {
 		t.Fatalf("%v %v", c.FailedDataRetention, c.MessageRetention)
+	}
+	if c.HaaSMailFrom.Name != "HaaS 運営" || c.HaaSMailFrom.Address != "haas@example.com" {
+		t.Fatalf("HAAS_MAIL_FROM: %+v", c.HaaSMailFrom)
+	}
+	// 製品ごとの URL の一覧。https の要否は共通
+	if !c.HaaSURLPolicy.RequireHTTPS || len(c.HaaSURLPolicy.Hosts) != 3 {
+		t.Fatalf("HaaS の URL: %+v", c.HaaSURLPolicy)
+	}
+	if c.HaaSURLPolicy.Check("https://x.haas.iikanzi.com/") != "" || c.URLPolicy.Check("https://x.haas.iikanzi.com/") == "" {
+		t.Fatal("HaaS のホストは HaaS の一覧にだけある")
+	}
+	// HAAS_MAIL_FROM のドメインが MAIL_FROM と違うので注意が出る（起動は止めない）
+	if len(c.Warnings) != 1 || !strings.Contains(c.Warnings[0], "DKIM") {
+		t.Fatalf("注意: %v", c.Warnings)
 	}
 }
 
@@ -119,6 +145,9 @@ func TestLoadErrors(t *testing.T) {
 		{"MAIL_FROM がない", map[string]string{"MAIL_FROM": ""}, "MAIL_FROM"},
 		{"MAIL_FROM にドメインがない", map[string]string{"MAIL_FROM": "naas-admin"}, "MAIL_FROM"},
 		{"MAIL_ENVELOPE_FROM", map[string]string{"MAIL_ENVELOPE_FROM": "bounce"}, "MAIL_ENVELOPE_FROM"},
+		{"HAAS_MAIL_FROM にドメインがない", map[string]string{"HAAS_MAIL_FROM": "haas-admin"}, "HAAS_MAIL_FROM"},
+		{"HAAS_ALLOWED_URL_HOSTS にスキーム", map[string]string{"HAAS_ALLOWED_URL_HOSTS": "https://haas.iikanzi.com"}, "HAAS_ALLOWED_URL_HOSTS"},
+		{"HAAS_MAIL_FROM に改行", map[string]string{"HAAS_MAIL_FROM": "a <x@iikanzi.com>\nBcc: y@example.com"}, "HAAS_MAIL_FROM"},
 		{"FAILED_DATA_RETENTION", map[string]string{"FAILED_DATA_RETENTION": "1y"}, "FAILED_DATA_RETENTION"},
 		{"MESSAGE_RETENTION が 0", map[string]string{"MESSAGE_RETENTION": "0d"}, "MESSAGE_RETENTION"},
 	}

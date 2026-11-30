@@ -1,0 +1,31 @@
+{{define "content"}}
+<div class="page-head">
+  <h1 class="page-title">インスタンス</h1>
+  {{if .Data.Items}}<a class="btn btn-primary" href="/instances/new">{{template "icon-plus"}}新しく申請する</a>{{end}}
+</div>
+
+{{if .Data.Items}}
+<ul class="ilist">
+  {{range .Data.Items}}{{$c := .Instance}}
+  <li>
+    <a class="irow" href="/instances/{{.ID}}">
+      <span class="irow-state">{{template "istatus" $c}}{{with queued $c}}<span class="irow-queue">あと <span class="mono">{{.}}</span> 件</span>{{end}}</span>
+      <span class="irow-host">{{template "fqdn" $c}}</span>
+      <span class="irow-meta irow-meta-2">
+        <span class="mono">{{if .HeadscaleVersion}}v{{.HeadscaleVersion}}{{else}}—{{end}}</span>
+        {{if showsExpiry $c}}{{$e := expiry $c}}<span class="irow-exp{{with $e.Tone}} exp-{{.}}{{end}}" data-testid="irow-expiry">期限 <span class="mono">{{date $e.At}}</span>{{if $e.Tone}}<span class="irow-left">{{template "days-left" $e}}</span>{{end}}</span>{{else}}<span class="mono">{{date .CreatedAt}}</span>{{end}}
+      </span>
+      <span class="irow-go">{{template "icon-chevron"}}</span>
+    </a>
+  </li>
+  {{end}}
+</ul>
+{{if .PollURL}}<p class="poll-note"><span class="led led-busy is-blink" aria-hidden="true"></span>処理中のものがあるため、5 秒ごとに状態を確かめています</p>{{end}}
+{{else}}
+<section class="empty">
+  <h2 class="empty-title">まだ Headscale はありません</h2>
+  <p class="empty-text">Headscale ID を決めて申請してください。承認されると <span class="mono nowrap">&lt;ID&gt;.{{.BaseDomain}}</span> で使えるようになります。</p>
+  <a class="btn btn-primary" href="/instances/new">{{template "icon-plus"}}申請する</a>
+</section>
+{{end}}
+{{end}}

@@ -1,0 +1,22 @@
+# このファイルは haas-provisioner が作る。手で書き換えない。
+http:
+  routers:
+    {{.Name}}:
+      rule: {{q .Rule}}
+      entryPoints:
+        - {{q .Entrypoint}}
+      service: {{.Name}}
+{{- if .Middlewares}}
+      middlewares:
+{{- range .Middlewares}}
+        - {{q .}}
+{{- end}}
+{{- end}}
+{{- if .TLS}}
+      tls: {}
+{{- end}}
+  services:
+    {{.Name}}:
+      loadBalancer:
+        servers:
+          - url: {{q .ServerURL}}

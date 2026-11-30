@@ -1,0 +1,47 @@
+{{define "content"}}{{$i := .Data.Instance}}
+{{template "inst-header" .}}
+{{if .Data.Unavailable}}{{template "hs-unavailable" .}}{{else}}
+{{template "created-key" .}}
+{{if .Data.ListFailed}}<div class="notice notice-bad" role="alert" data-testid="list-failed"><span class="led led-bad" aria-hidden="true"></span><div>キーは作りましたが、一覧を読めませんでした。上のキーを控えてから、しばらくして画面を開き直してください。</div></div>{{end}}
+
+<section class="panel">
+  <h2 class="panel-title">API キーを作る</h2>
+  <p class="panel-lead">Headscale の REST API（<span class="mono">{{$i.URL}}/api/v1/…</span>）を、スクリプトなどから直接使うためのキーです。</p>
+  <div class="notice notice-warn"><span class="led led-wait" aria-hidden="true"></span><div>API キーには権限の範囲がありません。キーを持つ人は、この Headscale のユーザー、端末、キー、ACL をすべて操作できます。必要な期間だけ使い、使い終わったら失効させてください。</div></div>
+  {{if eq .Form.Name "create"}}{{template "form-message" .}}{{end}}
+  <form method="post" action="/instances/{{$i.ID}}/apikeys" class="form form-grid" novalidate>
+    {{template "csrf" .}}
+    <div class="field">
+      <label for="expiration">期限</label>
+      <select id="expiration" name="expiration"{{if .Form.Err "expiration"}} aria-invalid="true" aria-describedby="expiration-error"{{end}}>
+        {{range .Data.Expiries}}<option value="{{.Value}}"{{if eq .Value ($.Form.Get "expiration")}} selected{{end}}>{{.Label}}</option>{{end}}
+      </select>
+      {{with .Form.Err "expiration"}}<p class="field-error" id="expiration-error">{{.}}</p>{{end}}
+    </div>
+    <div class="actions"><button type="submit" class="btn btn-secondary">{{template "icon-plus"}}キーを作る</button></div>
+  </form>
+</section>
+
+{{if .Data.Keys}}
+<div class="table-wrap section-gap">
+<table class="table table-stack" data-testid="apikeys">
+  <thead><tr><th scope="col">状態</th><th scope="col">接頭辞</th><th scope="col">期限</th><th scope="col">最後に使った時刻</th><th scope="col">作成</th></tr></thead>
+  <tbody>
+  {{range .Data.Keys}}
+  <tr{{if ne .State.Tone "ok"}} class="is-dim"{{end}}>
+    <td data-label="状態" class="nowrap">{{template "led-label" dict "Tone" .State.Tone "Label" .State.Label}}</td>
+    <td data-label="接頭辞"><a class="rowlink mono" href="/instances/{{$i.ID}}/apikeys/{{.Prefix}}">{{.DisplayPrefix}}</a></td>
+    <td data-label="期限" class="mono nowrap">{{.Expiry}}</td>
+    <td data-label="最後に使った時刻" class="mono nowrap">{{.LastSeen}}</td>
+    <td data-label="作成" class="mono nowrap">{{date .CreatedAt}}</td>
+  </tr>
+  {{end}}
+  </tbody>
+</table>
+</div>
+<p class="hint">キーの本体は作ったときにしか表示できません。一覧にはキーの先頭（接頭辞）だけを出します。</p>
+{{else}}
+<section class="empty section-gap"><h2 class="empty-title">まだ API キーはありません</h2></section>
+{{end}}
+{{end}}
+{{end}}

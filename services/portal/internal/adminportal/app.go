@@ -21,6 +21,8 @@ type App struct {
 	Tenant   *api.Tenant
 	Auth     *api.AuthAdmin
 	Notifier *api.Notifier
+	// HaaS があれば、HaaS の画面（/haas/）と製品の切り替えを出す（haas.go）。
+	HaaS *HaaS
 }
 
 func New(srv *web.Server, tenant *api.Tenant, auth *api.AuthAdmin, notifier *api.Notifier) *App {
@@ -63,23 +65,42 @@ func (a *App) router() *web.Router {
 	rt.Handle("POST /users/{id}/admin", a.setAdmin)
 	rt.Handle("GET /plugins", a.plugins)
 	rt.Handle("GET /mail", a.mail)
+	a.haasRoutes(rt)
 	return rt
 }
 
 func viewer(r *http.Request) *web.Viewer { return web.ViewerFrom(r.Context()) }
 
 // page は左の一覧に出す件数を添えた Page を作る。
+// HaaS を使うときは製品の切り替えも足す。利用者とメールの画面（両方の製品で共通）は、最後に見た製品の左の帯を出す。
 func (a *App) page(w http.ResponseWriter, r *http.Request, title, nav string) (*web.Page, *api.Stats) {
 	p := a.NewPage(w, r, title, nav)
 	st, err := a.Tenant.Stats(r.Context())
 	if err != nil {
 		a.Logger.Warn("stats", "err", err)
-		return p, &api.Stats{ByStatus: map[string]int{}}
+		st = &api.Stats{ByStatus: map[string]int{}}
+	} else {
+		if st.ByStatus == nil {
+			st.ByStatus = map[string]int{}
+		}
+		p.Counts = st.ByStatus
 	}
-	if st.ByStatus == nil {
-		st.ByStatus = map[string]int{}
+	if a.HaaS != nil {
+		cur := web.ProductNaaS
+		switch nav {
+		case "users", "mail", "":
+			if a.Pref(r, productPref) == web.ProductHaaS {
+				cur = web.ProductHaaS
+			}
+		default:
+			a.SetPref(w, productPref, web.ProductNaaS)
+		}
+		hc := a.haasCounts(r)
+		p.Products = a.productLinks(r, cur, st.ByStatus, hc)
+		if cur == web.ProductHaaS {
+			p.Product, p.Counts = web.ProductHaaS, hc
+		}
 	}
-	p.Counts = st.ByStatus
 	return p, st
 }
 

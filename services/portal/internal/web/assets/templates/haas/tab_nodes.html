@@ -1,0 +1,59 @@
+{{define "content"}}{{$i := .Data.Instance}}
+{{template "inst-header" .}}
+{{if .Data.Unavailable}}{{template "hs-unavailable" .}}{{else}}
+
+{{if .Data.Nodes}}
+<div class="table-wrap">
+<table class="table table-stack" data-testid="nodes">
+  <thead><tr><th scope="col">状態</th><th scope="col">名前</th><th scope="col">ユーザー</th><th scope="col">アドレス</th><th scope="col">最後に見えた時刻</th><th scope="col">期限</th><th scope="col">タグ</th></tr></thead>
+  <tbody>
+  {{range .Data.Nodes}}
+  <tr data-node="{{.Name}}">
+    <td data-label="状態" class="nowrap">{{if .Expired}}{{template "led-label" dict "Tone" "bad" "Label" "失効"}}{{else if .Online}}{{template "led-label" dict "Tone" "ok" "Label" "オンライン"}}{{else}}{{template "led-label" dict "Tone" "off" "Label" "オフライン"}}{{end}}</td>
+    <td data-label="名前"><span class="cell-2"><a class="rowlink mono" href="/instances/{{$i.ID}}/nodes/{{.ID}}">{{.Name}}</a>{{if and .Hostname (ne .Hostname .Name)}}<span class="mono muted">{{.Hostname}}</span>{{end}}</span></td>
+    <td data-label="ユーザー" class="mono">{{with .User}}{{.Name}}{{else}}<span class="muted">タグで登録</span>{{end}}</td>
+    <td data-label="アドレス"><span class="cell-2">{{range .IPv4}}<span class="mono">{{.}}</span>{{end}}{{range .IPv6}}<span class="mono muted">{{.}}</span>{{end}}</span></td>
+    <td data-label="最後に見えた時刻" class="mono nowrap">{{if .Online}}<span class="muted">いま</span>{{else}}{{.LastSeen}}{{end}}</td>
+    <td data-label="期限" class="mono nowrap">{{.Expiry}}</td>
+    <td data-label="タグ"><span class="cell-2">{{template "tags" .Tags}}{{with .Pending}}<span class="small exp-warn nowrap" data-testid="pending-routes">未承認の経路 {{len .}}</span>{{end}}</span></td>
+  </tr>
+  {{end}}
+  </tbody>
+</table>
+</div>
+{{else}}
+<section class="empty" data-testid="nodes-empty">
+  <h2 class="empty-title">まだ端末はありません</h2>
+  <p class="empty-text">認証キーのタブでキーを作り、端末で <span class="mono">tailscale up --login-server {{$i.URL}} --authkey &lt;認証キー&gt;</span> を実行すると、ここに出ます。</p>
+</section>
+{{end}}
+
+<section class="panel section-gap">
+  <h2 class="panel-title">登録の ID で追加する</h2>
+  <p class="panel-lead">端末で <span class="mono">tailscale up --login-server {{$i.URL}}</span> を実行すると、登録の URL が表示されます。その URL（または最後の部分の ID）を貼り付けて承認します。</p>
+  {{if .Data.Users}}
+  {{if eq .Form.Name "register"}}{{template "form-message" .}}{{end}}
+  <form method="post" action="/instances/{{$i.ID}}/nodes/register" class="form form-grid" novalidate>
+    {{template "csrf" .}}
+    <div class="field">
+      <label for="user_id">ユーザー</label>
+      <select id="user_id" name="user_id"{{if .Form.Err "user_id"}} aria-invalid="true" aria-describedby="user_id-error"{{end}}>
+        <option value="">選んでください</option>
+        {{range .Data.Users}}<option value="{{.ID}}"{{if eq (print .ID) ($.Form.Get "user_id")}} selected{{end}}>{{.Name}}</option>{{end}}
+      </select>
+      {{with .Form.Err "user_id"}}<p class="field-error" id="user_id-error">{{.}}</p>{{end}}
+    </div>
+    <div class="field field-wide">
+      <label for="auth_id">登録の URL または ID</label>
+      <input id="auth_id" name="auth_id" type="text" class="mono" required maxlength="2048" autocomplete="off" autocapitalize="off" spellcheck="false"
+        value="{{.Form.Get "auth_id"}}" placeholder="{{$i.URL}}/register/…"{{if .Form.Err "auth_id"}} aria-invalid="true" aria-describedby="auth_id-error"{{end}}>
+      {{with .Form.Err "auth_id"}}<p class="field-error" id="auth_id-error">{{.}}</p>{{end}}
+    </div>
+    <div class="actions"><button type="submit" class="btn btn-secondary">承認して追加する</button></div>
+  </form>
+  {{else}}
+  <p class="hint">先に<a href="/instances/{{$i.ID}}/users">ユーザー</a>のタブでユーザーを作ってください。</p>
+  {{end}}
+</section>
+{{end}}
+{{end}}

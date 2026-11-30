@@ -543,6 +543,7 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 //	POST /_fake/reset                    見本のデータに戻す
 //	POST /_fake/client_group?id=…&group= クライアントに必要なグループを変える
 //	POST /_fake/revoke?sub=…              利用者のアクセストークンを失効させる（auth でのログアウトに当たる）
+//	POST /_fake/add_redirect?id=…&uri=…   クライアントの戻り先を足す（同じクライアントを別のポートでも動かす）
 func (f *Fake) control(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	switch r.URL.Path {
@@ -557,6 +558,15 @@ func (f *Fake) control(w http.ResponseWriter, r *http.Request) {
 		f.Seed()
 	case "/_fake/revoke":
 		f.RevokeTokens(q.Get("sub"))
+	case "/_fake/add_redirect":
+		// 同じクライアントを別のポートでも動かすとき（撮影で、HaaS を有効にした管理者ポータルを足す）
+		f.Mu(func() {
+			if c, ok := f.oidc.clients[q.Get("id")]; ok {
+				u := strings.TrimSuffix(q.Get("uri"), "/auth/callback")
+				c.RedirectURIs = append(c.RedirectURIs, u+"/auth/callback")
+				c.PostLogoutURIs = append(c.PostLogoutURIs, u+"/login")
+			}
+		})
 	case "/_fake/client_group":
 		f.Mu(func() {
 			if c, ok := f.oidc.clients[q.Get("id")]; ok {

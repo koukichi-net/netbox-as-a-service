@@ -1,0 +1,27 @@
+# HaaS の経路（開発）。traefik-config コンテナが ${...} を展開して edge-dynamic に haas.yml として置く。
+# テナントの Headscale の経路は haas-provisioner が haas-tenant-<id>.yml として同じ場所に置き、haas-tenant-headers@file を参照する。
+# 名前は NaaS とぶつからないよう haas- を前置する。
+# Headscale の接続（POST /ts2021 の Upgrade と、つないだままの接続）を妨げるミドルウェアは付けない（haas.prod.yml の冒頭）。
+http:
+  routers:
+    haas-user-portal:
+      rule: Host(`${HAAS_BASE_DOMAIN}`)
+      entryPoints: [web]
+      service: haas-user-portal
+      middlewares: [haas-headers]
+
+  services:
+    haas-user-portal:
+      loadBalancer:
+        servers:
+          - url: http://haas-user-portal:8080
+
+  middlewares:
+    haas-headers:
+      headers:
+        contentTypeNosniff: true
+    # テナントの Headscale（haas-provisioner が書くルーターが参照する）。開発では回数の上限を付けない（E2E の邪魔をしない）
+    haas-tenant-headers:
+      headers:
+        contentTypeNosniff: true
+        referrerPolicy: same-origin

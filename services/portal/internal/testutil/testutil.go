@@ -273,3 +273,55 @@ func (r Resp) Expect(t *testing.T, status int) Resp {
 
 // SetCookies は Set-Cookie をまとめた文字列（属性を確かめるのに使う）。
 func (r Resp) SetCookies() string { return strings.Join(r.Header.Values("Set-Cookie"), "\n") }
+
+// --- HaaS ---
+
+// HaaSTokens は HaaS の試験専用のダミー値。
+var HaaSTokens = fakeupstream.HaaSTokens{User: "test-haas-user", Admin: "test-haas-admin",
+	ControlUser: "test-haas-control-user", ControlAdmin: "test-haas-control-admin"}
+
+const (
+	HaaSBaseDomain  = "haas.example.test"
+	HaaSUserSecret  = "test-haas-user-secret-0123456789abcdef"
+	HaaSSessionKeyV = "test-haas-session-key-0123456789abcdef012345"
+)
+
+// HaaSUpstream は haas-tenant と haas-control の偽物を起動する（同じ URL を両方に使う）。
+func HaaSUpstream(t *testing.T) (*fakeupstream.HaaS, *httptest.Server) {
+	t.Helper()
+	h := fakeupstream.NewHaaS(HaaSTokens, HaaSBaseDomain)
+	h.Seed()
+	srv := httptest.NewServer(h)
+	t.Cleanup(srv.Close)
+	return h, srv
+}
+
+// StartHaaSPortal は HaaS の利用者ポータルを起動する。f は OIDC の偽物（auth）。
+func StartHaaSPortal(t *testing.T, f *fakeupstream.Fake, issuer string, mod func(*web.Options),
+	build func(*web.Server) http.Handler) *Portal {
+	t.Helper()
+	ts := httptest.NewServer(nil)
+	t.Cleanup(ts.Close)
+	f.SeedHaaSClient(ts.URL, HaaSUserSecret)
+	o := web.Options{
+		Portal:  web.PortalUser,
+		Product: web.ProductHaaS,
+		OIDC: oidcrp.New(oidcrp.Config{
+			Issuer: issuer, InternalURL: issuer, ClientID: fakeupstream.HaaSUserClientID, ClientSecret: HaaSUserSecret,
+			RedirectURL: ts.URL + "/auth/callback",
+		}),
+		SessionKey: []byte(HaaSSessionKeyV),
+		PublicURL:  ts.URL,
+		BaseDomain: HaaSBaseDomain,
+		Logger:     Logger(),
+	}
+	if mod != nil {
+		mod(&o)
+	}
+	srv, err := web.New(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts.Config.Handler = build(srv)
+	return &Portal{URL: ts.URL, Server: srv}
+}

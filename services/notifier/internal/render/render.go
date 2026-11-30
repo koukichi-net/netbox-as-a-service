@@ -47,13 +47,43 @@ func days(name string, optional bool, min int) Field {
 	return Field{Name: name, Kind: Int, Optional: optional, MinInt: min, MaxInt: 3650}
 }
 
-// DefaultBrand は brand_name が省略されたときに本文と外枠に出すサービス名。
+// DefaultBrand は brand_name が省略されたときに本文と外枠に出すサービス名（NaaS と auth のテンプレート）。
 const DefaultBrand = "NetBox as a Service"
+
+// HaaSBrand は HaaS のテンプレート（haas_*）の外枠に出すサービス名。
+const HaaSBrand = "Headscale as a Service"
+
+// Product はテンプレートがどの製品のものか。外枠のサービス名と差出人を製品ごとに選ぶ。
+type Product string
+
+const (
+	ProductNaaS Product = "naas" // NaaS と auth のテンプレート（差出人は MAIL_FROM）
+	ProductHaaS Product = "haas" // Headscale as a Service（haas_ で始まるテンプレート。差出人は HAAS_MAIL_FROM）
+)
+
+// HaaSPrefix は HaaS のテンプレート名の接頭辞。
+const HaaSPrefix = "haas_"
+
+// ProductOf はテンプレートの製品を返す。haas_ で始まるものが HaaS、ほかは NaaS。
+func ProductOf(template string) Product {
+	if strings.HasPrefix(template, HaaSPrefix) {
+		return ProductHaaS
+	}
+	return ProductNaaS
+}
+
+// BrandOf は、brand_name が無いときに外枠に出すサービス名を返す。
+func BrandOf(template string) string {
+	if ProductOf(template) == ProductHaaS {
+		return HaaSBrand
+	}
+	return DefaultBrand
+}
 
 // brand は auth が依頼するメールの任意の項目。本文と外枠に出すサービス名。
 var brand = Field{Name: "brand_name", Optional: true, Default: DefaultBrand, Max: 100}
 
-// Specs はテンプレートごとの data の項目。設計書 7 章の表と同じ。
+// Specs はテンプレートごとの data の項目。設計書 7 章の表と docs/haas-design.md 5.3 と同じ。
 var Specs = map[string][]Field{
 	"verify_email":   {{Name: "name"}, {Name: "verify_url", Kind: URL}, brand},
 	"password_reset": {{Name: "name"}, {Name: "reset_url", Kind: URL}, brand},
@@ -80,6 +110,24 @@ var Specs = map[string][]Field{
 	},
 	"instance_extended": {{Name: "name"}, {Name: "netbox_id"}, {Name: "expires_at", Max: 100}},
 	"instance_expired":  {{Name: "name"}, {Name: "netbox_id"}},
+
+	// HaaS（docs/haas-design.md 5.3）。NaaS の同名のものの netbox_id を headscale_id にし、admin_username と admin_password を除く
+	"haas_request_received":  {{Name: "name"}, {Name: "headscale_id"}, {Name: "fqdn"}},
+	"haas_admin_new_request": {{Name: "headscale_id"}, {Name: "requester_email", Kind: Email}, {Name: "admin_url", Kind: URL}},
+	"haas_request_rejected":  {{Name: "name"}, {Name: "headscale_id"}, {Name: "reason", Kind: Multiline, AllowEmpty: true}},
+	"haas_instance_ready": {
+		{Name: "name"}, {Name: "headscale_id"}, {Name: "url", Kind: URL},
+		// 有効期限の案内。3 つともあるときだけ本文に出す
+		days("ttl_days", true, 1), days("extend_days", true, 1), days("extend_window_days", true, 1),
+	},
+	"haas_instance_deleted": {{Name: "name"}, {Name: "headscale_id"}},
+	"haas_instance_expiring": {
+		{Name: "name"}, {Name: "headscale_id"}, {Name: "url", Kind: URL},
+		{Name: "expires_at", Max: 100}, days("days_left", false, 0), {Name: "portal_url", Kind: URL},
+		{Name: "extend_days", Kind: Int, Optional: true, Default: "30", MinInt: 1, MaxInt: 3650},
+	},
+	"haas_instance_extended": {{Name: "name"}, {Name: "headscale_id"}, {Name: "expires_at", Max: 100}},
+	"haas_instance_expired":  {{Name: "name"}, {Name: "headscale_id"}},
 }
 
 const (
@@ -315,8 +363,8 @@ func (r *Renderer) Render(template string, data map[string]string) (Rendered, er
 		hd[k] = v
 	}
 	hd["subject"] = subject
-	// 外枠に出すサービス名。brand_name を受け付けるテンプレートだけが変えられる
-	hd["brand"] = DefaultBrand
+	// 外枠に出すサービス名。既定は製品ごと（BrandOf）で、brand_name を受け付けるテンプレートだけが変えられる
+	hd["brand"] = BrandOf(template)
 	if b := data["brand_name"]; b != "" {
 		hd["brand"] = b
 	}

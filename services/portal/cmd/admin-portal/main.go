@@ -7,6 +7,7 @@ import (
 	"github.com/koukichi-net/netbox-as-a-service/services/portal/internal/adminportal"
 	"github.com/koukichi-net/netbox-as-a-service/services/portal/internal/api"
 	"github.com/koukichi-net/netbox-as-a-service/services/portal/internal/config"
+	"github.com/koukichi-net/netbox-as-a-service/services/portal/internal/haasapi"
 	"github.com/koukichi-net/netbox-as-a-service/services/portal/internal/oidcrp"
 	"github.com/koukichi-net/netbox-as-a-service/services/portal/internal/run"
 	"github.com/koukichi-net/netbox-as-a-service/services/portal/internal/web"
@@ -27,6 +28,15 @@ func main() {
 	authAdmin := api.NewAuthAdmin(cfg.AuthAdminURL, cfg.AuthAdminToken, nil)
 	notifier := api.NewNotifier(cfg.NotifierURL, cfg.NotifierAPIToken, nil)
 	oidc := oidcrp.New(run.OIDCConfig(cfg))
+	// HaaS の画面は HAAS_TENANT_URL があるときだけ出す。haas-tenant と haas-control は別のトークンで呼ぶ。
+	// /readyz には HaaS を含めない（HaaS が止まっていても、NaaS の管理は続けられるようにする）。
+	var haas *adminportal.HaaS
+	if cfg.HaaSTenantURL != "" {
+		haas = &adminportal.HaaS{Tenant: haasapi.NewTenant(cfg.HaaSTenantURL, cfg.HaaSTenantAPIToken, nil)}
+		if cfg.HaaSControlURL != "" {
+			haas.Control = haasapi.NewControl(cfg.HaaSControlURL, cfg.HaaSControlAPIToken, nil)
+		}
+	}
 	srv, err := web.New(web.Options{
 		Portal:        web.PortalAdmin,
 		OIDC:          oidc,
@@ -44,6 +54,9 @@ func main() {
 		os.Exit(1)
 	}
 	app := adminportal.New(srv, tenant, authAdmin, notifier)
+	if haas != nil {
+		app.WithHaaS(haas)
+	}
 	if err := run.Serve(log, cfg.ListenAddr, app.Handler()); err != nil {
 		log.Error("serve", "err", err)
 		os.Exit(1)

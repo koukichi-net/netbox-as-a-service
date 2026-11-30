@@ -1,0 +1,56 @@
+{{define "content"}}
+<div class="page-head">
+  <h1 class="page-title">承認待ち <span class="page-count mono">{{.Data.Total}}</span></h1>
+</div>
+<p class="page-lead">Headscale as a Service の申請です。</p>
+
+<dl class="tally tally-ops">
+  {{with .Data.Capacity}}{{if gt .Max 0}}<div class="tally-item{{if $.Data.Full}} is-full{{end}}" data-testid="capacity"><dt>稼働数</dt><dd><span class="mono tally-n">{{.Used}}</span><span class="tally-of mono"> / {{.Max}}</span></dd></div>{{end}}{{end}}
+  <div class="tally-item" data-testid="jobs"><dt>構築・変更・削除</dt><dd class="tally-text">処理中 <span class="mono tally-n">{{.Data.Queue.Running}}</span> 件、待ち <span class="mono tally-n">{{.Data.Queue.Waiting}}</span> 件</dd></div>
+</dl>
+<dl class="tally">
+  {{range .Data.Tally}}<div class="tally-item"><dt>{{template "status" .Status}}</dt><dd class="mono">{{.Count}}</dd></div>{{end}}
+</dl>
+{{if .Data.Items}}{{template "approve-hint" .Data}}{{end}}
+
+{{if .Data.Items}}
+<ul class="queue">
+  {{range .Data.Items}}
+  <li class="req" id="req-{{.ID}}">
+    <div class="req-main">
+      <h2 class="req-host"><a href="/haas/instances/{{.ID}}">{{template "fqdn" .Instance}}</a></h2>
+      <p class="req-who">{{.OwnerName}} <span class="mono muted">{{.OwnerEmail}}</span></p>
+      <dl class="req-props">
+        <div><dt>申請</dt><dd class="mono">{{when .CreatedAt}}</dd></div>
+      </dl>
+      {{with .Note}}<div class="quote"><p class="quote-label">申請者からの連絡</p><p class="quote-body">{{.}}</p></div>{{end}}
+    </div>
+    <div class="req-actions">
+      <form method="post" action="/haas/instances/{{.ID}}/approve">
+        {{template "csrf" $}}<input type="hidden" name="back" value="/haas/">
+        <button type="submit" class="btn btn-primary btn-block">承認する</button>
+      </form>
+      <details class="reject">
+        <summary class="btn btn-secondary btn-block">却下する</summary>
+        <form method="post" action="/haas/instances/{{.ID}}/reject" class="form">
+          {{template "csrf" $}}<input type="hidden" name="back" value="/haas/">
+          <div class="field">
+            <label for="reason-{{.ID}}">却下の理由</label>
+            <textarea id="reason-{{.ID}}" name="reason" rows="3" maxlength="500" required aria-describedby="reason-{{.ID}}-hint"></textarea>
+            <p class="hint" id="reason-{{.ID}}-hint">申請者へのメールにそのまま載ります</p>
+          </div>
+          <button type="submit" class="btn btn-danger btn-block">理由を送って却下する</button>
+        </form>
+      </details>
+    </div>
+  </li>
+  {{end}}
+</ul>
+{{with .Data.More}}<p class="queue-more" data-testid="queue-more">ほかに <span class="mono">{{.}}</span> 件あります。古い申請から {{len $.Data.Items}} 件を表示しています。上の申請を処理すると、続きが表示されます。</p>{{end}}
+{{else}}
+<section class="empty">
+  <h2 class="empty-title">承認待ちの申請はありません</h2>
+  <p class="empty-text">新しい申請が届くと、ここに並びます。</p>
+</section>
+{{end}}
+{{end}}
