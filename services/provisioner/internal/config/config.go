@@ -34,6 +34,9 @@ type Config struct {
 	TraefikProbeURL   string
 	TenantEdgeNetwork string
 	TenantSubnetPool  netip.Prefix
+	// TraefikTenantEdgeIP は TENANT_EDGE_NETWORK での Traefik のアドレス。MCP サーバー（uvicorn）が
+	// X-Forwarded-For・X-Forwarded-Proto を信じる相手として渡す（FORWARDED_ALLOW_IPS）
+	TraefikTenantEdgeIP string
 
 	NetboxImage       string
 	PluginCatalogFile string
@@ -55,6 +58,8 @@ type Config struct {
 // Limits はテナントのサービスごとの資源の上限（compose の mem_limit など）。
 type Limits struct {
 	Netbox, Worker, Postgres, Redis stack.Limits
+	// MCP は NetBox MCP サーバー（mcp_enabled のテナントだけで動く）
+	MCP stack.Limits
 }
 
 var (
@@ -153,13 +158,14 @@ func Load(getenv func(string) string) (*Config, error) {
 		TraefikTLS:          boolean("TRAEFIK_TLS", true),
 		TraefikProbeURL:     strings.TrimRight(get("TRAEFIK_PROBE_URL", ""), "/"),
 		TenantEdgeNetwork:   get("TENANT_EDGE_NETWORK", ""),
+		TraefikTenantEdgeIP: get("TRAEFIK_TENANT_EDGE_IP", ""),
 		NetboxImage:         get("NETBOX_IMAGE", "naas-netbox:current"),
 		PluginCatalogFile:   get("PLUGIN_CATALOG_FILE", ""),
 		MaxConcurrentJobs:   integer("MAX_CONCURRENT_JOBS", 1, 1),
 		WorkerID:            get("WORKER_ID", hostname),
 		ClaimInterval:       duration("CLAIM_INTERVAL", 3*time.Second),
 		HeartbeatInterval:   duration("HEARTBEAT_INTERVAL", 30*time.Second),
-		HealthTimeout:       duration("HEALTH_TIMEOUT", 15*time.Minute),
+		HealthTimeout:       duration("HEALTH_TIMEOUT", 30*time.Minute),
 		ProbeTimeout:        duration("PROBE_TIMEOUT", 2*time.Minute),
 		DockerBin:           get("DOCKER_BIN", "docker"),
 	}
@@ -171,6 +177,12 @@ func Load(getenv func(string) string) (*Config, error) {
 	required("BASE_DOMAIN", c.BaseDomain)
 	required("TRAEFIK_DYNAMIC_DIR", c.TraefikDynamicDir)
 	required("TENANT_EDGE_NETWORK", c.TenantEdgeNetwork)
+	required("TRAEFIK_TENANT_EDGE_IP", c.TraefikTenantEdgeIP)
+	if c.TraefikTenantEdgeIP != "" {
+		if _, err := netip.ParseAddr(c.TraefikTenantEdgeIP); err != nil {
+			errs = append(errs, fmt.Errorf("TRAEFIK_TENANT_EDGE_IP: invalid IP address %q", c.TraefikTenantEdgeIP))
+		}
+	}
 	required("WORKER_ID", c.WorkerID)
 
 	for key, v := range map[string]string{"TENANT_URL": c.TenantURL, "NOTIFIER_URL": c.NotifierURL, "TRAEFIK_PROBE_URL": c.TraefikProbeURL} {
@@ -238,6 +250,8 @@ func Load(getenv func(string) string) (*Config, error) {
 		Worker:   limits("WORKER", "512m", "320m", "0.5", 512),
 		Postgres: limits("POSTGRES", "256m", "96m", "0.5", 256),
 		Redis:    limits("REDIS", "96m", "16m", "0.25", 128),
+		// MCP サーバーは放置で約 81〜84MiB、ツールを 100 回呼んだあとで約 91MiB、最大（memory.peak）で約 103MiB（docs/design.md 6 章）
+		MCP: limits("MCP", "192m", "96m", "0.25", 64),
 	}
 	pgSize := func(key, def string) string {
 		v := get(key, def)

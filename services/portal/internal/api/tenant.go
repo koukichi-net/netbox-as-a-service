@@ -51,9 +51,12 @@ type Instance struct {
 	// LastRollbackAt はプラグインの変更を巻き戻した時刻（次の変更が成功したら nil）。
 	LastRollbackAt *time.Time `json:"last_rollback_at"`
 	// FailedJobType は failed のとき、失敗したジョブの種類（provision / reconfigure / destroy）。それ以外は空。
-	FailedJobType string    `json:"failed_job_type"`
-	CreatedAt     time.Time `json:"created_at"`
-	UpdatedAt     time.Time `json:"updated_at"`
+	FailedJobType string `json:"failed_job_type"`
+	// MCPEnabled は NetBox MCP サーバーを動かすか。MCPURL はその公開 URL（無効なら空）。
+	MCPEnabled bool      `json:"mcp_enabled"`
+	MCPURL     string    `json:"mcp_url"`
+	CreatedAt  time.Time `json:"created_at"`
+	UpdatedAt  time.Time `json:"updated_at"`
 }
 
 // 削除の理由（Instance.DeleteReason）。
@@ -145,7 +148,9 @@ type CreateInstanceInput struct {
 	OwnerName  string   `json:"owner_name"`
 	NetboxID   string   `json:"netbox_id"`
 	Plugins    []string `json:"plugins"`
-	Note       string   `json:"note"`
+	// MCPEnabled は NetBox MCP サーバーを動かすか（tenant は省くと有効にするが、portal は必ず送る）
+	MCPEnabled bool   `json:"mcp_enabled"`
+	Note       string `json:"note"`
 }
 
 func (t *Tenant) CreateInstance(ctx context.Context, in CreateInstanceInput) (*Instance, error) {
@@ -220,12 +225,14 @@ func (t *Tenant) Retry(ctx context.Context, id, actorID string) error {
 		map[string]string{"actor_id": actorID, "actor_role": RoleAdmin}, nil)
 }
 
-func (t *Tenant) SetPlugins(ctx context.Context, id, actorID, actorRole string, plugins []string) error {
-	if plugins == nil {
-		plugins = []string{}
+// SetPluginsAndMCP はプラグインの組み合わせと NetBox MCP サーバーの有無を変える（PUT /v1/instances/{id}/plugins。
+// 同じ reconfigure のジョブで反映される）。plugins が nil なら plugins を送らず、プラグインは今のまま（MCP サーバーだけを変える）。
+func (t *Tenant) SetPluginsAndMCP(ctx context.Context, id, actorID, actorRole string, plugins []string, mcpEnabled bool) error {
+	body := map[string]any{"actor_id": actorID, "actor_role": actorRole, "mcp_enabled": mcpEnabled}
+	if plugins != nil {
+		body["plugins"] = plugins
 	}
-	return t.do(ctx, http.MethodPut, "/v1/instances/"+url.PathEscape(id)+"/plugins",
-		map[string]any{"actor_id": actorID, "actor_role": actorRole, "plugins": plugins}, nil)
+	return t.do(ctx, http.MethodPut, "/v1/instances/"+url.PathEscape(id)+"/plugins", body, nil)
 }
 
 func (t *Tenant) DeleteInstance(ctx context.Context, id, actorID, actorRole string) (*Instance, error) {

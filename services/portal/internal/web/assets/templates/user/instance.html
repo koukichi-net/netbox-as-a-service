@@ -7,7 +7,7 @@
 
 {{/* 状態ごとの案内 */}}
 {{if .Data.RolledBack}}
-<div class="notice notice-warn" role="status" data-testid="rolled-back"><span class="led led-wait" aria-hidden="true"></span><div>プラグインの変更がうまくいかなかったため、元の組み合わせに戻しました。NetBox はこれまでどおり使えます。続けて失敗する場合は、{{if .Support}}<a href="mailto:{{.Support}}" class="mono">{{.Support}}</a> まで{{else}}運営に{{end}}ご連絡ください。</div></div>
+<div class="notice notice-warn" role="status" data-testid="rolled-back"><span class="led led-wait" aria-hidden="true"></span><div>プラグインや MCP サーバーの変更がうまくいかなかったため、元の構成に戻しました。NetBox はこれまでどおり使えます。続けて失敗する場合は、{{if .Support}}<a href="mailto:{{.Support}}" class="mono">{{.Support}}</a> まで{{else}}運営に{{end}}ご連絡ください。</div></div>
 {{end}}
 {{if eq $i.Status "running"}}
 <section class="live">
@@ -38,16 +38,16 @@
 <section class="phase">
   {{if queued $i}}
   {{template "queue-note" $i}}
-  <p class="phase-text">前の処理が終わると、プラグインの変更を始めます。反映には数分かかり、そのあいだ NetBox につながらないことがあります。</p>
+  <p class="phase-text">前の処理が終わると、プラグインや MCP サーバーの変更を始めます。反映には数分かかり、そのあいだ NetBox につながらないことがあります。</p>
   {{else}}
-  <p class="phase-text">プラグインの変更を反映しています。数分かかり、そのあいだ NetBox につながらないことがあります。</p>
+  <p class="phase-text">プラグインや MCP サーバーの変更を反映しています。数分かかり、そのあいだ NetBox につながらないことがあります。</p>
   {{end}}
   <p class="phase-sub">この画面は 5 秒ごとに状態を確かめます。</p>
 </section>
 {{else if eq $i.Status "failed"}}
 <section class="phase phase-bad" data-testid="failed" data-job="{{$i.FailedJobType}}">
   {{template "hops" $i}}
-  <p class="phase-text">{{if eq $i.FailedJobType "provision"}}構築がうまくいきませんでした。{{else if eq $i.FailedJobType "reconfigure"}}プラグインの変更がうまくいかず、NetBox につながらない状態になっていることがあります。{{else if eq $i.FailedJobType "destroy"}}削除がうまくいきませんでした。NetBox はまだ消えていません。{{else}}構築・変更・削除のいずれかの処理がうまくいきませんでした。{{end}}運営で状況を確かめています。しばらくたっても変わらない場合は、{{if .Support}}<a href="mailto:{{.Support}}" class="mono">{{.Support}}</a> まで{{else}}運営に{{end}}ご連絡ください。</p>
+  <p class="phase-text">{{if eq $i.FailedJobType "provision"}}構築がうまくいきませんでした。{{else if eq $i.FailedJobType "reconfigure"}}プラグインや MCP サーバーの変更がうまくいかず、NetBox につながらない状態になっていることがあります。{{else if eq $i.FailedJobType "destroy"}}削除がうまくいきませんでした。NetBox はまだ消えていません。{{else}}構築・変更・削除のいずれかの処理がうまくいきませんでした。{{end}}運営で状況を確かめています。しばらくたっても変わらない場合は、{{if .Support}}<a href="mailto:{{.Support}}" class="mono">{{.Support}}</a> まで{{else}}運営に{{end}}ご連絡ください。</p>
 </section>
 {{else if eq $i.Status "rejected"}}
 <section class="phase">
@@ -81,6 +81,7 @@
       <div><dt>NetBox ID</dt><dd class="mono">{{$i.NetboxID}}</dd></div>
       <div><dt>URL</dt><dd class="mono break">{{if $i.URL}}{{$i.URL}}{{else}}—{{end}}</dd></div>
       <div><dt>NetBox の版</dt><dd class="mono">{{if $i.NetboxVersion}}{{$i.NetboxVersion}}{{else}}—{{end}}</dd></div>
+      <div><dt>MCP サーバー</dt><dd data-testid="mcp-state">{{if $i.MCPEnabled}}有効{{else}}<span class="muted">無効</span>{{end}}</dd></div>
       <div><dt>申請日時</dt><dd class="mono">{{when $i.CreatedAt}}</dd></div>
       <div><dt>更新日時</dt><dd class="mono">{{when $i.UpdatedAt}}</dd></div>
       {{with $i.Note}}<div><dt>運営への連絡</dt><dd class="pre">{{.}}</dd></div>{{end}}
@@ -89,12 +90,14 @@
 
   {{if ne $i.Status "deleted"}}
   <section class="panel">
-    <h2 class="panel-title">プラグイン</h2>
+    <h2 class="panel-title">プラグインと MCP サーバー</h2>
     {{if .Data.CanEditPlugins}}
       {{$posted := eq .Form.Name "plugins"}}
       {{if $posted}}{{template "form-message" .}}{{end}}
       <form method="post" action="/instances/{{$i.ID}}/plugins" class="form">
         {{template "csrf" .}}
+        {{if .Data.Plugins}}
+        <input type="hidden" name="plugins_shown" value="1">
         <div class="plugins plugins-compact"{{if .Form.Err "plugins"}} aria-describedby="plugins-error"{{end}}>
           {{range .Data.Plugins}}
           <label class="plugin">
@@ -106,19 +109,45 @@
           </label>
           {{end}}
         </div>
+        {{else if .Data.PluginsUnavailable}}<p class="hint" data-testid="plugins-unavailable">プラグインの一覧を読めませんでした。いま入っているプラグインは変えずに、MCP サーバーだけを変更できます。</p>
+        {{else}}<p class="hint">選べるプラグインはいまありません。入っているプラグインは変わりません。</p>{{end}}
         {{with .Form.Err "plugins"}}<p class="field-error" id="plugins-error" data-testid="plugins-error">{{.}}</p>{{end}}
+        <div class="plugins plugins-compact">
+          {{template "mcp-option" dict "Checked" .Data.MCPChecked}}
+        </div>
         <p class="hint">反映には数分かかり、そのあいだ NetBox につながらないことがあります。外したプラグインのデータは残ります。</p>
         <div class="actions"><button type="submit" class="btn btn-secondary">変更を反映する</button></div>
       </form>
     {{else}}
       {{if $i.Plugins}}
       <ul class="taglist">{{range pluginNames $i.Plugins .Data.Plugins}}<li>{{.}}</li>{{end}}</ul>
-      {{else}}<p class="muted">選んでいません</p>{{end}}
-      {{if ne $i.Status "deleting"}}<p class="hint">プラグインは稼働中のときに変更できます。</p>{{end}}
+      {{else}}<p class="muted">プラグインは選んでいません</p>{{end}}
+      <p>MCP サーバーは{{if $i.MCPEnabled}}有効{{else}}無効{{end}}です。</p>
+      {{if ne $i.Status "deleting"}}<p class="hint">プラグインと MCP サーバーは稼働中のときに変更できます。</p>{{end}}
     {{end}}
   </section>
   {{end}}
 </div>
+
+{{if and $i.MCPEnabled $i.MCPURL (eq $i.Status "running")}}
+<section class="panel panel-mcp" data-testid="mcp-panel">
+  <h2 class="panel-title">MCP サーバーにつなぐ</h2>
+  <p>MCP に対応した AI エージェント（Claude Code など）から、この NetBox のデータを読み取れます。書き込みはできません。</p>
+  <dl class="props">
+    <div><dt>URL</dt><dd class="mono break" data-testid="mcp-url">{{$i.MCPURL}}</dd></div>
+    <div><dt>認証</dt><dd>NetBox の API トークンを <span class="mono">Authorization: Bearer</span> ヘッダーで送ります</dd></div>
+  </dl>
+  <p class="hint">Claude Code での追加の例</p>
+  <pre class="cmd mono" data-testid="mcp-example">claude mcp add --transport http netbox {{$i.MCPURL}} \
+  --header "Authorization: Bearer &lt;NetBox の API トークン&gt;"</pre>
+  <ul class="notice-list hint">
+    <li>トークンは NetBox で作ります（<a href="{{$i.URL}}/user/api-tokens/" target="_blank" rel="noopener noreferrer">ユーザーのメニューの API Tokens</a>）。MCP サーバーは、そのトークンの持ち主の権限でデータを読みます。</li>
+    <li>「Write enabled」を外した、読み取り専用のトークンを使ってください。</li>
+    <li>読めるのは NetBox 本体のデータ（機器、IP アドレスなど）です。プラグインのデータ（BGP など）は読めません。</li>
+    <li>OAuth でログインして接続するクライアントには対応していません。ヘッダーを指定できるクライアントを使ってください。</li>
+  </ul>
+</section>
+{{end}}
 
 {{template "delete-panel" .}}
 {{end}}

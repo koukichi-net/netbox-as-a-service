@@ -2,7 +2,7 @@
 http:
   routers:
     tenant-acme-net:
-      rule: "Host(`acme-net.naas.example.com`)"
+      rule: "Host(`acme-net.naas.example.com`) \u0026\u0026 !(Path(`/mcp`) || PathPrefix(`/mcp/`))"
       entryPoints:
         - "web"
       service: tenant-acme-net

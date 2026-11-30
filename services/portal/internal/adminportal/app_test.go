@@ -178,7 +178,7 @@ func TestFailedShowsLastErrorAndRetry(t *testing.T) {
 	r := e.c.Get("/instances/"+failed).Expect(t, 200)
 	r.Contains(t, "password authentication failed", "再試行する", "履歴", "システム", "構築に失敗しました", `data-job="provision"`, "構築に失敗</span>")
 	r = e.c.Get("/instances/"+fukuoka).Expect(t, 200)
-	r.Contains(t, "プラグインの変更に失敗しました（元の組み合わせには戻っていません）", "再試行すると変更をやり直します", "変更の受付", "変更に失敗")
+	r.Contains(t, "プラグインや MCP サーバーの変更に失敗しました（元の構成には戻っていません）", "再試行すると変更をやり直します", "変更の受付", "変更に失敗")
 	r.NotContains(t, "構築に失敗しました")
 	e.f.Mu(func() { e.f.Instances[fukuoka].FailedJobType = "" })
 	e.c.Get("/instances/"+fukuoka).Contains(t, "構築・変更・削除のいずれかに失敗しました")
@@ -201,8 +201,11 @@ func TestInstanceDetails(t *testing.T) {
 	r.Contains(t, `data-testid="netbox-image"`, "naas-netbox:4.3.2-0123456789ab", `data-testid="expiry"`, "30 日延長する", "利用者が自分で延長できるのは",
 		web.JPDateHour(e.f.Instance(running).ExpiresAt.Add(-fakeupstream.ExtendWindow)))
 	r.NotContains(t, ` disabled>`)
+	// MCP サーバーの有無（有効なら URL も）
+	r.Contains(t, `data-testid="mcp-state">有効`, "https://lab-tokyo."+e.f.BaseDomain+"/mcp")
+	e.c.Get("/instances/"+sendai).Expect(t, 200).Contains(t, `data-testid="mcp-state"><span class="muted">無効</span>`)
 	r = e.c.Get("/instances/"+sendai).Expect(t, 200)
-	r.Contains(t, "プラグインの変更に失敗したため、元の組み合わせに戻しました", "ImproperlyConfigured", "変更の巻き戻し")
+	r.Contains(t, "プラグインや MCP サーバーの変更に失敗したため、元の構成に戻しました", "ImproperlyConfigured", "変更の巻き戻し")
 	e.c.Get("/instances/"+expired).Expect(t, 200).Contains(t, "自動で削除されました", "有効期限切れ", "期限切れで削除")
 	// 利用者や管理者が消したものは、期限を過ぎてから消しても期限切れとは書かない
 	e.f.Mu(func() { e.f.Instances[expired].DeleteReason = "user" })

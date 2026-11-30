@@ -172,6 +172,12 @@ func TestMigrateFromVersion1(t *testing.T) {
 	if v := days("I0000000000000000000000003"); v.Valid {
 		t.Errorf("構築に失敗しただけのものに期限が付いた: %v", v)
 	}
+	// 既存のインスタンスは MCP サーバーを無効のままにする（勝手に構成を変えない）
+	var mcpOn, prevMCP int
+	d.QueryRow("SELECT COUNT(*), COUNT(previous_mcp_enabled) FROM instances WHERE mcp_enabled <> 0").Scan(&mcpOn, &prevMCP)
+	if mcpOn != 0 || prevMCP != 0 {
+		t.Errorf("既存の行で mcp_enabled が有効になった: %d 件（previous_mcp_enabled あり %d 件）", mcpOn, prevMCP)
+	}
 	for id, want := range map[string]string{"I0000000000000000000000004": "admin", "I0000000000000000000000005": "withdrawn", "I0000000000000000000000002": ""} {
 		var r sql.NullString
 		d.QueryRow("SELECT delete_reason FROM instances WHERE id = ?", id).Scan(&r)

@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -45,5 +46,31 @@ func TestErrorDecoding(t *testing.T) {
 	down := NewTenant("http://127.0.0.1:1", "tok", nil)
 	if _, err := down.Stats(context.Background()); CodeOf(err) != CodeUnavailable {
 		t.Errorf("down: %v", err)
+	}
+}
+
+// SetPluginsAndMCP は plugins が nil なら plugins を送らない（tenant はプラグインを今のままにする）。空なら空の配列を送る。
+func TestSetPluginsAndMCPOmitsNilPlugins(t *testing.T) {
+	var bodies []map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var m map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&m)
+		bodies = append(bodies, m)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"instance":{}}`))
+	}))
+	defer srv.Close()
+	tn := NewTenant(srv.URL, "t", srv.Client())
+	if err := tn.SetPluginsAndMCP(context.Background(), "I1", "u1", RoleUser, nil, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := tn.SetPluginsAndMCP(context.Background(), "I1", "u1", RoleUser, []string{}, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := bodies[0]["plugins"]; ok || bodies[0]["mcp_enabled"] != true {
+		t.Errorf("nil plugins: %v", bodies[0])
+	}
+	if ps, ok := bodies[1]["plugins"].([]any); !ok || len(ps) != 0 || bodies[1]["mcp_enabled"] != false {
+		t.Errorf("empty plugins: %v", bodies[1])
 	}
 }

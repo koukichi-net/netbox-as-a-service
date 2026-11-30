@@ -1,0 +1,1 @@
+docker.io/netboxlabs/netbox-mcp-server:1.4.0@sha256:d755e0879b3f3dde3adeadb9e7bbc2ff78930d3b18fab135b5cab822cfc0f7d5

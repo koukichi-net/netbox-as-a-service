@@ -13,14 +13,15 @@ func envMap(m map[string]string) func(string) string {
 
 func base() map[string]string {
 	return map[string]string{
-		"TENANT_URL":            "http://tenant:8080",
-		"NOTIFIER_URL":          "http://notifier:8080/",
-		"INTERNAL_API_TOKEN":    "tok",
-		"PROVISIONER_API_TOKEN": "ptok",
-		"BASE_DOMAIN":           "naas.localhost",
-		"TRAEFIK_DYNAMIC_DIR":   "/dyn",
-		"TENANT_EDGE_NETWORK":   "naas_tenant-edge",
-		"WORKER_ID":             "w1",
+		"TENANT_URL":             "http://tenant:8080",
+		"NOTIFIER_URL":           "http://notifier:8080/",
+		"INTERNAL_API_TOKEN":     "tok",
+		"PROVISIONER_API_TOKEN":  "ptok",
+		"BASE_DOMAIN":            "naas.localhost",
+		"TRAEFIK_DYNAMIC_DIR":    "/dyn",
+		"TENANT_EDGE_NETWORK":    "naas_tenant-edge",
+		"TRAEFIK_TENANT_EDGE_IP": "198.18.16.2",
+		"WORKER_ID":              "w1",
 	}
 }
 
@@ -48,6 +49,9 @@ func TestLoadDefaults(t *testing.T) {
 		l.Netbox.Mem == "" || l.Netbox.MemReservation == "" || l.Netbox.MemSwap != "" {
 		t.Errorf("limits = %+v", l)
 	}
+	if l.MCP.Mem != "192m" || l.MCP.MemReservation != "96m" || l.MCP.CPUs != "0.25" || l.MCP.Pids != 64 || l.MCP.MemSwap != "" {
+		t.Errorf("mcp limits = %+v", l.MCP)
+	}
 	tu := c.Tuning
 	if tu.WebWorkers != 1 || tu.WebThreads != 2 || tu.WebBackpressure != 0 || tu.PgSharedBuffers != "32MB" || tu.PgMaxConnections != 30 ||
 		tu.RedisMaxMemory != "48m" || tu.RedisMaxMemoryPolicy != "volatile-lru" {
@@ -61,6 +65,8 @@ func TestLoadLimitOverrides(t *testing.T) {
 	m["WORKER_MEMSWAP_LIMIT"] = "1g"
 	m["REDIS_CPUS"] = "0.1"
 	m["POSTGRES_PIDS_LIMIT"] = "100"
+	m["MCP_MEM_LIMIT"] = "256m"
+	m["MCP_CPUS"] = "0.5"
 	m["REDIS_MAXMEMORY"] = ""
 	m["TENANT_SUBNET_POOL"] = "198.19.0.0/24"
 	c, err := Load(envMap(m))
@@ -68,7 +74,7 @@ func TestLoadLimitOverrides(t *testing.T) {
 		t.Fatal(err)
 	}
 	if c.Limits.Netbox.Mem != "2g" || c.Limits.Worker.MemSwap != "1g" || c.Limits.Redis.CPUs != "0.1" || c.Limits.Postgres.Pids != 100 ||
-		c.TenantSubnetPool.String() != "198.19.0.0/24" {
+		c.Limits.MCP.Mem != "256m" || c.Limits.MCP.CPUs != "0.5" || c.TenantSubnetPool.String() != "198.19.0.0/24" {
 		t.Errorf("overrides not applied: %+v %s", c.Limits, c.TenantSubnetPool)
 	}
 }
@@ -137,13 +143,15 @@ func TestLoadErrors(t *testing.T) {
 	m["NETBOX_CPUS"] = "0"
 	m["POSTGRES_SHARED_BUFFERS"] = "32"
 	m["REDIS_MAXMEMORY_POLICY"] = "evict-everything"
+	m["MCP_PIDS_LIMIT"] = "4"
+	m["TRAEFIK_TENANT_EDGE_IP"] = "traefik"
 	delete(m, "PROVISIONER_API_TOKEN")
 	_, err := Load(envMap(m))
 	if err == nil {
 		t.Fatal("expected errors")
 	}
 	for _, want := range []string{"TENANT_URL", "PUBLIC_SCHEME", "NETBOX_MEM_LIMIT", "MAX_CONCURRENT_JOBS", "TENANT_EDGE_NETWORK", "TRAEFIK_TLS",
-		"TENANT_SUBNET_POOL", "NETBOX_CPUS", "POSTGRES_SHARED_BUFFERS", "REDIS_MAXMEMORY_POLICY", "PROVISIONER_API_TOKEN"} {
+		"TENANT_SUBNET_POOL", "NETBOX_CPUS", "POSTGRES_SHARED_BUFFERS", "REDIS_MAXMEMORY_POLICY", "MCP_PIDS_LIMIT", "TRAEFIK_TENANT_EDGE_IP", "PROVISIONER_API_TOKEN"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error does not mention %s: %v", want, err)
 		}

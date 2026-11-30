@@ -11,8 +11,27 @@ http:
 {{- if .TLS}}
       tls: {}
 {{- end}}
+{{- if .MCPEnabled}}
+    # NetBox MCP サーバー。回数の上限は tenant-mcp（deploy/traefik/naas.*.yml）が受け持つ
+    {{.MCPName}}:
+      rule: {{q .MCPRule}}
+      entryPoints:
+        - {{q .Entrypoint}}
+      service: {{.MCPName}}
+      middlewares:
+        - tenant-mcp@file
+{{- if .TLS}}
+      tls: {}
+{{- end}}
+{{- end}}
   services:
     {{.Name}}:
       loadBalancer:
         servers:
           - url: {{q .ServerURL}}
+{{- if .MCPEnabled}}
+    {{.MCPName}}:
+      loadBalancer:
+        servers:
+          - url: {{q .MCPServerURL}}
+{{- end}}

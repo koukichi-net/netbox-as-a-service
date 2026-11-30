@@ -8,7 +8,7 @@
 {{if eq $i.Status "failed"}}
 <section class="phase phase-bad" data-testid="failed" data-job="{{$i.FailedJobType}}">
   {{template "hops" $i}}
-  <p class="phase-text">{{if eq $i.FailedJobType "provision"}}構築に失敗しました。原因を確かめてから再試行してください。再試行すると構築をやり直します。{{else if eq $i.FailedJobType "reconfigure"}}プラグインの変更に失敗しました（元の組み合わせには戻っていません）。原因を確かめてから再試行してください。再試行すると変更をやり直します。{{else if eq $i.FailedJobType "destroy"}}削除に失敗しました。NetBox はまだ消えていません。原因を確かめてから再試行してください。再試行すると削除をやり直します。{{else}}構築・変更・削除のいずれかに失敗しました。原因を確かめてから再試行してください。{{end}}</p>
+  <p class="phase-text">{{if eq $i.FailedJobType "provision"}}構築に失敗しました。原因を確かめてから再試行してください。再試行すると構築をやり直します。{{else if eq $i.FailedJobType "reconfigure"}}プラグインや MCP サーバーの変更に失敗しました（元の構成には戻っていません）。原因を確かめてから再試行してください。再試行すると変更をやり直します。{{else if eq $i.FailedJobType "destroy"}}削除に失敗しました。NetBox はまだ消えていません。原因を確かめてから再試行してください。再試行すると削除をやり直します。{{else}}構築・変更・削除のいずれかに失敗しました。原因を確かめてから再試行してください。{{end}}</p>
   {{if $i.LastError}}<pre class="errlog mono">{{$i.LastError}}</pre>{{end}}
   <form method="post" action="/instances/{{$i.ID}}/retry" class="actions">
     {{template "csrf" .}}
@@ -44,7 +44,7 @@
 </section>
 {{else if .Data.RolledBack}}
 <section class="phase phase-warn" data-testid="rolled-back">
-  <p class="phase-text">プラグインの変更に失敗したため、元の組み合わせに戻しました。NetBox は変更前の構成で稼働しています。</p>
+  <p class="phase-text">プラグインや MCP サーバーの変更に失敗したため、元の構成に戻しました。NetBox は変更前の構成で稼働しています。</p>
   <p class="phase-sub">失敗の理由</p>
   <pre class="errlog mono">{{$i.LastError}}</pre>
 </section>
@@ -70,6 +70,7 @@
       <div><dt>NetBox の版</dt><dd class="mono">{{if $i.NetboxVersion}}{{$i.NetboxVersion}}{{else}}—{{end}}</dd></div>
       <div><dt>イメージ</dt><dd class="mono break" data-testid="netbox-image">{{if $i.NetboxImage}}{{$i.NetboxImage}}{{else}}<span class="muted">—</span>{{end}}</dd></div>
       <div><dt>プラグイン</dt><dd>{{if $i.Plugins}}<ul class="taglist">{{range $i.Plugins}}<li class="mono">{{.}}</li>{{end}}</ul>{{else}}<span class="muted">なし</span>{{end}}</dd></div>
+      <div><dt>MCP サーバー</dt><dd data-testid="mcp-state">{{if $i.MCPEnabled}}有効{{if $i.MCPURL}}<br><span class="mono break">{{$i.MCPURL}}</span>{{end}}{{else}}<span class="muted">無効</span>{{end}}</dd></div>
       <div><dt>申請日時</dt><dd class="mono">{{when $i.CreatedAt}}</dd></div>
       <div><dt>更新日時</dt><dd class="mono">{{when $i.UpdatedAt}}</dd></div>
       {{with $i.Note}}<div><dt>申請者からの連絡</dt><dd class="pre">{{.}}</dd></div>{{end}}

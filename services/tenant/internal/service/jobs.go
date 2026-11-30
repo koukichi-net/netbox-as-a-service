@@ -297,6 +297,7 @@ func (s *Service) CompleteJob(ctx context.Context, jobID string, rep JobReport, 
 			}
 			if j.typ == state.JobReconfigure {
 				in.PreviousPlugins = nil
+				in.PreviousMCPEnabled = nil
 				in.LastRollbackAt = nil
 			}
 			// 有効期限は最初の構築の完了から数える（再試行で構築し直しても延ばさない）
@@ -385,11 +386,19 @@ func (s *Service) FailJob(ctx context.Context, jobID string, rep JobReport, f Fa
 			if restored == nil {
 				restored = in.Plugins
 			}
+			restoredMCP := in.MCPEnabled
+			if in.PreviousMCPEnabled != nil {
+				restoredMCP = *in.PreviousMCPEnabled
+			}
 			detail["restored_plugins"] = restored
 			detail["failed_plugins"] = in.Plugins
+			detail["restored_mcp_enabled"] = restoredMCP
+			detail["failed_mcp_enabled"] = in.MCPEnabled
 			return s.apply(ctx, tx, in, state.ReconfigureRolledBack, actor, "reconfigure_rolled_back", detail, func(in *Instance) {
 				in.Plugins = restored
 				in.PreviousPlugins = nil
+				in.MCPEnabled = restoredMCP
+				in.PreviousMCPEnabled = nil
 				in.LastError = &msg
 				in.LastRollbackAt = &Timestamp{now}
 			})

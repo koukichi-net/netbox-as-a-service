@@ -60,13 +60,18 @@ type Instance struct {
 	ExtendDays       int        `json:"extend_days"`        // 同上
 	ExtendWindowDays int        `json:"extend_window_days"` // 同上
 
+	// MCPEnabled はテナントの NetBox MCP サーバーを動かすか。MCPURL はその公開 URL（無効なら null）
+	MCPEnabled bool    `json:"mcp_enabled"`
+	MCPURL     *string `json:"mcp_url"`
+
 	DeleteReason   *string    `json:"delete_reason"`    // user / admin / expired / withdrawn（削除していなければ null）
 	LastRollbackAt *Timestamp `json:"last_rollback_at"` // reconfigure を最後に巻き戻した時刻（次の reconfigure の成功で null）
 
 	// API には出さない列
-	PreviousPlugins   []string `json:"-"` // プラグイン変更前の組み合わせ（reconfigure の巻き戻し用）
-	LastFailedJobID   *string  `json:"-"` // 再試行の戻り先を決める
-	ExpiryNoticeStage int      `json:"-"` // 送った期限の通知（残り日数のしきい値。0 は未通知）
+	PreviousPlugins    []string `json:"-"` // プラグイン変更前の組み合わせ（reconfigure の巻き戻し用）
+	PreviousMCPEnabled *bool    `json:"-"` // 変更前の mcp_enabled（同上。変更中でなければ nil）
+	LastFailedJobID    *string  `json:"-"` // 再試行の戻り先を決める
+	ExpiryNoticeStage  int      `json:"-"` // 送った期限の通知（残り日数のしきい値。0 は未通知）
 }
 
 type Event struct {

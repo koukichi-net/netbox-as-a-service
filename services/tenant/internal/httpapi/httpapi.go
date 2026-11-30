@@ -74,7 +74,7 @@ func New(svc *service.Service, tokens Tokens, log *slog.Logger) http.Handler {
 	mux.HandleFunc("POST /v1/instances/{id}/approve", a.auth(admin, a.approve))
 	mux.HandleFunc("POST /v1/instances/{id}/reject", a.auth(admin, a.reject))
 	mux.HandleFunc("POST /v1/instances/{id}/retry", a.auth(admin, a.retry))
-	mux.HandleFunc("PUT /v1/instances/{id}/plugins", a.auth(user, a.setPlugins))
+	mux.HandleFunc("PUT /v1/instances/{id}/plugins", a.auth(user, a.setPluginsAndMCP))
 	mux.HandleFunc("POST /v1/instances/{id}/extend", a.auth(user, a.extend))
 	mux.HandleFunc("DELETE /v1/instances/{id}", a.auth(user, a.deleteInstance))
 	mux.HandleFunc("GET /v1/stats", a.auth(admin, a.stats))
@@ -353,6 +353,8 @@ type actorBody struct {
 	ActorRole string    `json:"actor_role"`
 	Reason    string    `json:"reason"`
 	Plugins   *[]string `json:"plugins"`
+	// PUT plugins では、Plugins を省けばプラグインは今のまま、MCPEnabled を省けば MCP サーバーは今のまま
+	MCPEnabled *bool `json:"mcp_enabled"`
 }
 
 func (b actorBody) actor() service.Actor { return service.Actor{ID: b.ActorID, Role: b.ActorRole} }
@@ -402,16 +404,18 @@ func (a *API) retry(w http.ResponseWriter, r *http.Request) {
 	})(w, r)
 }
 
-func (a *API) setPlugins(w http.ResponseWriter, r *http.Request) {
+// setPluginsAndMCP は PUT /v1/instances/{id}/plugins。プラグインと MCP サーバーの有無をまとめて変える
+// （plugins を省けばプラグインは今のまま、mcp_enabled を省けば MCP サーバーは今のまま）。
+func (a *API) setPluginsAndMCP(w http.ResponseWriter, r *http.Request) {
 	a.instanceOp(func(r *http.Request, id string, b actorBody) (*service.Instance, error) {
 		var ps []string
 		if b.Plugins != nil {
 			ps = *b.Plugins
 			if ps == nil {
-				ps = []string{}
+				ps = []string{} // 送られた空の組み合わせは「全部外す」（nil の「今のまま」と区別する）
 			}
 		}
-		return a.svc.SetPlugins(r.Context(), id, b.actor(), ps)
+		return a.svc.SetPluginsAndMCP(r.Context(), id, b.actor(), ps, b.MCPEnabled)
 	})(w, r)
 }
 

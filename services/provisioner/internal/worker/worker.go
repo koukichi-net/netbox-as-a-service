@@ -37,7 +37,7 @@ type Worker struct {
 	Store    *stack.Store
 	Catalog  *catalog.Catalog // nil ならプラグインの key の形だけを検査する
 	Log      *slog.Logger
-	Probe    func(ctx context.Context, fqdn string) error // nil なら公開 URL の確認を省く
+	Probe    func(ctx context.Context, fqdn string, mcp bool) error // nil なら公開 URL の確認を省く
 
 	pollInterval time.Duration // healthy を待つ間の確認の間隔（試験で短くする。0 なら 5 秒）
 

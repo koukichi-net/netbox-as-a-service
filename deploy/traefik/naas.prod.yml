@@ -92,4 +92,19 @@ http:
         sourceCriterion:
           ipStrategy:
             ipv6Subnet: 64
+    # テナントの NetBox MCP サーバー（provisioner が書く tenant-<id>_mcp のルーターが参照する）。
+    # ヘッダーは NetBox と同じもの（uvicorn の Server ヘッダーも消える）。回数の上限は NetBox より小さくする：
+    # 知らないトークンの要求は MCP サーバーが 1 回ずつ NetBox に問い合わせるため。ツールの呼び出しは 1 回が 1 要求で、
+    # 画面のように静的ファイルをまとめて読むことはない
+    tenant-mcp:
+      chain:
+        middlewares: [naas-tenant-secure-headers, naas-tenant-mcp-ratelimit]
+    naas-tenant-mcp-ratelimit:
+      rateLimit:
+        average: 10
+        period: 1s
+        burst: 40
+        sourceCriterion:
+          ipStrategy:
+            ipv6Subnet: 64
 # TLS の最低版（既定で 1.2）など、全サービスに効く設定はここに書かない

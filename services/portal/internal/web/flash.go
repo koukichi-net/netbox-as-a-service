@@ -22,6 +22,8 @@ var flashTexts = map[string]flashText{
 	"signed_out":           {"ok", "ログアウトしました"},
 	"requested":            {"ok", "%s の申請を受け付けました。承認されるとメールでお知らせします"},
 	"plugins_updated":      {"ok", "プラグインの変更を受け付けました。反映まで数分かかります"},
+	"mcp_updated":          {"ok", "MCP サーバーの変更を受け付けました。反映まで数分かかります"},
+	"config_updated":       {"ok", "変更を受け付けました。反映まで数分かかります"},
 	"deleting":             {"ok", "%s の削除を受け付けました"},
 	"withdrawn":            {"ok", "%s の申請を取り下げました"},
 	"approved":             {"ok", "%s を承認しました。構築を始めます"},

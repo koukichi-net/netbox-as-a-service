@@ -152,7 +152,7 @@ type sample struct {
 }
 
 func serviceOf(name string) string {
-	for _, s := range []string{"netbox-worker", "netbox", "postgres", "redis"} {
+	for _, s := range []string{"netbox-worker", "netbox", "postgres", "redis", "mcp"} {
 		if strings.Contains(name, "-"+s+"-") {
 			return s
 		}
@@ -218,7 +218,7 @@ func peaks(t *testing.T, project string) map[string]float64 {
 	return m
 }
 
-var services = []string{"netbox", "netbox-worker", "postgres", "redis"}
+var services = []string{"netbox", "netbox-worker", "postgres", "redis", "mcp"}
 
 func formatPeaks(m map[string]float64) string {
 	var b strings.Builder
@@ -262,4 +262,119 @@ func formatSamples(ss []map[string]sample) string {
 	}
 	fmt.Fprintf(&b, "  合計 mem MiB 最小 %.1f / 最大 %.1f、合計 cpu%% [%s]", totals[0], totals[len(totals)-1], strings.Join(cpuTotals, " "))
 	return b.String()
+}
+
+// TestMeasureMCP は MCP サーバーのメモリを測る（NAAS_MEASURE=1 のときだけ）。プラグイン 0 個のテナントを MCP サーバーつきで作り、
+// (a) 起動直後、(b) 放置したあと、(c) ツールを何度も呼んだあと（セッションを分けて）の docker stats と memory.peak を出す。
+// 最後に MCP サーバーを外して、1 テナントの合計がどれだけ減るかも出す。
+func TestMeasureMCP(t *testing.T) {
+	if os.Getenv("NAAS_MEASURE") == "" {
+		t.Skip("NAAS_MEASURE=1 のときだけ測る")
+	}
+	idle := 3 * time.Minute
+	if v := os.Getenv("NAAS_MEASURE_IDLE"); v != "" {
+		idle, _ = time.ParseDuration(v)
+	}
+	api, apiURL := startAPI(t)
+	setup(t, apiURL, strings.Fields(os.Getenv("NAAS_MEASURE_ENV"))...)
+	if os.Getenv("KEEP") == "" {
+		defer cleanup(t)
+	}
+	const id = "ptest-mmcp"
+	project := "naas-t-" + id
+	r, took := api.runMCP(t, "provision", id, nil, withMCP, 30*time.Minute)
+	if !r.Completed {
+		t.Fatalf("provision failed: %s", r.Error)
+	}
+	t.Logf("provision（MCP サーバーあり）%s", took.Round(time.Second))
+	t.Logf("(a) 起動直後:\n%s", formatSamples([]map[string]sample{stats(t, project)}))
+
+	var samples []map[string]sample
+	end := time.Now().Add(idle)
+	for time.Now().Before(end) {
+		time.Sleep(min(time.Minute, time.Until(end)))
+		samples = append(samples, stats(t, project))
+	}
+	t.Logf("(b) 放置 %s:\n%s", idle, formatSamples(samples))
+
+	token := provisionToken(t, id, api.passwordFor(t, id))
+	// streamable HTTP の GET（サーバーからの通知を受ける SSE）を開いたままにし、ツールを呼んでいるあいだも
+	// Traefik 越しに切れないことを確かめる（Traefik の readTimeout の既定 60s、idleTimeout の既定 180s より長く待つ）
+	hold := 200 * time.Second
+	streamDone := make(chan string, 1)
+	sse := newMCP(t, id, token)
+	sse.initialize()
+	go func() {
+		req, _ := http.NewRequest(http.MethodGet, sse.url, nil)
+		req.Header.Set("Accept", "text/event-stream")
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("mcp-session-id", sse.sid)
+		req.Header.Set("mcp-protocol-version", "2025-06-18")
+		c := tenantClient()
+		c.Timeout = 0
+		start := time.Now()
+		resp, err := c.Do(req)
+		if err != nil {
+			streamDone <- "error: " + err.Error()
+			return
+		}
+		n, err := io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+		streamDone <- fmt.Sprintf("status %d closed after %s (%d bytes, %v)", resp.StatusCode, time.Since(start).Round(time.Second), n, err)
+	}()
+	streamStart := time.Now()
+	calls := 0
+	for range 5 { // 5 つのセッション（クライアント）から、それぞれ 20 回呼ぶ
+		m := newMCP(t, id, token)
+		m.initialize()
+		m.tools()
+		for i := range 20 {
+			switch i % 4 {
+			case 0:
+				m.call("netbox_get_objects", map[string]any{"object_type": "dcim.site", "filters": map[string]any{}, "limit": 100})
+			case 1:
+				m.call("netbox_search_objects", map[string]any{"query": "a", "limit": 100})
+			case 2:
+				m.call("netbox_get_changelogs", map[string]any{"filters": map[string]any{}})
+			default:
+				m.call("netbox_get_objects", map[string]any{"object_type": "users.user", "filters": map[string]any{}})
+			}
+			calls++
+		}
+	}
+	time.Sleep(5 * time.Second)
+	if wait := hold - time.Since(streamStart); wait > 0 {
+		select {
+		case msg := <-streamDone:
+			t.Errorf("SSE の GET が %s より前に切れた: %s", hold, msg)
+		case <-time.After(wait):
+			t.Logf("SSE の GET は %s 開いたまま（Traefik 越し）", hold)
+		}
+	}
+	// セッションを閉じる（DELETE）と、開いていた GET も終わる
+	req, _ := http.NewRequest(http.MethodDelete, sse.url, nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("mcp-session-id", sse.sid)
+	if resp, err := tenantClient().Do(req); err == nil {
+		resp.Body.Close()
+		t.Logf("DELETE session: %d", resp.StatusCode)
+	}
+	select {
+	case msg := <-streamDone:
+		t.Logf("SSE の GET: %s", msg)
+	case <-time.After(30 * time.Second):
+		t.Logf("SSE の GET はセッションを閉じても 30 秒は終わらなかった")
+	}
+	t.Logf("(c) ツールを %d 回呼んだあと:\n%s", calls, formatSamples([]map[string]sample{stats(t, project)}))
+	t.Logf("(c) ここまでの最大（memory.peak）:\n%s", formatPeaks(peaks(t, project)))
+	// cgroup の pids.current / pids.peak（プロセスとスレッドの数。pids_limit と比べる）
+	pidCounts, _ := docker(t, "", "exec", mcpContainerID(t, project), "sh", "-c", "cat /sys/fs/cgroup/pids.current /sys/fs/cgroup/pids.peak")
+	t.Logf("mcp の pids.current / pids.peak: %s", strings.Join(strings.Fields(pidCounts), " / "))
+
+	r, took = api.runMCP(t, "reconfigure", id, nil, withoutMCP, 15*time.Minute)
+	if !r.Completed {
+		t.Fatalf("disable failed: %s", r.Error)
+	}
+	time.Sleep(10 * time.Second)
+	t.Logf("MCP サーバーを外したあと（reconfigure %s）:\n%s", took.Round(time.Second), formatSamples([]map[string]sample{stats(t, project)}))
 }

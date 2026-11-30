@@ -105,7 +105,9 @@ type CreateInput struct {
 	OwnerName  string   `json:"owner_name"`
 	NetboxID   string   `json:"netbox_id"`
 	Plugins    []string `json:"plugins"`
-	Note       string   `json:"note"`
+	// MCPEnabled は NetBox MCP サーバーを動かすか。省いたら有効（新しい申請の既定）
+	MCPEnabled *bool  `json:"mcp_enabled"`
+	Note       string `json:"note"`
 }
 
 func (s *Service) CreateInstance(ctx context.Context, in CreateInput) (*Instance, error) {
@@ -134,6 +136,7 @@ func (s *Service) CreateInstance(ctx context.Context, in CreateInput) (*Instance
 		return nil, errValidation(fields)
 	}
 	pluginsJSON, _ := json.Marshal(plugins)
+	mcp := in.MCPEnabled == nil || *in.MCPEnabled
 
 	var inst *Instance
 	err := s.inTx(ctx, func(tx *sql.Tx) error {
@@ -154,9 +157,9 @@ func (s *Service) CreateInstance(ctx context.Context, in CreateInput) (*Instance
 		}
 		now := s.Now()
 		id := s.ids.New(now)
-		_, err := tx.ExecContext(ctx, `INSERT INTO instances (id, netbox_id, owner_id, owner_email, owner_name, status, plugins, note, created_at, updated_at)
-			VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)`,
-			id, in.NetboxID, in.OwnerID, in.OwnerEmail, in.OwnerName, pluginsJSON, in.Note, now, now)
+		_, err := tx.ExecContext(ctx, `INSERT INTO instances (id, netbox_id, owner_id, owner_email, owner_name, status, plugins, mcp_enabled, note, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?)`,
+			id, in.NetboxID, in.OwnerID, in.OwnerEmail, in.OwnerName, pluginsJSON, mcp, in.Note, now, now)
 		if isDuplicate(err, "uq_instances_active_netbox_id") {
 			return &Error{Status: http.StatusConflict, Code: "netbox_id_taken", Message: "この netbox_id はすでに使われています",
 				Fields: map[string]string{"netbox_id": "すでに使われています"}}
@@ -165,7 +168,7 @@ func (s *Service) CreateInstance(ctx context.Context, in CreateInput) (*Instance
 			return err
 		}
 		if err := s.insertEvent(ctx, tx, id, Actor{ID: in.OwnerID, Role: RoleUser}, "requested", map[string]any{
-			"netbox_id": in.NetboxID, "plugins": plugins, "note": in.Note,
+			"netbox_id": in.NetboxID, "plugins": plugins, "mcp_enabled": mcp, "note": in.Note,
 		}); err != nil {
 			return err
 		}
@@ -459,27 +462,67 @@ func (s *Service) Retry(ctx context.Context, id string, actor Actor) (*Instance,
 	})
 }
 
-func (s *Service) SetPlugins(ctx context.Context, id string, actor Actor, plugins []string) (*Instance, error) {
-	fields := map[string]string{}
-	if plugins == nil {
-		fields["plugins"] = "必須です"
-	}
-	norm := s.normalizePlugins(plugins, fields)
-	if len(fields) > 0 {
-		return nil, errValidation(fields)
+// SetPluginsAndMCP はプラグインの組み合わせと NetBox MCP サーバーの有無を変え、reconfigure を積む（PUT /v1/instances/{id}/plugins）。
+//   - plugins が nil なら、プラグインは今のまま（MCP サーバーだけを変える）
+//   - mcp が nil なら、MCP サーバーの有無は今のまま
+//   - カタログから消えたが入っているプラグインは、送られなくても外さない（送られたものも受け付ける）。
+//     利用者はカタログにあるものしか選べないので、黙って外れないようにする
+//
+// どちらも nil なら 422。
+func (s *Service) SetPluginsAndMCP(ctx context.Context, id string, actor Actor, plugins []string, mcp *bool) (*Instance, error) {
+	if plugins == nil && mcp == nil {
+		return nil, errValidation(map[string]string{"plugins": "plugins か mcp_enabled のどちらかが必要です"})
 	}
 	return s.mutateInstance(ctx, id, func(tx *sql.Tx, in *Instance) error {
 		if err := ownerActor(&actor, in.OwnerID); err != nil {
 			return err
 		}
-		old := in.Plugins
-		// 変更前の組み合わせを控える（reconfigure が巻き戻されたら、これに戻す）
+		old, oldMCP := in.Plugins, in.MCPEnabled
+		norm := old
+		if plugins != nil {
+			fields := map[string]string{}
+			norm = s.normalizePluginsKeeping(plugins, old, fields)
+			if len(fields) > 0 {
+				return errValidation(fields)
+			}
+		}
+		newMCP := oldMCP
+		if mcp != nil {
+			newMCP = *mcp
+		}
+		// 変更前の構成を控える（reconfigure が巻き戻されたら、これに戻す）
 		return s.apply(ctx, tx, in, state.ChangePlugins, actor, "plugins_changed",
-			map[string]any{"old": old, "new": norm}, func(in *Instance) {
+			map[string]any{"old": old, "new": norm, "old_mcp_enabled": oldMCP, "new_mcp_enabled": newMCP}, func(in *Instance) {
 				in.PreviousPlugins = old
 				in.Plugins = norm
+				in.PreviousMCPEnabled = &oldMCP
+				in.MCPEnabled = newMCP
 			})
 	})
+}
+
+// normalizePluginsKeeping は normalizePlugins と同じだが、今入っているプラグイン（current）のうちカタログに無いものは、
+// 送られたものとして受け付け、送られていなくても残す（カタログから消えても黙って外さない）。
+func (s *Service) normalizePluginsKeeping(in, current []string, fields map[string]string) []string {
+	var retired []string
+	for _, k := range current {
+		if !s.cat.Has(k) {
+			retired = append(retired, k)
+		}
+	}
+	var sent []string
+	for _, k := range in {
+		if !slices.Contains(retired, strings.TrimSpace(k)) {
+			sent = append(sent, k)
+		}
+	}
+	out := s.normalizePlugins(sent, fields)
+	for _, k := range retired {
+		if !slices.Contains(out, k) {
+			out = append(out, k)
+		}
+	}
+	return out
 }
 
 // Delete は pending / rejected ならその場で deleted に、running / failed なら deleting にして destroy を積む。

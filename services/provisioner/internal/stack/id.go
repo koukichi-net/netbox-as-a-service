@@ -27,3 +27,6 @@ func ProjectName(id string) string { return "naas-t-" + id }
 
 // EdgeAlias は tenant-edge 網での netbox の別名。
 func EdgeAlias(id string) string { return "naas-t-" + id + "-netbox" }
+
+// MCPAlias は tenant-edge 網での MCP サーバーの別名（netbox の別名とは末尾が違うので、ほかのテナントとぶつからない）。
+func MCPAlias(id string) string { return "naas-t-" + id + "-mcp" }

@@ -28,6 +28,8 @@
       "ttl_days": 60,
       "extend_days": 30,
       "extend_window_days": 10,
+      "mcp_enabled": true,
+      "mcp_url": "https://home-net.naas.iikanzi.com/mcp",
       "delete_reason": null,
       "last_rollback_at": null
     },
@@ -60,6 +62,8 @@
       "ttl_days": 60,
       "extend_days": 30,
       "extend_window_days": 10,
+      "mcp_enabled": false,
+      "mcp_url": null,
       "delete_reason": "expired",
       "last_rollback_at": null
     },
@@ -90,6 +94,8 @@
       "ttl_days": 60,
       "extend_days": 30,
       "extend_window_days": 10,
+      "mcp_enabled": false,
+      "mcp_url": null,
       "delete_reason": null,
       "last_rollback_at": null
     }

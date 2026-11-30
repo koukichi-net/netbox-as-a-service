@@ -27,6 +27,8 @@
     "ttl_days": 60,
     "extend_days": 30,
     "extend_window_days": 10,
+    "mcp_enabled": true,
+    "mcp_url": "https://lab-tokyo.naas.iikanzi.com/mcp",
     "delete_reason": null,
     "last_rollback_at": "2026-11-10T01:02:03Z"
   }

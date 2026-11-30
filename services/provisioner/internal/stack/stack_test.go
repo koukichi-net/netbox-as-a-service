@@ -50,6 +50,9 @@ func testParams() Params {
 		Tuning: Tuning{WebWorkers: 1, WebThreads: 2, MallocArenaMax: 2,
 			PgSharedBuffers: "32MB", PgMaxConnections: 30, PgWorkMem: "2MB", PgMaintenanceWorkMem: "32MB",
 			RedisMaxMemory: "48m", RedisMaxMemoryPolicy: "volatile-lru"},
+		MCPEnabled:      true,
+		MCP:             Limits{Mem: "192m", MemReservation: "96m", CPUs: "0.25", Pids: 64},
+		MCPTrustedProxy: "198.18.16.2",
 	}
 }
 
@@ -125,6 +128,8 @@ func TestRenderComposeGolden(t *testing.T) {
 			Labels      map[string]string `yaml:"labels"`
 			Command     []string          `yaml:"command"`
 			Restart     string            `yaml:"restart"`
+			User        string            `yaml:"user"`
+			ReadOnly    bool              `yaml:"read_only"`
 			Logging     struct {
 				Driver  string            `yaml:"driver"`
 				Options map[string]string `yaml:"options"`
@@ -147,12 +152,44 @@ func TestRenderComposeGolden(t *testing.T) {
 	if doc.Name != "naas-t-acme-net" {
 		t.Errorf("name = %q", doc.Name)
 	}
-	if len(doc.Services) != 4 {
-		t.Errorf("services = %d, want 4", len(doc.Services))
+	if len(doc.Services) != 5 {
+		t.Errorf("services = %d, want 5", len(doc.Services))
 	}
 	nb := doc.Services["netbox"]
 	if got := nb.Networks["edge"].Aliases; len(got) != 1 || got[0] != "naas-t-acme-net-netbox" {
 		t.Errorf("edge alias = %v", got)
+	}
+	// テナントの網では netbox に別名を付けない（付けると、テナントの中から自分の公開 URL が netbox コンテナに解決される）
+	if got := nb.Networks["default"].Aliases; len(got) != 0 {
+		t.Errorf("default alias must not be set: %v", got)
+	}
+	// MCP サーバーは http://netbox:8080/ で呼ぶので、ALLOWED_HOSTS に netbox を入れる
+	if nb.Environment["ALLOWED_HOSTS"] != "acme-net.naas.example.com netbox" {
+		t.Errorf("ALLOWED_HOSTS = %q", nb.Environment["ALLOWED_HOSTS"])
+	}
+	mcp := doc.Services["mcp"]
+	if got := mcp.Networks["edge"].Aliases; len(got) != 1 || got[0] != "naas-t-acme-net-mcp" {
+		t.Errorf("mcp edge alias = %v", got)
+	}
+	if _, ok := mcp.Networks["default"]; !ok {
+		t.Errorf("mcp must join the tenant network: %v", mcp.Networks)
+	}
+	if mcp.Image != MCPImage || mcp.User != "10001:10001" || !mcp.ReadOnly || mcp.MemLimit != "192m" || mcp.PidsLimit != 64 {
+		t.Errorf("mcp = %+v", mcp)
+	}
+	if mcp.Environment["NETBOX_URL"] != "http://netbox:8080/" || mcp.Environment["FORWARDED_ALLOW_IPS"] != "198.18.16.2" ||
+		mcp.Environment["TOKEN_PASSTHROUGH"] != "true" ||
+		mcp.Environment["TRANSPORT"] != "http" || mcp.Environment["PORT"] != "8000" || mcp.Environment["FASTMCP_CHECK_FOR_UPDATES"] != "off" {
+		t.Errorf("mcp env = %v", mcp.Environment)
+	}
+	// MCP サーバーには NetBox のトークンを持たせない（利用者のトークンをそのまま渡す）
+	for _, k := range []string{"NETBOX_TOKEN", "MCP_AUTH_TOKEN"} {
+		if _, ok := mcp.Environment[k]; ok {
+			t.Errorf("mcp must not have %s", k)
+		}
+	}
+	if len(mcp.EnvFile) != 0 {
+		t.Errorf("mcp must not read secrets: %v", mcp.EnvFile)
 	}
 	if nb.Environment["NAAS_PLUGINS"] != "netbox_bgp,netbox_dns" {
 		t.Errorf("NAAS_PLUGINS = %q", nb.Environment["NAAS_PLUGINS"])
@@ -177,7 +214,7 @@ func TestRenderComposeGolden(t *testing.T) {
 	if def := doc.Networks["default"]; len(def.IPAM.Config) != 1 || def.IPAM.Config[0].Subnet != "198.18.0.16/28" || def.Labels["io.naas.tenant"] != "acme-net" {
 		t.Errorf("default network = %+v", def)
 	}
-	if nb.Environment["ALLOWED_HOSTS"] != "acme-net.naas.example.com" || nb.Environment["CSRF_TRUSTED_ORIGINS"] != "https://acme-net.naas.example.com" {
+	if nb.Environment["ALLOWED_HOSTS"] != "acme-net.naas.example.com netbox" || nb.Environment["CSRF_TRUSTED_ORIGINS"] != "https://acme-net.naas.example.com" {
 		t.Errorf("hosts = %q / %q", nb.Environment["ALLOWED_HOSTS"], nb.Environment["CSRF_TRUSTED_ORIGINS"])
 	}
 	for name, s := range doc.Services {
@@ -203,7 +240,7 @@ func TestRenderComposeGolden(t *testing.T) {
 		if s.Logging.Driver != "json-file" || s.Logging.Options["max-size"] == "" {
 			t.Errorf("%s: logging = %+v", name, s.Logging)
 		}
-		if _, ok := s.Networks["edge"]; ok && name != "netbox" {
+		if _, ok := s.Networks["edge"]; ok && name != "netbox" && name != "mcp" {
 			t.Errorf("%s must not join the edge network", name)
 		}
 		for _, v := range s.Volumes {
@@ -255,6 +292,8 @@ func TestRenderComposeNoPluginsLegacyNetwork(t *testing.T) {
 	p.Tuning.RedisMaxMemory = ""
 	p.Tuning.MallocArenaMax = 0
 	p.Worker.MemSwap = ""
+	p.MCPEnabled = false
+	p.MCP = Limits{} // 無効なら上限は要らない
 	d, err := NewComposeData(p)
 	if err != nil {
 		t.Fatal(err)
@@ -274,20 +313,27 @@ func TestRenderComposeNoPluginsLegacyNetwork(t *testing.T) {
 	if strings.Contains(s, "maxmemory") || strings.Contains(s, "MALLOC_ARENA_MAX") || strings.Contains(s, "memswap_limit") {
 		t.Errorf("optional settings must be omitted:\n%s", s)
 	}
-	got, err := parseComposePlugins(b)
-	if err != nil || len(got) != 0 {
-		t.Errorf("parseComposePlugins = %v, %v", got, err)
+	if strings.Contains(s, "  mcp:\n") || strings.Contains(s, "netbox-mcp-server") {
+		t.Errorf("mcp must not be rendered when disabled:\n%s", s)
+	}
+	// ALLOWED_HOSTS の netbox は MCP サーバーの有無にかかわらず入れる（付け外しで netbox を作り直さない）
+	if !strings.Contains(s, `ALLOWED_HOSTS: "acme-net.naas.example.com netbox"`) {
+		t.Errorf("ALLOWED_HOSTS must include netbox even without mcp:\n%s", s)
+	}
+	got, err := parseComposeConfig(b)
+	if err != nil || len(got.Plugins) != 0 || got.MCPEnabled {
+		t.Errorf("parseComposeConfig = %+v, %v", got, err)
 	}
 }
 
-func TestParseComposePlugins(t *testing.T) {
+func TestParseComposeConfig(t *testing.T) {
 	d, _ := NewComposeData(testParams())
 	b, _ := RenderCompose(d)
-	got, err := parseComposePlugins(b)
-	if err != nil || strings.Join(got, ",") != "netbox_bgp,netbox_dns" {
-		t.Fatalf("got %v %v", got, err)
+	got, err := parseComposeConfig(b)
+	if err != nil || strings.Join(got.Plugins, ",") != "netbox_bgp,netbox_dns" || !got.MCPEnabled {
+		t.Fatalf("got %+v %v", got, err)
 	}
-	if _, err := parseComposePlugins([]byte("services: {}\n")); err == nil {
+	if _, err := parseComposeConfig([]byte("services: {}\n")); err == nil {
 		t.Error("expected error without netbox")
 	}
 }
@@ -298,6 +344,8 @@ func TestComposeDataRejectsBadInput(t *testing.T) {
 		"subnet":     func(p *Params) { p.Subnet = "not-a-subnet" },
 		"limits":     func(p *Params) { p.Redis.Pids = 0 },
 		"tuning":     func(p *Params) { p.Tuning.WebWorkers = 0 },
+		"mcp limits": func(p *Params) { p.MCP.Mem = "" },
+		"mcp proxy":  func(p *Params) { p.MCPTrustedProxy = "" },
 	} {
 		p := testParams()
 		mod(&p)
@@ -416,12 +464,14 @@ func TestRenderTraefikGolden(t *testing.T) {
 		name string
 		ep   string
 		tls  bool
+		mcp  bool
 	}{
-		{"traefik-tls.golden.yml", "websecure", true},
-		{"traefik-plain.golden.yml", "web", false},
+		{"traefik-tls.golden.yml", "websecure", true, true},
+		{"traefik-plain.golden.yml", "web", false, false},
+		{"traefik-plain-mcp.golden.yml", "web", false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			d, err := NewTraefikData("acme-net", "acme-net.naas.example.com", tc.ep, tc.tls)
+			d, err := NewTraefikData(TraefikParams{NetboxID: "acme-net", FQDN: "acme-net.naas.example.com", Entrypoint: tc.ep, TLS: tc.tls, MCPEnabled: tc.mcp})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -430,9 +480,34 @@ func TestRenderTraefikGolden(t *testing.T) {
 				t.Fatal(err)
 			}
 			golden(t, tc.name, got)
-			var doc map[string]any
+			var doc struct {
+				HTTP struct {
+					Routers map[string]struct {
+						Rule        string   `yaml:"rule"`
+						Middlewares []string `yaml:"middlewares"`
+						Service     string   `yaml:"service"`
+					} `yaml:"routers"`
+					Services map[string]any `yaml:"services"`
+				} `yaml:"http"`
+			}
 			if err := yaml.Unmarshal(got, &doc); err != nil {
 				t.Fatalf("invalid YAML: %v", err)
+			}
+			// NetBox 本体のルーターは /mcp を除く（MCP サーバーが無いテナントでは Traefik の 404 になる）
+			main := doc.HTTP.Routers["tenant-acme-net"]
+			if !strings.Contains(main.Rule, "!(Path(`/mcp`) || PathPrefix(`/mcp/`))") {
+				t.Errorf("main rule = %q", main.Rule)
+			}
+			mcp, ok := doc.HTTP.Routers["tenant-acme-net_mcp"]
+			wantRouters := 1
+			if tc.mcp {
+				wantRouters = 2
+			}
+			if ok != tc.mcp || len(doc.HTTP.Routers) != wantRouters {
+				t.Errorf("mcp router present = %v, want %v", ok, tc.mcp)
+			}
+			if tc.mcp && (len(mcp.Middlewares) != 1 || mcp.Middlewares[0] != "tenant-mcp@file" || mcp.Service != "tenant-acme-net_mcp") {
+				t.Errorf("mcp router = %+v", mcp)
 			}
 		})
 	}

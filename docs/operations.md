@@ -246,6 +246,23 @@ make prod-up                               # 4. Traefik を作り直す（ソケ
   `docker run --rm -v naas_mysql-data:/v alpine find /v ! -user 999` で探し、`chown 999:999` で直す（root で動いていたころの entrypoint は起動のたびに直していた）
 - mailserver は組むときにパッケージを最新にする。セキュリティの修正を取り込むには `docker compose -p platform --env-file deploy/env/prod.env -f platform/compose.yaml -f platform/compose.prod.yaml build --pull --no-cache mailserver` で組み直してから `make prod-up`
 
+### 2.5 テナントの MCP サーバーを足した版に上げるとき
+
+- `make prod-up` で tenant がマイグレーション 006 を流す。既存のインスタンスは MCP サーバーが無効のまま（構成は変わらない）。利用者がインスタンスの画面でチェックを入れて「変更を反映する」を押すと有効になる。新しい申請は既定で有効
+- 同じ `make prod-up` で traefik-config が `naas.yml` を置き直し、MCP サーバーの経路が使うミドルウェア `tenant-mcp`（回数の上限つき）が入る。provisioner より前に入るので、順番は気にしなくてよい
+- 既存のテナントの Traefik の設定（`tenant-<id>.yml`）は、次の provision か reconfigure のときに新しい形（NetBox 本体の経路から `/mcp` を除く）で書き直される。それまでの `/mcp` はこれまでどおり NetBox に届く（ログイン画面への転送）
+- 既存のテナントでは、次の provision か reconfigure で netbox と netbox-worker のコンテナが 1 度だけ作り直される（MCP サーバーが NetBox を呼ぶときの名前 `netbox` を `ALLOWED_HOSTS` に足すため。`docs/design.md` 6 章）。プラグインの変更のときと同じく、数分のあいだ NetBox につながらないことがある
+- MCP サーバーのイメージ（`docker.io/netboxlabs/netbox-mcp-server`。版と digest は `services/provisioner/internal/stack/mcp-image.txt` の 1 行）は、手元に無ければ `make prod-up` が Docker Hub から取る（`make mcp-image`）。このため、最初の構築で取りに行って失敗することはない
+- provisioner に `TRAEFIK_TENANT_EDGE_IP`（naas-tenant-edge での Traefik のアドレス。`compose.yaml` に 198.18.16.2 を書いてある）が要る。このアドレスが、MCP サーバーが X-Forwarded-* を信じる接続元になる
+- 容量：MCP サーバーを動かすテナントは、定常のメモリが 1 テナントあたり約 0.1 GiB 増える（`docs/design.md` 6 章の資源の表）。`MAX_TOTAL_INSTANCES` を見直す
+
+### 2.6 MCP サーバーの版を上げる
+
+1. `docker buildx imagetools inspect docker.io/netboxlabs/netbox-mcp-server:<版>` で digest（index）を調べ、linux/amd64 があることを確かめる
+2. 公式の README と CHANGELOG で、使っている環境変数（`NETBOX_URL`、`TRANSPORT`、`HOST`、`PORT`、`TOKEN_PASSTHROUGH`、`FASTMCP_*`）、待ち受けのポートとパス（8000、`/mcp`）、ヘッダーの形（`Authorization: Bearer`）、トークンなしの要求に 401 を返すこと（ヘルスチェックが使う）が変わっていないかを確かめる
+3. `services/provisioner/internal/stack/mcp-image.txt` を書き換える（provisioner と Makefile が読むのはこのファイルだけで、ほかに書くところは無い）。続けて `go test ./...`（ゴールデンファイルは `go test ./internal/stack -update`）と `make -C services/provisioner test-integration`、`make e2e` を通す
+4. 本番で `git pull` → `make prod-up`。動いているテナントの MCP サーバーは、次の provision か reconfigure のときに新しいイメージで作り直される（それまでは前の版で動き続ける）
+
 ### 2.4 土台のイメージの既知の脆弱性（直せずに残るもの）
 
 trivy（修正版のあるもの、HIGH 以上）で残るのは、公式イメージに同梱された `gosu`（古い Go の標準ライブラリで組まれている）、MySQL のイメージの MySQL Shell の Python パッケージ（cryptography、urllib3、certifi、pyOpenSSL）、テナントの PostgreSQL（Alpine）の libxml2。どれもいちばん新しいパッチ版のイメージ（mysql 8.4.13、postgres 18.7-alpine）にも入っており、こちらでは直せない。
@@ -313,8 +330,12 @@ trivy（修正版のあるもの、HIGH 以上）で残るのは、公式イメ�
 | IPv6 でだけつながらない・429 が多い | `docker network inspect edge -f '{{.EnableIPv6}}'` が true か、`docker port platform-traefik-1` に `[::]:443` があるか（2.1）。Traefik のアクセスログの `ClientHost` が `fd00:198:18:18::1` なら docker-proxy を通っていて、全員が同じ接続元に見えている |
 | 構築が終わらない・失敗する | 管理者ポータルのインスタンスの履歴と `last_error`。`docker logs naas-provisioner-1`。`docker ps -a --filter label=io.naas.tenant=<id>` |
 | テナントの URL が 404 | `docker exec platform-traefik-1 ls /dynamic` に `tenant-<id>.yml` があるか |
+| テナントの `/mcp` が 404 | MCP サーバーが無効（インスタンスの `mcp_enabled`）か、Traefik の設定に `tenant-<id>_mcp` のルーターが無い（`docker exec platform-traefik-1 cat /dynamic/tenant-<id>.yml`）。有効にした直後なら reconfigure が終わるのを待つ |
+| テナントの `/mcp` が 401 | トークンが付いていない、または NetBox が受け付けないトークン（無効、期限切れ、Allowed IPs の外）。NetBox から見た接続元は利用者の端末ではなく、テナントの網の MCP サーバーのアドレスなので、Allowed IPs を利用者の端末のアドレスで絞ったトークンは使えない |
+| テナントの `/mcp` が 502・503 | 502 は MCP サーバーのコンテナが無い・落ちている（`docker ps -a --filter label=io.naas.tenant=<id>`、`docker logs naas-t-<id>-mcp-1`）。503 は MCP サーバーが NetBox に届かない（NetBox が起動中か落ちている） |
+| テナントの `/mcp` が 429 | Traefik の回数の上限（`naas-tenant-mcp-ratelimit`。`deploy/traefik/naas.prod.yml`） |
 | メールが届かない | 管理者ポータルの「メール」（notifier の送信履歴）。`docker logs platform-mailserver-1` の `status=deferred` / `bounced`（`docs/mail.md` 9 章） |
-| 容量の上限で承認できない | `MAX_TOTAL_INSTANCES`（prod.env）。`docker stats` でメモリを見て決める |
+| 容量の上限で承認できない | `MAX_TOTAL_INSTANCES`（prod.env）。`docker stats` でメモリを見て決める（MCP サーバーを動かすテナントは約 0.1 GiB 多い） |
 | メモリ不足で落ちる | `docker inspect -f '{{.State.OOMKilled}}' <コンテナ>`。各サービスの `mem_limit` |
 
 ログはすべて `docker logs <コンテナ>`（json-file、10MB × 5 で回る）。

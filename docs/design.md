@@ -101,7 +101,7 @@ pending ──承認──► approved ──claim──► provisioning ──�
    └─削除──────┴─削除─► deleted（その場で）
 ```
 
-| 状態 | 承認・却下 | 再試行 | プラグイン変更 | 削除 |
+| 状態 | 承認・却下 | 再試行 | プラグイン変更（MCP サーバーの付け外しを含む） | 削除 |
 |---|---|---|---|---|
 | pending | できる | 409 | 409 | その場で deleted |
 | approved | 409 | 409 | 409 | 409（構築のジョブが積まれているため） |
@@ -116,9 +116,11 @@ pending ──承認──► approved ──claim──► provisioning ──�
 
 ### データ
 
-- `instances(id, netbox_id, owner_id, owner_email, owner_name, status, plugins JSON, previous_plugins JSON, note, reject_reason, netbox_version, netbox_image, last_error, last_failed_job_id, expires_at, expiry_notice_stage, delete_reason, last_rollback_at, approved_by, created_at, updated_at, deleted_at)`
+- `instances(id, netbox_id, owner_id, owner_email, owner_name, status, plugins JSON, previous_plugins JSON, mcp_enabled, previous_mcp_enabled, note, reject_reason, netbox_version, netbox_image, last_error, last_failed_job_id, expires_at, expiry_notice_stage, delete_reason, last_rollback_at, approved_by, created_at, updated_at, deleted_at)`
   - 一意制約は「削除済みでない netbox_id」（生成列などで実現する）
   - `previous_plugins` は、プラグインを変更したときの変更前の組み合わせ（reconfigure の巻き戻しに使う）
+  - `mcp_enabled` は、テナントの NetBox MCP サーバー（6 章「MCP サーバー」）を動かすか。`previous_mcp_enabled` は、変更したときの変更前の値（巻き戻しに使う。変更中でなければ NULL）。
+    マイグレーション 006 で足した。既存の行は 0（無効）のままにし、構成を勝手に変えない（利用者がインスタンスの画面で有効にする）。新しい申請の既定は有効
   - `expires_at` は有効期限、`expiry_notice_stage` は送った期限の通知（残り日数のしきい値。0 は未通知）、`delete_reason` は削除の理由（下の instance の説明）、`last_rollback_at` は reconfigure を最後に巻き戻した時刻
 - `jobs(id, instance_id, type ENUM('provision','reconfigure','destroy'), status ENUM('queued','running','succeeded','failed'), attempts, worker_id, lease_id, locked_until, run_after, error, created_at, updated_at)`
 - `instance_events(id, instance_id, actor_id, actor_role, type, detail JSON, created_at)`
@@ -166,7 +168,7 @@ tenant は呼び出し元ごとに別のトークンを受け付け、トーク�
 |---|---|---|---|
 | GET /v1/plugins | | `{items:[{key,name,summary,homepage,version}]}` | |
 | GET /v1/netbox-ids/{netbox_id}/availability | | `{available, reason}`（reason: invalid_format / reserved / taken） | |
-| POST /v1/instances | owner_id, owner_email, owner_name, netbox_id, plugins[], note | 201 `{instance}`（pending）。利用者と管理者へのメールを依頼 | 409 netbox_id_taken、409 quota_exceeded、422 validation_failed |
+| POST /v1/instances | owner_id, owner_email, owner_name, netbox_id, plugins[], mcp_enabled（省略可。省くと true）, note | 201 `{instance}`（pending）。利用者と管理者へのメールを依頼 | 409 netbox_id_taken、409 quota_exceeded、422 validation_failed |
 | GET /v1/instances?owner_id=&status=&q=&sort=&page=&per_page= | | 一覧（既定では deleted を含めない。`status=deleted` で取れる）。`sort` は `created_at_desc`（既定）か `created_at_asc`（同じ時刻は id で同じ向き） | 422（sort が不正なら fields.sort。user-portal のトークンで owner_id がない） |
 | GET /v1/instances/{id} | | `{instance}` | 404 |
 | GET /v1/instances/{id}/events?limit= | | `{items:[event]}`。新しいものから `limit` 件（既定 100、最大 500）を古い順に並べて返す | 404 |
@@ -174,7 +176,7 @@ tenant は呼び出し元ごとに別のトークンを受け付け、トーク�
 | POST /v1/instances/{id}/reject | actor_id, actor_role, reason | 200。利用者にメール | 403 forbidden、409 invalid_state |
 | POST /v1/instances/{id}/retry | actor_id, actor_role | 200。failed のときだけ | 403 forbidden、409 invalid_state |
 | POST /v1/instances/{id}/extend | actor_id, actor_role | 200 `{instance}`。有効期限を、今の `expires_at` から `EXTEND_DAYS` 日延ばす。所有者にメール（instance_extended） | 403 forbidden、409 extend_not_available、409 invalid_state |
-| PUT /v1/instances/{id}/plugins | actor_id, actor_role, plugins[] | 200。running のときだけ。変更前の組み合わせを `previous_plugins` に控え、updating にして reconfigure ジョブを積む | 403 forbidden、409 invalid_state、422 |
+| PUT /v1/instances/{id}/plugins | actor_id, actor_role, plugins[]（省略可。省くと今のまま）, mcp_enabled（省略可。省くと今のまま） | 200。running のときだけ。plugins と mcp_enabled の両方を省くと 422。カタログから消えたが入っているプラグインは、plugins に無くても外さない（plugins に含めて送られたときも受け付ける）。変更前の組み合わせを `previous_plugins` に、MCP サーバーの有無を `previous_mcp_enabled` に控え、updating にして reconfigure ジョブを積む。履歴 `plugins_changed` の detail に old・new・old_mcp_enabled・new_mcp_enabled を入れる | 403 forbidden、409 invalid_state、422 |
 | DELETE /v1/instances/{id} | actor_id, actor_role | 200 `{instance}` | 403 forbidden、409 invalid_state（approved、provisioning、updating、deleting の間） |
 | GET /v1/stats | | `{by_status:{pending:1,…}, capacity:{max, used}, queue:{waiting, running}}`（max が 0 なら無制限。waiting は queued のジョブの数（run_after が先のものも含む）、running はロックが生きている running のジョブの数） | |
 | POST /v1/jobs/claim | worker_id | 200 `{job}` か 204 | |
@@ -191,7 +193,8 @@ tenant は呼び出し元ごとに別のトークンを受け付け、トーク�
 - extend は admin-portal のトークンでは `actor_role` を省くと admin。user-portal のトークンでは `user` が必須（省いても admin でも 403）。`user` は所有者本人に限る
 - 本文を付けない DELETE のために、`actor_id` と `actor_role` はクエリ文字列でも受け付ける
 
-`instance` は `{id, netbox_id, fqdn, url, owner_id, owner_email, owner_name, status, plugins, note, reject_reason, netbox_version, netbox_image, last_error, failed_job_type, queue_position, expires_at, extendable, extendable_from, ttl_days, extend_days, extend_window_days, delete_reason, last_rollback_at, created_at, updated_at}`。
+`instance` は `{id, netbox_id, fqdn, url, owner_id, owner_email, owner_name, status, plugins, note, reject_reason, netbox_version, netbox_image, last_error, failed_job_type, queue_position, expires_at, extendable, extendable_from, ttl_days, extend_days, extend_window_days, mcp_enabled, mcp_url, delete_reason, last_rollback_at, created_at, updated_at}`。
+`mcp_enabled` は NetBox MCP サーバーを動かすか。`mcp_url` はその公開 URL（`url` + `/mcp`。無効なら null）。provisioner は job の instance の `mcp_enabled` で構成を決める。
 `delete_reason` は、deleting か deleted に入ったときの理由：`user`（利用者の削除）、`admin`（管理者の削除）、`expired`（期限切れ）、`withdrawn`（pending か rejected のままその場で削除。役割を問わない）。削除していなければ null。
 `delete_reason` は、destroy が失敗して failed になっても、destroy を再試行しても残る。あとで削除し直すと、そのときの操作者の理由に書き換わる（マイグレーション 005 で、既存の削除中・削除済みの行に履歴から入れる）。
 `last_rollback_at` は、reconfigure の fail を `rolled_back: true` で受けた時刻。次の reconfigure の成功で null に戻る（`last_error` とは別に扱う）。
@@ -211,9 +214,9 @@ run_after が先のジョブ（再試行の待ち）も数える。queued のジ
 - ロックが生きている（`locked_until` が先の）running のジョブが `MAX_RUNNING_JOBS` 件以上あれば、claim は 204 を返す（ロックの切れたものは数えない。取り直せるため）。claim 全体を 1 つの行ロックで直列化し、ワーカーが何台あっても上限を超えない
 - claim のたびに乱数の `lease_id` を発行してジョブに記録し、応答の job に入れる。heartbeat・complete・fail・release は `lease_id` を必須とし、`id` と `lease_id` の両方が一致したときだけ受け付ける（一致しなければ 409 `job_not_owned`）。同じ worker_id で取り直した場合も、前の lease_id は使えなくなる
 - 取り直しにも試行回数の上限（3 回）を掛ける。取り直そうとしたジョブの attempts が上限に達していたら、そのジョブと instance を failed にして（`last_error` に理由を残す）、次のジョブを探す
-- complete：provision と reconfigure は running に、destroy は deleted にする（destroy の完了時は利用者にメール）。`netbox_version` と `netbox_image` は instance に保存する。reconfigure の成功で `previous_plugins` を消す
+- complete：provision と reconfigure は running に、destroy は deleted にする（destroy の完了時は利用者にメール）。`netbox_version` と `netbox_image` は instance に保存する。reconfigure の成功で `previous_plugins` と `previous_mcp_enabled` を消す
 - fail：
-  - reconfigure で `rolled_back` が真なら、再試行はしない。plugins を `previous_plugins` に戻し、instance を running に戻して、`last_error` と履歴（`reconfigure_rolled_back`）を残す
+  - reconfigure で `rolled_back` が真なら、再試行はしない。plugins を `previous_plugins` に、`mcp_enabled` を `previous_mcp_enabled` に戻し、instance を running に戻して、`last_error` と履歴（`reconfigure_rolled_back`。detail に restored_mcp_enabled・failed_mcp_enabled も入れる）を残す
   - それ以外で `retryable` が真かつ attempts が 3 未満なら、queued に戻し、`run_after` を `now + backoff(attempts)`（1 回目の失敗のあと 30 秒、2 回目のあと 2 分、それ以降 5 分）にする
   - それ以外はジョブと instance を failed にして `last_error` と `last_failed_job_id` を残す
 - release：ジョブを queued に戻し（worker_id、lease_id、locked_until を消す）、attempts を 1 戻す。instance の状態は変えない
@@ -278,26 +281,31 @@ tenant を呼ぶときは `PROVISIONER_API_TOKEN`、notifier を呼ぶときは 
    記録が無いのに compose ファイルがある場合（この仕組みより前に作ったテナント）は割り当てず、網を作り直さないよう今の網の設定のままにする
 4. compose を描画する。プロジェクト名は `naas-t-<netbox_id>`
    - `netbox`、`netbox-worker`、`postgres`、`redis`（Valkey）。バインドマウントは使わず、名前付きボリュームだけにする
-   - `netbox` だけを外部ネットワーク `TENANT_EDGE_NETWORK` にもつなぎ、別名を `naas-t-<netbox_id>-netbox` とする。ほかはテナント専用の網（`networks.default.ipam.config.subnet` に 3. のアドレス）に閉じる
+   - `netbox` だけを外部ネットワーク `TENANT_EDGE_NETWORK` にもつなぎ、別名を `naas-t-<netbox_id>-netbox` とする（MCP サーバーを動かすテナントでは `mcp` もつなぐ。下の「MCP サーバー」）。ほかはテナント専用の網（`networks.default.ipam.config.subnet` に 3. のアドレス）に閉じる
+   - `ALLOWED_HOSTS` には FQDN に加えて `netbox` を入れる（MCP サーバーがテナントの網の中から `http://netbox:8080/` で呼ぶときの Host。外からの要求は Traefik が Host で振り分けるので、外から `Host: netbox` で呼んでも届かない）。
+     MCP サーバーの有無にかかわらず入れる（付け外しのたびに netbox を作り直さないため。これが入る前の compose で動いているテナントは、次の provision か reconfigure で netbox と netbox-worker が 1 度だけ作り直される）。
+     テナントの網で netbox に FQDN の別名は付けない（付けると、netbox と netbox-worker から公開 URL のホスト名が netbox コンテナの 8080 番に解決され、Webhook やスクリプトが公開 URL を開けなくなる。`deploy/firewall.sh` は、テナント自身の公開 URL を開くための通り道を空けている）
+   - job の instance の `mcp_enabled` が真なら、サービス `mcp`（NetBox MCP サーバー）を足す（下の「MCP サーバー」）
    - コンテナとテナント専用の網に、ラベル `io.naas.tenant=<netbox_id>` を付ける
    - 有効にするプラグインは環境変数 `NAAS_PLUGINS`（カンマ区切り）で渡す。プラグインの設定はイメージに焼き込んだカタログから NetBox が読む（provisioner は渡さない）
-   - `ALLOWED_HOSTS` と `CSRF_TRUSTED_ORIGINS` に FQDN を入れる
+   - `ALLOWED_HOSTS` と `CSRF_TRUSTED_ORIGINS` に FQDN を入れる（`ALLOWED_HOSTS` には `netbox` も入れる。理由は上の項目）
    - 公開 URL が https（本番）のときだけ `SESSION_COOKIE_SECURE=true` と `CSRF_COOKIE_SECURE=true` を渡し、Cookie（`sessionid`、`csrftoken`）に Secure を付ける。
      netbox-docker の `configuration.py`（5.1.2）はこの 2 つを環境変数から読まないので、イメージに焼き込んだ `/etc/netbox/config/naas_security.py` が読む。
      このファイルが入る前のイメージで動いているテナントでは効かない（イメージを記録しているため。版上げの操作で新しいイメージに移したときから効く）
    - NetBox の API のスキーマ（`/api/schema/`）は未ログインでも読める。NetBox は drf-spectacular の `SPECTACULAR_SETTINGS` を settings.py に直に書いており（`SERVE_PERMISSIONS` は既定の `AllowAny`）、
      `LOGIN_REQUIRED`（既定 True）もこの画面には効かない。設定では閉じられず、Traefik で塞ぐとログイン済みの利用者の API ドキュメント（swagger-ui、redoc）まで壊れるので、そのままにする
-   - 4 つのサービスすべてに、メモリ（`mem_limit`、`mem_reservation`、任意で `memswap_limit`）、CPU（`cpus`）、プロセス数（`pids_limit`）の上限と `security_opt: [no-new-privileges:true]`、`cap_drop: [ALL]` を付ける（戻す cap は無い。postgres は uid 70 で、netbox と netbox-worker はイメージの netbox ユーザーで動かす。valkey は既存のデータを読めるよう root のまま、cap なしで動かす）
+   - すべてのサービス（4 つと、あれば mcp）に、メモリ（`mem_limit`、`mem_reservation`、任意で `memswap_limit`）、CPU（`cpus`）、プロセス数（`pids_limit`）の上限と `security_opt: [no-new-privileges:true]`、`cap_drop: [ALL]` を付ける（戻す cap は無い。postgres は uid 70 で、netbox と netbox-worker はイメージの netbox ユーザーで、mcp はイメージの appuser（uid 10001）で、ルートファイルシステムを読み取り専用にして動かす。valkey は既存のデータを読めるよう root のまま、cap なしで動かす）
    - 1 つのサーバーに多く載せるため、テナントは小さく動かす（下の「テナントを小さく動かす設定」）
-   - postgres と valkey のイメージはタグに加えて digest で固定する
+   - postgres、valkey、MCP サーバーのイメージはタグに加えて digest で固定する
 5. `docker compose up -d` を実行する。依存先が healthy になるのを compose には待たせず（`depends_on` は `service_started`）、待つのは provisioner の一か所にまとめる。
-   netbox が healthy になり、ほかの 3 つが running（healthcheck があれば healthy）になるまで待つ（最長 `HEALTH_TIMEOUT`、既定 15 分。待つ間は heartbeat を送る）。
-   どれかが `restarting` になった、再起動の回数が増えた、OOM で殺された（エラー文にその旨を入れる）、netbox-worker・postgres・redis が `exited` になった、のいずれかなら、待たずに失敗とする
+   netbox が healthy になり、ほかの 3 つ（MCP サーバーを動かすなら mcp も）が running（healthcheck があれば healthy）になるまで待つ（最長 `HEALTH_TIMEOUT`、既定 30 分。netbox の healthcheck の `start_period` は 1500 秒。本番で Proxbox を選んだ初回の構築は、マイグレーションだけで 10 分を超えた。待つ間は heartbeat を送る）。
+   どれかが `restarting` になった、再起動の回数が増えた、OOM で殺された（エラー文にその旨を入れる）、netbox-worker・postgres・redis・mcp が `exited` になった、mcp が unhealthy になった、のいずれかなら、待たずに失敗とする。
+   MCP サーバーを外したときは mcp を見ない（`up --remove-orphans` で消える）
 6. NetBox が実際に有効にしたプラグイン（`settings.PLUGINS`。netbox コンテナの中で manage.py を使って読む）が、要求した組み合わせと一致することを確かめる。一致しなければ retryable=false で失敗する（イメージを組み直していないなど、理由をエラー文に書く）。要求にカタログにないプラグインがあっても retryable=false で失敗する
 7. `manage.py` で管理者を作る（ユーザー名は `admin`、メールは所有者のもの）。すでに `admin` がいれば作らず、保存してある初期パスワードが合うか（`check_password`）を確かめる。
    結果は `created`（作った）、`exists_same`（いて、パスワードが合う）、`exists_other`（いて、パスワードが合わない）のどれか
 8. Traefik の設定 `TRAEFIK_DYNAMIC_DIR/tenant-<netbox_id>.yml` を、一時ファイルに書いてから rename で置く
-9. 公開 URL が応答することを Traefik 経由で確かめる
+9. 公開 URL が応答することを Traefik 経由で確かめる（`/login/` が 200。MCP サーバーを動かすなら、続けてトークンなしの `GET /mcp` が MCP サーバーの 401 を返すこと）
 10. まだ通知していなければ、7. の結果が `created` か `exists_same` のときだけ、notifier に `instance_ready` を依頼する（初期パスワードを含む。job の instance に `ttl_days`・`extend_days`・`extend_window_days` があれば data にも入れる）。通知が済んだら初期パスワードを STATE_DIR から消す。`exists_other` のときは通知しない（ログに残す）
 11. tenant に complete を送る。result は `{netbox_version, netbox_image}`（`netbox_image` は 2. のタグ。タグが無ければイメージ ID）
 
@@ -305,10 +313,11 @@ tenant を呼ぶときは `PROVISIONER_API_TOKEN`、notifier を呼ぶときは 
 
 ### reconfigure
 
-1. 今の構成（保存してある compose の `NAAS_PLUGINS`）を控える
-2. 記録したイメージで、`NAAS_PLUGINS` を書き換えた compose を描いて `up -d` し、healthy を待ち、プラグインの組み合わせを確かめる（provision の 5〜6 と同じ）
-3. 2. が失敗したら、控えた構成で compose を描き直して `up -d` し、healthy に戻るのを待つ。戻ったら fail に `rolled_back: true` を付けて送る（tenant は plugins を元に戻して running にする）。戻せなかったら `rolled_back` を付けずに fail を送る
-4. 成功したら Traefik の設定を置き直し、complete を送る
+1. 今の構成（保存してある compose の `NAAS_PLUGINS` と、サービス `mcp` の有無）を控える
+2. 記録したイメージで、job の instance の `plugins` と `mcp_enabled` で compose を描いて `up -d` し、healthy を待ち、プラグインの組み合わせを確かめる（provision の 5〜6 と同じ）
+3. 2. が失敗したら、控えた構成で compose を描き直して `up -d` し、healthy に戻るのを待つ。戻ったら fail に `rolled_back: true` を付けて送る（tenant は plugins と mcp_enabled を元に戻して running にする）。戻せなかったら `rolled_back` を付けずに fail を送る。
+   Traefik の設定は 4. まで書き換えないので、巻き戻したときは元の構成の経路のまま残る
+4. 成功したら Traefik の設定を置き直し（MCP サーバーの経路を足すか外す）、公開 URL を確かめて complete を送る。外したときは、コンテナが消えてから経路が外れるまでの短いあいだ `/mcp` は Traefik の 502 になる
 
 外したプラグインの表は DB に残す。
 
@@ -337,25 +346,44 @@ Traefik の設定を消す → `docker compose down -v` → ラベルで残っ�
 http:
   routers:
     tenant-<id>:
-      rule: Host(`<id>.<BASE_DOMAIN>`)
+      rule: Host(`<id>.<BASE_DOMAIN>`) && !(Path(`/mcp`) || PathPrefix(`/mcp/`))
       entryPoints: [<TRAEFIK_ENTRYPOINT>]
       service: tenant-<id>
       middlewares: [tenant-headers@file]
+      tls: {}            # TRAEFIK_TLS=true のときだけ
+    tenant-<id>_mcp:     # MCP サーバーを動かすテナントだけ
+      rule: Host(`<id>.<BASE_DOMAIN>`) && (Path(`/mcp`) || PathPrefix(`/mcp/`))
+      entryPoints: [<TRAEFIK_ENTRYPOINT>]
+      service: tenant-<id>_mcp
+      middlewares: [tenant-mcp@file]
       tls: {}            # TRAEFIK_TLS=true のときだけ
   services:
     tenant-<id>:
       loadBalancer:
         servers:
           - url: http://naas-t-<id>-netbox:8080
+    tenant-<id>_mcp:
+      loadBalancer:
+        servers:
+          - url: http://naas-t-<id>-mcp:8000
 ```
 
-`tenant-headers` は `deploy/traefik/naas.*.yml` にある。HSTS、nosniff、Referrer-Policy を付け、NetBox の Web サーバー（granian）が付ける `Server` ヘッダーを消す（`customResponseHeaders` で空にする）。
+`tenant-headers` と `tenant-mcp` は `deploy/traefik/naas.*.yml` にある。`tenant-headers` は HSTS、nosniff、Referrer-Policy を付け、NetBox の Web サーバー（granian）が付ける `Server` ヘッダーを消す（`customResponseHeaders` で空にする）。
+本番の `tenant-headers` には接続元ごとの回数の上限（`naas-tenant-ratelimit`）も付く。
+
+- NetBox 本体のルーターは、MCP サーバーの有無にかかわらず `/mcp` と `/mcp/…` を除く。MCP サーバーの無いテナントの `/mcp` は、どのルーターにも合わないので Traefik の 404 になる（NetBox のログイン画面への転送にしない）。
+  NetBox 4.7.6 は `/mcp` を使っていない（プラグインの画面は `/plugins/…` の下。Django の `resolve('/mcp')` が見つからないことを確かめた）
+- MCP サーバーのルーターとサービスの名前は、netbox_id に使えない `_` で区切る（`tenant-<id>-mcp` にすると、netbox_id が `<id>-mcp` のテナントのルーターとぶつかる）
+- `tenant-mcp` は、`tenant-headers` と同じヘッダー（本番は `naas-tenant-secure-headers`。uvicorn の `Server` ヘッダーも消える）と、MCP サーバー用の回数の上限 `naas-tenant-mcp-ratelimit`（接続元ごとに平均 10 回/秒、バースト 40。IPv6 は /64 ごと）をつないだもの。
+  知らないトークンの要求は MCP サーバーが 1 回ずつ NetBox に問い合わせるので、NetBox の画面（平均 50、バースト 200）より小さくする。開発（`naas.dev.yml`）にも同じ上限を付ける
+- streamable HTTP の応答（POST の SSE と、サーバーからの通知を受ける GET の SSE）は Traefik 越しに流れる。Traefik v3.7.20 の既定の設定（`respondingTimeouts.readTimeout` 60 秒、`idleTimeout` 180 秒。本番も変えていない）で、
+  GET の SSE を 200 秒開いたまま、そのあいだに別のセッションからツールを 100 回呼んでも切れず、セッションを閉じる（DELETE）と終わることを確かめた（provisioner の結合試験 `TestMeasureMCP`）
 
 ### 環境変数
 
 `TENANT_URL`、`NOTIFIER_URL`、`PROVISIONER_API_TOKEN`（tenant を呼ぶとき）、`INTERNAL_API_TOKEN`（notifier を呼ぶとき）、`BASE_DOMAIN`、`PUBLIC_SCHEME`、`PUBLIC_PORT`、`STATE_DIR`（既定 /var/lib/naas/tenants）、
 `TRAEFIK_DYNAMIC_DIR`、`TRAEFIK_ENTRYPOINT`（websecure か web）、`TRAEFIK_TLS`、`TRAEFIK_PROBE_URL`（例 `http://traefik:80`。Host ヘッダーを付けて確かめる）、
-`TENANT_EDGE_NETWORK`、`TENANT_SUBNET_POOL`（既定 `198.18.0.0/20`）、`NETBOX_IMAGE`、`PLUGIN_CATALOG_FILE`、`MAX_CONCURRENT_JOBS`（既定 1）、`WORKER_ID`
+`TENANT_EDGE_NETWORK`、`TRAEFIK_TENANT_EDGE_IP`（`TENANT_EDGE_NETWORK` での Traefik のアドレス。必須。本番と開発は 198.18.16.2。MCP サーバーの `FORWARDED_ALLOW_IPS` に渡す）、`TENANT_SUBNET_POOL`（既定 `198.18.0.0/20`）、`NETBOX_IMAGE`、`PLUGIN_CATALOG_FILE`、`MAX_CONCURRENT_JOBS`（既定 1）、`WORKER_ID`
 
 資源の上限（省略時は既定値）。初回のマイグレーションのときだけ一時的に多く使い、定常は小さいので、上限（`mem_limit`）と目安（`mem_reservation`）を分ける。
 ホストにスワップがある場合は `*_MEMSWAP_LIMIT`（メモリとスワップの合計。compose の `memswap_limit`）でスワップの量を決める（既定は付けない。付けないと、ホストにスワップがあれば Docker の既定で上限と同じ量までスワップを使う）。
@@ -370,6 +398,11 @@ http:
 | netbox-worker | `WORKER_MEM_LIMIT`（512m） | `WORKER_MEM_RESERVATION`（320m） | `WORKER_CPUS`（0.5） | `WORKER_PIDS_LIMIT`（512） |
 | postgres | `POSTGRES_MEM_LIMIT`（256m） | `POSTGRES_MEM_RESERVATION`（96m） | `POSTGRES_CPUS`（0.5） | `POSTGRES_PIDS_LIMIT`（256） |
 | redis | `REDIS_MEM_LIMIT`（96m） | `REDIS_MEM_RESERVATION`（16m） | `REDIS_CPUS`（0.25） | `REDIS_PIDS_LIMIT`（128） |
+| mcp（MCP サーバーを動かすテナントだけ） | `MCP_MEM_LIMIT`（192m） | `MCP_MEM_RESERVATION`（96m） | `MCP_CPUS`（0.25） | `MCP_PIDS_LIMIT`（64） |
+
+mcp の既定値は実測（netbox-mcp-server 1.4.0、arm64、Traefik 越し）から決めた：起動直後と放置 3 分は 81〜84MiB、5 つのセッションからツールを計 100 回呼んだあとは約 91MiB、作成からの最大（cgroup の `memory.peak`。ページキャッシュを含む）は約 103MiB、プロセス数（スレッド）は最大 9。
+1 テナントの合計（プラグイン 0 個、起動直後）は MCP サーバーありで約 735MiB、うち mcp が約 81MiB。定常の合計は MCP サーバーの分（約 81〜91MiB、約 0.1 GiB）だけ増える。
+付け外しの reconfigure は、netbox を作り直さないので数秒で終わる（外すのに 4 秒。プラグインの組み合わせも変えたときは、これまでどおり netbox が作り直される）。
 
 ### テナントを小さく動かす設定
 
@@ -387,6 +420,44 @@ Traefik は上流への接続を開いたまま（keep-alive）使い回すの�
 そのため既定では `GRANIAN_BACKPRESSURE` を渡さず、Granian の既定（backlog ÷ ワーカー数 ＝ 1024）に任せる。
 同時に処理する要求はスレッド数（`GRANIAN_BLOCKING_THREADS`）で抑えられ、メモリもスレッド数とワーカー数で決まるので、接続の数は絞らない。
 `NETBOX_WEB_BACKPRESSURE` を設定するときは、Traefik が上流ごとに開いたまま持つ接続の上限（`maxIdleConnsPerHost` の既定 200）より大きくする必要があり、256 未満の値は provisioner が起動時に断る。
+
+### MCP サーバー
+
+テナントごとに、公式の NetBox MCP サーバー（`netboxlabs/netbox-mcp-server`、Apache-2.0）を任意のサービス `mcp` として動かせる。
+申請では既定で有効（外せる）で、稼働後もプラグインの変更と同じ画面・同じ reconfigure で付け外しできる（5 章の `mcp_enabled`）。
+プラグイン（NetBox のイメージに入るもの）とは別のコンテナで、NetBox のイメージを組み直さずに付け外しできる。対象は、HTTP のヘッダーを指定できる MCP クライアント（Claude Code など）。OAuth は作らない。
+
+一次情報（v1.4.0 のソース、README、Dockerfile、公開されたイメージ）で確かめたこと：
+
+| 項目 | 内容 |
+|---|---|
+| イメージ | `docker.io/netboxlabs/netbox-mcp-server:1.4.0`。multi-arch の index を digest で固定する（`services/provisioner/internal/stack/mcp-image.txt` の 1 行が元になる。provisioner が埋め込み、`make dev-up` と `make prod-up` が同じファイルを読んで先に pull する）。linux/amd64 と linux/arm64 がある。Python 3.15（alpine）、FastMCP 4.2.3、uvicorn |
+| 実行ユーザー | イメージの `appuser`（uid 10001）。書き込む場所は要らないので `read_only: true` で動く |
+| 待ち受け | `HOST`（既定 127.0.0.1。コンテナでは 0.0.0.0 にする）、`PORT`（既定 8000）。streamable HTTP の経路は `/mcp` |
+| ツール | 読み取りだけ（`netbox_get_objects`、`netbox_get_object_by_id`、`netbox_get_changelogs`、`netbox_search_objects`。どれも `readOnlyHint`） |
+| 認証 | `TOKEN_PASSTHROUGH=true`（`TRANSPORT=http` が必須）。クライアントは自分の NetBox の API トークンを `Authorization: Bearer <トークン>` で送る（v1 のトークンも Bearer で送る。NetBox へは v2 なら `Bearer`、v1 なら `Token` に直して渡す）。サーバーは受け取ったトークンを NetBox の `/api/authentication-check/` で確かめ（60 秒キャッシュ）、ツールの呼び出しもそのトークンで行う。トークンの無い要求、NetBox が断るトークンは 401、NetBox に届かないときは 503 |
+| 共有のトークン | passthrough では `NETBOX_TOKEN` と `MCP_AUTH_TOKEN` を設定すると起動しない。サーバーは NetBox のトークンを持たない |
+| ヘルスチェック | 専用の口は無い。トークンなしの `GET /mcp` に 401 が返る（NetBox は呼ばない）ことで確かめる |
+| 外向きの通信 | 起動時の表示（バナー）で PyPI に版を確かめに行く。`FASTMCP_SHOW_SERVER_BANNER=false`、`FASTMCP_CHECK_FOR_UPDATES=off` で止める |
+| プラグインのモデル | 読めない。プラグインの種類（netbox_bgp など）をツールの対象に足す `ENABLE_PLUGIN_DISCOVERY` は既定で無効で、共有のトークンが必要なため passthrough では有効にできない。読めるのは NetBox 本体のモデルだけ |
+| Host ヘッダーの検査 | FastMCP の Host・Origin の検査は既定で無効（設定 `http_host_origin_protection` の既定が false）。Traefik の経路が Host で絞るので、有効にしない |
+
+compose の `mcp`（provisioner が描く）：
+
+- 環境変数は `NETBOX_URL=http://netbox:8080/`、`TRANSPORT=http`、`HOST=0.0.0.0`、`PORT=8000`、`TOKEN_PASSTHROUGH=true`、`LOG_LEVEL=INFO`、`FASTMCP_SHOW_SERVER_BANNER=false`、`FASTMCP_CHECK_FOR_UPDATES=off`、`FORWARDED_ALLOW_IPS=<TRAEFIK_TENANT_EDGE_IP>`。秘密の env ファイルは読まない
+- NetBox へはテナント専用の網で直接つなぐ（`http://netbox:8080/`。netbox の `ALLOWED_HOSTS` に `netbox` を入れてある）。このため、ツールの結果に含まれる NetBox の `url`（API の URL）は `http://netbox:8080/api/…` という内部の名前の URL になり、利用者の端末からは開けない。
+  API のトークンの認証に CSRF は関係しない。テナントの網の中の平文の HTTP なので、MCP サーバーは起動時に「NETBOX_URL uses plain HTTP」の警告を出すが、通信はホストの外に出ない
+- `naas-tenant-edge` にもつなぎ、別名を `naas-t-<id>-mcp` とする。Traefik はこの別名の 8000 番につなぐ。ホストのファイアウォールは、この網では Traefik との通信だけを通す（13 章）。MCP サーバーは Traefik から受けるだけなので、その前提のまま動く
+- uvicorn は既定で、127.0.0.1 から来た X-Forwarded-For・X-Forwarded-Proto しか信じない。そのままだと、`/mcp/` への要求の転送先（307 の `Location`）が `http://` になり（クライアントによってはトークンを平文で送り直しうる）、アクセスログの接続元も Traefik になる。
+  `FORWARDED_ALLOW_IPS` に tenant-edge 網での Traefik のアドレスだけを入れ、Traefik が付けるヘッダーだけを信じる（Traefik は外から来た X-Forwarded-* を信じずに付け直す）。
+  結合試験で、Traefik から `X-Forwarded-Proto: https` を付けると `Location` が https になること、テナントの網のほかのコンテナから同じヘッダーを付けても http のままであること、アクセスログの接続元が Traefik でないことを確かめた
+- `depends_on` は netbox（`service_started`）。NetBox が起動中でも MCP サーバーは起動し、そのあいだの要求は 503 になる
+- NetBox から見た接続元は MCP サーバーのアドレス（テナントの網）になる。トークンの Allowed IPs を利用者の端末のアドレスで絞ると、そのトークンは使えない
+- MCP のセッションは、トークンではなく NetBox の利用者に結び付く。同じ利用者の別のトークンなら同じセッションを使えるが、別の利用者のトークンやトークンなしでは使えない（結合試験で確かめた）
+
+利用者ポータルのインスタンスの画面には、有効で稼働中のとき、URL（`mcp_url`）、Claude Code の接続例
+`claude mcp add --transport http netbox https://<id>.<BASE_DOMAIN>/mcp --header "Authorization: Bearer <NetBox の API トークン>"`、
+注意書き（トークンは利用者が NetBox の API Tokens の画面で作ること、Write enabled を外した読み取り専用のトークンを勧めること、プラグインのデータは読めないこと、OAuth で接続するクライアントには対応していないこと）を出す。
 
 ## 7. notifier
 
@@ -481,15 +552,15 @@ DMARC は DKIM（d=iikanzi.com、厳密一致）と SPF（naas.iikanzi.com、組
 | / | サービスの説明と、ログインへの導線（登録は auth の画面） |
 | /login、/logout、/auth/callback | OIDC のログイン・ログアウト |
 | /instances | 自分の NetBox の一覧と状態 |
-| /instances/new | 申請（netbox_id の空きを `/api/netbox-ids/{id}` でその場で確かめる。プラグインを選ぶ） |
-| /instances/{id} | 状態、URL、有効期限、プラグインの変更（`POST /instances/{id}/plugins`）、延長（`POST /instances/{id}/extend`）、削除（`POST /instances/{id}/delete`。netbox_id を打ち込んで確認） |
+| /instances/new | 申請（netbox_id の空きを `/api/netbox-ids/{id}` でその場で確かめる。プラグインを選ぶ。MCP サーバーのチェックボックスは最初からチェック済みで、外せる） |
+| /instances/{id} | 状態、URL、有効期限、プラグインと MCP サーバーの変更（`POST /instances/{id}/plugins`。同じフォームで送り、同じ reconfigure で反映する。選べるプラグインが無いとき、一覧が取れないときは、プラグインのチェックボックスを出さず、plugins も送らない（入っているプラグインは変わらず、MCP サーバーだけを付け外しできる）。お知らせは、変えたものに合わせた文にする）、MCP サーバーの案内（有効で稼働中のとき。URL、Claude Code の `claude mcp add --transport http` の例、注意書き）、延長（`POST /instances/{id}/extend`）、削除（`POST /instances/{id}/delete`。netbox_id を打ち込んで確認） |
 | /instances/status、/instances/{id}/status | 処理中の画面が状態を取り直すための部分 |
 
 | admin-portal | 内容 |
 |---|---|
 | /login、/logout、/auth/callback | OIDC のログイン・ログアウト |
 | / | 承認待ちの一覧（`POST /instances/{id}/approve`、`POST /instances/{id}/reject`） |
-| /instances、/instances/{id} | 全インスタンス、履歴、再試行（`/retry`）、延長（`/extend`）、削除（`/delete`） |
+| /instances、/instances/{id} | 全インスタンス、履歴、再試行（`/retry`）、延長（`/extend`）、削除（`/delete`）。詳細には MCP サーバーの有効・無効（有効なら URL）も出す |
 | /users | 利用者の一覧（auth の管理 API）。無効化（`POST /users/{id}/disabled`）、管理者にする・外す（`POST /users/{id}/admin`。`naas-admin` グループの出し入れ） |
 | /plugins | プラグイン一覧の表示 |
 | /mail | メールの送信履歴（notifier の一覧。読み取りだけのトークン） |
@@ -516,10 +587,10 @@ DMARC は DKIM（d=iikanzi.com、厳密一致）と SPF（naas.iikanzi.com、組
 | 網 | 作るもの | つながるもの |
 |---|---|---|
 | `edge`（IPv4 と IPv6） | platform | Traefik（198.18.18.2、fd00:198:18:18::2）、user-portal、admin-portal、auth（公開側 :8080 だけを Traefik につなぐ）、provisioner（経路の確認） |
-| `naas-tenant-edge`（ブリッジ `naas-tedge`） | platform | Traefik（198.18.16.2）、各テナントの netbox |
+| `naas-tenant-edge`（ブリッジ `naas-tedge`） | platform | Traefik（198.18.16.2）、各テナントの netbox と mcp（MCP サーバーを動かすテナントだけ） |
 | `mail` | platform | mailserver（198.18.19.2。開発は Mailpit が同じアドレスと別名 `mailserver` で受ける）、notifier（198.18.19.10） |
 | `naas_internal`（`internal: true`。外へ出られない） | naas | mysql、auth、tenant、notifier、provisioner、user-portal、admin-portal |
-| `naas-t-<id>_default` | テナント | テナントの netbox、worker、postgres、redis |
+| `naas-t-<id>_default` | テナント | テナントの netbox、worker、postgres、redis、mcp |
 
 - テナントの NetBox は、その NetBox の管理者（利用者）がスクリプトを動かせるので、内部網にも `edge` にも `mail` にもつながない。provisioner も `naas-tenant-edge` にはつながない
 - auth の管理 API（:8081）は内部網のアドレス（198.18.17.3）だけで待ち、内部網でだけ引ける名前 `auth-admin` で呼ぶ
@@ -597,6 +668,7 @@ clients:
     secret_file: /run/secrets/oidc_user_portal_secret
     redirect_uris: ["https://naas.iikanzi.com/auth/callback"]
     post_logout_redirect_uris: ["https://naas.iikanzi.com/"]
+    home_url: https://naas.iikanzi.com/   # 省略可。指定すると、アカウントの画面に「（name）に戻る」のボタンが出る（required_group が空のサービスだけ）
     required_group: ""            # 空なら誰でも。指定すると、そのグループの人だけログインできる
   - id: naas-admin-portal
     name: NaaS 管理
@@ -794,7 +866,7 @@ Docker の既定のアドレスプール（172.17〜31、192.168）とも、Tail
 
 - テナントの網（198.18.0.0/20、198.18.16.0/24）から外向きの 25/tcp を落とす（サーバーの IP がスパムの送信元にならないようにする）
 - テナントの網から、ホスト自身、ほかのプライベートアドレス、100.64.0.0/10（Tailscale）、169.254.0.0/16 への通信を落とす
-- `naas-tenant-edge` の中では Traefik（198.18.16.2）との通信だけを通し、テナント同士の通信を落とす
+- `naas-tenant-edge` の中では Traefik（198.18.16.2）との通信だけを通し、テナント同士の通信を落とす（テナントの MCP サーバーもこの網では Traefik とだけ話す。NetBox へはテナント専用の網で直接つなぐので、この規則のままで動く）
 - IPv6 では 8443/tcp を `tailscale0` 以外から落とす規則だけを入れる（8443 は IPv6 で公開しないので、誤って公開したときの備え）。80/443 の IPv6 は Docker の規則が通す。テナントは IPv6 を持たないので、テナント向けの IPv6 の規則は要らない。テナントの網に IPv6 を足すときは、IPv4 と同じ規則（25/tcp、ホスト自身、ULA など）を IPv6 にも足す
 
 ### トークンを呼び出し元ごとに分ける

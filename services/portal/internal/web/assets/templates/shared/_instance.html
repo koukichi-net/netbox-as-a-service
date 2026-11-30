@@ -1,3 +1,14 @@
+{{/* NetBox MCP サーバーを動かすかのチェックボックス（申請とインスタンスの画面）。引数は dict "Checked" bool */}}
+{{define "mcp-option"}}
+<label class="plugin">
+  <input type="checkbox" name="mcp" value="on" data-testid="mcp-option"{{if .Checked}} checked{{end}}>
+  <span class="plugin-body">
+    <span class="plugin-head"><span class="plugin-name">MCP サーバー</span></span>
+    <span class="plugin-sum">MCP に対応した AI エージェント（Claude Code など）から、NetBox のデータを読み取れるようにします。書き込みはできません。</span>
+  </span>
+</label>
+{{end}}
+
 {{/* 削除（承認前なら取り下げ）のパネル。引数は Page（Data.Instance と Data.CanDelete を使う） */}}
 {{define "delete-panel"}}{{$i := .Data.Instance}}{{if .Data.CanDelete}}
 {{$withdraw := or (eq $i.Status "pending") (eq $i.Status "rejected")}}

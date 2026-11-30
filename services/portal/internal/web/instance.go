@@ -16,7 +16,7 @@ func CanDelete(status string) bool {
 	return false
 }
 
-// RolledBack は、プラグインの変更に失敗して元の組み合わせに戻し、稼働に戻ったところか。
+// RolledBack は、プラグインや MCP サーバーの変更に失敗して元の構成に戻し、稼働に戻ったところか。
 func RolledBack(i api.Instance) bool {
 	return i.Status == api.StatusRunning && i.LastRollbackAt != nil
 }

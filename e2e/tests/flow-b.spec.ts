@@ -1,4 +1,4 @@
-// 流れ B：申請 → 承認 → 構築 → 稼働 → NetBox にログイン → プラグインの変更 → 削除
+// 流れ B：申請 → 承認 → 構築 → 稼働 → NetBox にログイン → MCP サーバー → プラグインと MCP サーバーの変更 → 削除
 // provisioner が動いていないときは skip する（E2E_PROVISIONER=1 で強制的に流せる）。
 import { get as httpGet } from "node:http";
 import { get as httpsGet } from "node:https";
@@ -58,7 +58,47 @@ async function netboxPlugins(req: APIRequestContext, base: string): Promise<stri
   return Object.keys(body.plugins ?? {});
 }
 
-test("流れ B：構築して NetBox にログインし、プラグインを変えて削除する", async ({ page, browser, track }) => {
+// MCP サーバー（streamable HTTP）に JSON-RPC を 1 つ送る。応答が SSE なら最初の data を読む。
+async function mcpPost(
+  req: APIRequestContext,
+  url: string,
+  token: string,
+  sid: string,
+  body: Record<string, unknown>,
+): Promise<{ status: number; sid: string; json: Record<string, any> | null }> {
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    Accept: "application/json, text/event-stream",
+    Authorization: `Bearer ${token}`,
+  };
+  if (sid) {
+    headers["mcp-session-id"] = sid;
+    headers["mcp-protocol-version"] = "2025-06-18";
+  }
+  const r = await req.post(url, { headers, data: JSON.stringify({ jsonrpc: "2.0", ...body }), maxRedirects: 0 });
+  const text = await r.text();
+  const line = text.split("\n").find((l) => l.startsWith("data: "));
+  let json: Record<string, any> | null = null;
+  try {
+    json = JSON.parse(line ? line.slice(6) : text);
+  } catch {
+    json = null;
+  }
+  return { status: r.status(), sid: r.headers()["mcp-session-id"] ?? sid, json };
+}
+
+// NetBox の API でトークンを発行し、MCP サーバーに Bearer で送る値（v2 は nbt_<key>.<token>）を返す。
+async function provisionToken(req: APIRequestContext, base: string, username: string, password: string): Promise<string> {
+  const r = await req.post(`${base}/api/users/tokens/provision/`, {
+    headers: { Accept: "application/json" },
+    data: { username, password, write_enabled: false, description: "e2e mcp" },
+  });
+  expect(r.status()).toBe(201);
+  const tok = (await r.json()) as { version?: number; key?: string; token?: string };
+  return tok.version === 2 && tok.key ? `nbt_${tok.key}.${tok.token}` : String(tok.token);
+}
+
+test("流れ B：構築して NetBox にログインし、MCP サーバーを使い、プラグインと MCP サーバーを変えて削除する", async ({ page, browser, track }) => {
   test.setTimeout(45 * MIN);
   const user = await signupVerified(page, "flowb");
   await login(page, user);
@@ -70,6 +110,8 @@ test("流れ B：構築して NetBox にログインし、プラグインを変�
 
   await page.locator("#netbox_id").fill(netboxId);
   await page.locator(`input[name="plugins"][value="${first}"]`).check();
+  // MCP サーバーは既定で有効（チェック済み）
+  await expect(page.getByTestId("mcp-option")).toBeChecked();
   await page.locator('form[action="/instances/new"] button[type="submit"]').click();
   await expect(page).toHaveURL(/\/instances\/[0-9A-Z]{26}$/);
   const id = page.url().split("/").pop()!;
@@ -93,6 +135,10 @@ test("流れ B：構築して NetBox にログインし、プラグインを変�
   await test.step("稼働中になる（最長 15 分）", async () => {
     await waitStatus(page, id, "running", 15 * MIN);
     await expect(page.locator(`a.live-url[href^="${base}"]`)).toBeVisible();
+    // MCP サーバーの URL と接続の例が出る
+    await expect(page.getByTestId("mcp-url")).toHaveText(`${base}/mcp`);
+    await expect(page.getByTestId("mcp-example")).toContainText(`claude mcp add --transport http netbox ${base}/mcp`);
+    await expect(page.getByTestId("mcp-example")).toContainText('--header "Authorization: Bearer');
     await shoot(page, "user-running");
   });
 
@@ -129,6 +175,7 @@ test("流れ B：構築して NetBox にログインし、プラグインを変�
   });
 
   const nb = await browser.newContext();
+  let password = "";
   try {
     const np = await nb.newPage();
 
@@ -178,21 +225,60 @@ test("流れ B：構築して NetBox にログインし、プラグインを変�
       await np.waitForLoadState("domcontentloaded");
       await expect(np).not.toHaveURL(/\/login\//);
       expect(await netboxPlugins(np.request, base)).toContain(first);
+      password = cred.password;
     });
 
-    await test.step("プラグインを変えると、反映後の NetBox に出る", async () => {
+    await test.step("MCP サーバーに NetBox のトークンを付けて initialize を送ると応答が返り、ツール一覧が取れる", async () => {
+      const url = `${base}/mcp`;
+      // トークンなしは MCP サーバーの 401（Traefik の 404 や NetBox のログイン画面ではない）
+      expect((await page.request.get(url, { maxRedirects: 0 })).status()).toBe(401);
+      const token = await provisionToken(page.request, base, "admin", password);
+      const init = await mcpPost(page.request, url, token, "", {
+        id: 1,
+        method: "initialize",
+        params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "naas-e2e", version: "0" } },
+      });
+      expect(init.status).toBe(200);
+      expect(init.sid).not.toBe("");
+      expect(init.json?.result?.serverInfo?.name).toBe("NetBox");
+      expect((await mcpPost(page.request, url, token, init.sid, { method: "notifications/initialized" })).status).toBe(202);
+      const list = await mcpPost(page.request, url, token, init.sid, { id: 2, method: "tools/list", params: {} });
+      expect(list.status).toBe(200);
+      const tools = ((list.json?.result?.tools ?? []) as { name: string }[]).map((t) => t.name);
+      expect(tools).toContain("netbox_get_objects");
+      // 読み取りのツールを呼ぶと、NetBox のデータ（サイトの一覧）が返る
+      const call = await mcpPost(page.request, url, token, init.sid, {
+        id: 3,
+        method: "tools/call",
+        params: { name: "netbox_get_objects", arguments: { object_type: "dcim.site", filters: {} } },
+      });
+      expect(call.status).toBe(200);
+      expect(call.json?.result?.isError).not.toBe(true);
+      expect(JSON.stringify(call.json?.result?.content ?? [])).toContain("count");
+    });
+
+    await test.step("プラグインを変え、MCP サーバーを外すと、反映後の NetBox に出て /mcp は 404 になる", async () => {
       await page.goto(`${USER_URL}/instances/${id}`);
       await page.locator(`input[name="plugins"][value="${first}"]`).uncheck();
       await page.locator(`input[name="plugins"][value="${second}"]`).check();
+      await page.getByTestId("mcp-option").uncheck();
       await page.locator(`form[action="/instances/${id}/plugins"] button[type="submit"]`).click();
       await page.waitForLoadState("domcontentloaded");
-      await expectFlash(page, "plugins_updated");
+      await expectFlash(page, "config_updated");
       await expect(statusBadge(page)).toHaveAttribute("data-status", "updating");
       await shoot(page, "user-updating");
       await waitStatus(page, id, "running", 15 * MIN);
       await expect
         .poll(async () => (await netboxPlugins(np.request, base)).sort().join(","), { timeout: 3 * MIN, intervals: [5_000] })
         .toBe(second);
+      // MCP サーバーの経路が消え、/mcp は Traefik の 404（NetBox 本体の経路は /mcp を含まない）
+      await expect
+        .poll(async () => (await page.request.get(`${base}/mcp`, { maxRedirects: 0 })).status(), { timeout: MIN })
+        .toBe(404);
+      await page.goto(`${USER_URL}/instances/${id}`);
+      await expect(page.getByTestId("mcp-panel")).toHaveCount(0);
+      await expect(page.getByTestId("mcp-state")).toHaveText("無効");
+      await expect(page.getByTestId("mcp-option")).not.toBeChecked();
     });
   } finally {
     await nb.close();

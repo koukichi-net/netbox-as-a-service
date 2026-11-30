@@ -55,6 +55,16 @@
   </section>
 
   <section class="panel">
+    <fieldset class="field">
+      <legend>MCP サーバー <span class="legend-sub">あとから変更できます</span></legend>
+      <div class="plugins plugins-compact">
+        {{template "mcp-option" dict "Checked" (.Form.Has "mcp" "on")}}
+      </div>
+      <p class="hint">接続には NetBox で作る API トークンを使います。URL と接続の例は、稼働後にインスタンスの画面に出ます。</p>
+    </fieldset>
+  </section>
+
+  <section class="panel">
     <div class="field">
       <label for="note">運営への連絡 <span class="legend-sub">任意</span></label>
       <textarea id="note" name="note" rows="3" maxlength="500" aria-describedby="note-hint{{if .Form.Err "note"}} note-error{{end}}"{{if .Form.Err "note"}} aria-invalid="true"{{end}}>{{.Form.Get "note"}}</textarea>

@@ -149,8 +149,16 @@ func (a *App) renderInstance(w http.ResponseWriter, r *http.Request, status int,
 	}
 	p := a.NewPage(w, r, inst.NetboxID, "instances")
 	data := a.InstancePage(p, inst, f)
-	canEdit := inst.Status == api.StatusRunning && len(catalog) > 0
-	data["Plugins"], data["CanEditPlugins"] = catalog, canEdit
+	// MCP サーバーの付け外しも同じフォームなので、選べるプラグインが無くても（一覧が取れなくても）変更の画面を出す。
+	// そのときはプラグインのチェックボックスを出さず、送信でもプラグインを変えない（setPlugins）
+	canEdit := inst.Status == api.StatusRunning
+	data["Plugins"], data["CanEditPlugins"], data["PluginsUnavailable"] = catalog, canEdit, err != nil
+	// MCP サーバーのチェック：送り直した画面なら送った値、そうでなければ今の値
+	if posted := f != nil && f.Name == "plugins"; posted {
+		data["MCPChecked"] = f.Has("mcp", "on")
+	} else {
+		data["MCPChecked"] = inst.MCPEnabled
+	}
 	if canEdit {
 		p.Form.Show("plugins")
 	}
@@ -220,6 +228,9 @@ func (a *App) newForm(w http.ResponseWriter, r *http.Request) {
 	// ログインが切れて送れなかった入力があれば、初期値として戻す（検査は送信のときに行う）。
 	if d := a.PopDraft(w, r); d != nil {
 		p.Form = web.NewForm(d)
+	} else {
+		// MCP サーバーは既定で有効（外せる）
+		p.Form.Values.Set("mcp", "on")
 	}
 	p.Form.Show(newFormFields...)
 	p.Data = map[string]any{"Plugins": catalog}
@@ -227,7 +238,7 @@ func (a *App) newForm(w http.ResponseWriter, r *http.Request) {
 }
 
 // newFormFields は申請の画面が項目のそばにエラーを出せる項目（ほかの項目のエラーは画面の上にまとめて出す）。
-var newFormFields = []string{"netbox_id", "plugins", "note"}
+var newFormFields = []string{"netbox_id", "plugins", "mcp", "note"}
 
 // pickPlugins は一覧にあるキーだけを、一覧の順に返す。
 func pickPlugins(f *web.Form, catalog []api.Plugin) []string {
@@ -277,7 +288,7 @@ func (a *App) create(w http.ResponseWriter, r *http.Request) {
 	if f.OK() {
 		inst, err := a.Tenant.CreateInstance(r.Context(), api.CreateInstanceInput{
 			OwnerID: v.ID, OwnerEmail: v.Email, OwnerName: v.DisplayName,
-			NetboxID: id, Plugins: plugins, Note: note,
+			NetboxID: id, Plugins: plugins, MCPEnabled: f.Has("mcp", "on"), Note: note,
 		})
 		if err == nil {
 			a.SetFlash(w, "requested", inst.NetboxID)
@@ -303,19 +314,28 @@ func (a *App) setPlugins(w http.ResponseWriter, r *http.Request) {
 		web.Redirect(w, r, back)
 		return
 	}
-	catalog, err := a.Tenant.Plugins(r.Context())
-	if err != nil {
-		a.UpstreamError(w, r, err)
-		return
-	}
 	f := web.NewForm(r.PostForm)
 	f.Name = "plugins"
-	plugins := pickPlugins(f, catalog)
+	// プラグインは、画面にチェックボックスを出していて（plugins_shown）、いまも一覧が取れるときだけ送る。
+	// それ以外は送らず、入っているプラグインを今のままにして MCP サーバーだけを変える
+	// （チェックボックスの無いフォームから空の組み合わせを送ると、入っているプラグインが全部外れてしまう）
+	var plugins []string
+	if f.Get("plugins_shown") != "" {
+		catalog, err := a.Tenant.Plugins(r.Context())
+		if err != nil {
+			a.UpstreamError(w, r, err)
+			return
+		}
+		if len(catalog) > 0 {
+			plugins = pickPlugins(f, catalog)
+		}
+	}
+	mcp := f.Has("mcp", "on")
 	if f.OK() {
-		err := a.Tenant.SetPlugins(r.Context(), inst.ID, viewer(r).ID, api.RoleUser, plugins)
+		err := a.Tenant.SetPluginsAndMCP(r.Context(), inst.ID, viewer(r).ID, api.RoleUser, plugins, mcp)
 		switch {
 		case err == nil:
-			a.SetFlash(w, "plugins_updated", "")
+			a.SetFlash(w, changeFlash(inst, plugins, mcp), "")
 			web.Redirect(w, r, back)
 			return
 		case api.CodeOf(err) == "invalid_state":
@@ -329,6 +349,32 @@ func (a *App) setPlugins(w http.ResponseWriter, r *http.Request) {
 		web.ApplyAPIError(f, err)
 	}
 	a.renderInstance(w, r, http.StatusUnprocessableEntity, inst, f)
+}
+
+// changeFlash は、変えたものに合わせたお知らせのコード（plugins が nil ならプラグインは変えていない）。
+func changeFlash(inst *api.Instance, plugins []string, mcp bool) string {
+	pluginsChanged := plugins != nil && !sameSet(plugins, inst.Plugins)
+	mcpChanged := mcp != inst.MCPEnabled
+	switch {
+	case pluginsChanged && !mcpChanged:
+		return "plugins_updated"
+	case mcpChanged && !pluginsChanged:
+		return "mcp_updated"
+	}
+	return "config_updated"
+}
+
+func sameSet(a, b []string) bool {
+	x, y := uniq(a), uniq(b)
+	if len(x) != len(y) {
+		return false
+	}
+	for _, v := range x {
+		if !slices.Contains(y, v) {
+			return false
+		}
+	}
+	return true
 }
 
 func (a *App) delete(w http.ResponseWriter, r *http.Request) {

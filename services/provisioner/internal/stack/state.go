@@ -300,8 +300,8 @@ func (s *Store) writeJSON(netboxID, name string, v any) error {
 	return WriteFileAtomic(filepath.Join(dir, name), b, 0o600)
 }
 
-// PluginsInCompose は保存済みの compose から NAAS_PLUGINS の値を読む（reconfigure の巻き戻し用）。
-func (s *Store) PluginsInCompose(netboxID string) ([]string, error) {
+// ConfigInCompose は保存済みの compose から NAAS_PLUGINS の値と MCP サーバーの有無を読む（reconfigure の巻き戻し用）。
+func (s *Store) ConfigInCompose(netboxID string) (*StackConfig, error) {
 	dir, err := s.Dir(netboxID)
 	if err != nil {
 		return nil, err
@@ -310,7 +310,7 @@ func (s *Store) PluginsInCompose(netboxID string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	return parseComposePlugins(b)
+	return parseComposeConfig(b)
 }
 
 // WriteStack は compose ファイルと env ファイルを書き、compose ファイルのパスを返す。

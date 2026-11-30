@@ -2,15 +2,28 @@
 http:
   routers:
     tenant-acme-net:
-      rule: "Host(`acme-net.naas.example.com`)"
+      rule: "Host(`acme-net.naas.example.com`) \u0026\u0026 !(Path(`/mcp`) || PathPrefix(`/mcp/`))"
       entryPoints:
         - "websecure"
       service: tenant-acme-net
       middlewares:
         - tenant-headers@file
       tls: {}
+    # NetBox MCP サーバー。回数の上限は tenant-mcp（deploy/traefik/naas.*.yml）が受け持つ
+    tenant-acme-net_mcp:
+      rule: "Host(`acme-net.naas.example.com`) \u0026\u0026 (Path(`/mcp`) || PathPrefix(`/mcp/`))"
+      entryPoints:
+        - "websecure"
+      service: tenant-acme-net_mcp
+      middlewares:
+        - tenant-mcp@file
+      tls: {}
   services:
     tenant-acme-net:
       loadBalancer:
         servers:
           - url: "http://naas-t-acme-net-netbox:8080"
+    tenant-acme-net_mcp:
+      loadBalancer:
+        servers:
+          - url: "http://naas-t-acme-net-mcp:8000"

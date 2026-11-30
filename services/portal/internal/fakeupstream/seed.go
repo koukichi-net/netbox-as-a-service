@@ -80,6 +80,7 @@ func (f *Fake) Seed() {
 	add("01JINST00000000000LABTOKYO", "lab-tokyo", "running", sato, 15*day, []string{"netbox_topology_views", "netbox_bgp"}, func(i *Instance) {
 		built("4.3.2", 45*day)(i)
 		i.Note = "検証ラボの IPAM とラック管理に使います。"
+		i.MCPEnabled = true
 	})
 	f.AddEvent(Event{InstanceID: "01JINST00000000000LABTOKYO", ActorID: admin.ID, ActorRole: "admin", Type: "approved", CreatedAt: ago(15*day - 3*time.Hour)})
 	f.AddEvent(Event{InstanceID: "01JINST00000000000LABTOKYO", ActorRole: "system", Type: "job_started", Detail: map[string]any{"job_type": "provision", "attempts": 1}, CreatedAt: ago(15*day - 3*time.Hour - time.Minute)})
@@ -121,6 +122,7 @@ func (f *Fake) Seed() {
 
 	add("01JINST000000000000HOMENET", "home-net", "pending", sato, 2*time.Hour, nil, func(i *Instance) {
 		i.Note = "自宅の検証環境を管理したいです。"
+		i.MCPEnabled = true
 	})
 	add("01JINST00000000000EDGELABX", "edge-lab", "failed", sato, 3*day, []string{"netbox_qrcode"}, func(i *Instance) {
 		i.FailedJobType = "provision"
@@ -154,6 +156,7 @@ func (f *Fake) Seed() {
 	f.AddEvent(Event{InstanceID: "01JINST0000000000000NOCHQX", ActorID: tanaka.ID, ActorRole: "user", Type: "extended", Detail: map[string]any{"old_expires_at": now.Add(2 * day).Format(time.RFC3339), "new_expires_at": now.Add(32 * day).Format(time.RFC3339)}, CreatedAt: ago(5 * day)})
 	add("01JINST000000000CAMPUSNETX", "campus-net", "pending", suzuki, 5*time.Hour, []string{"netbox_topology_views", "netbox_qrcode"}, func(i *Instance) {
 		i.Note = "大学の研究室ネットワーク（約 40 台のスイッチ）の構成管理に使います。"
+		i.MCPEnabled = true
 	})
 	add("01JINST00000000000IXLABXYZ", "ix-lab", "pending", yamamoto, 40*time.Minute, []string{"netbox_bgp"}, nil)
 

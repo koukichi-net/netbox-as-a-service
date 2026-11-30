@@ -15,6 +15,15 @@ import (
 //go:embed templates/*.tmpl
 var templateFS embed.FS
 
+// MCPImage は NetBox MCP サーバー（netboxlabs/netbox-mcp-server、Apache-2.0）。タグと multi-arch の digest（index）で固定する
+// （linux/amd64 と linux/arm64 がある）。正本は mcp-image.txt の 1 行で、Makefile の make dev-up / prod-up も同じファイルを読んで
+// 先に pull する。上げるときはこのファイルだけを書き換え、環境変数の名前と既定値が変わっていないかを確かめる（docs/operations.md 2.6）
+//
+//go:embed mcp-image.txt
+var mcpImageFile string
+
+var MCPImage = strings.TrimSpace(mcpImageFile)
+
 var templates = template.Must(template.New("").Funcs(template.FuncMap{
 	"q":  yamlQuote,
 	"cq": composeQuote,
@@ -41,6 +50,16 @@ const (
 	RedisImage    = "docker.io/valkey/valkey:9.1-alpine@sha256:56729e68bdda139cbd3f6a2538683dc3523325fc5711ea1a379938f1b37893f0"
 	// TenantLabel はテナントのコンテナとネットワークに付けるラベル（値は netbox_id）
 	TenantLabel = "io.naas.tenant"
+
+	// NetboxService と NetboxPort は compose の netbox のサービス名と待ち受け（netbox-docker の granian）。
+	// テナントの網の中では、この名前とポートで netbox に届く
+	NetboxService = "netbox"
+	NetboxPort    = 8080
+	// MCPPort は MCP サーバーの待ち受け（イメージの既定）。MCPPath は streamable HTTP の経路（FastMCP の既定）
+	MCPPort = 8000
+	MCPPath = "/mcp"
+	// MCPService は compose の MCP サーバーのサービス名
+	MCPService = "mcp"
 )
 
 // Limits はサービス 1 つ分の資源の上限。
@@ -69,10 +88,13 @@ type Tuning struct {
 }
 
 type ComposeData struct {
-	Project   string
-	NetboxID  string
-	FQDN      string
-	PublicURL string
+	Project  string
+	NetboxID string
+	FQDN     string
+	// AllowedHosts は netbox の ALLOWED_HOSTS（空白区切り）
+	AllowedHosts string
+	NetboxPort   int
+	PublicURL    string
 	// SecureCookies は NetBox の Cookie（sessionid、csrftoken）に Secure を付けるか。公開 URL が https のときだけ
 	SecureCookies bool
 	Image         string
@@ -88,6 +110,20 @@ type ComposeData struct {
 
 	PostgresImage string
 	RedisImage    string
+
+	// MCPEnabled なら NetBox MCP サーバー（サービス mcp）を描く
+	MCPEnabled bool
+	MCP        Limits
+	MCPImage   string
+	MCPAlias   string // tenant-edge 網での mcp の別名（Traefik がつなぐ）
+	// MCPNetboxURL は mcp が NetBox をテナントの網の中で直接呼ぶ URL（http://netbox:8080/）。
+	// Host ヘッダーは netbox になるので、NetBox の ALLOWED_HOSTS に netbox を足す（AllowedHosts）
+	MCPNetboxURL string
+	// MCPTrustedProxy は mcp（uvicorn）が X-Forwarded-For・X-Forwarded-Proto を信じる相手（tenant-edge 網での Traefik のアドレス）
+	MCPTrustedProxy string
+	MCPService      string
+	MCPPort         int
+	MCPPath         string
 }
 
 type Params struct {
@@ -101,6 +137,11 @@ type Params struct {
 
 	Netbox, Worker, Postgres, Redis Limits
 	Tuning                          Tuning
+
+	MCPEnabled bool
+	MCP        Limits // MCPEnabled のときだけ使う
+	// MCPTrustedProxy は tenant-edge 網での Traefik のアドレス（MCPEnabled のときは必須）
+	MCPTrustedProxy string
 }
 
 func NewComposeData(p Params) (*ComposeData, error) {
@@ -117,7 +158,11 @@ func NewComposeData(p Params) (*ComposeData, error) {
 			return nil, fmt.Errorf("invalid subnet %q", p.Subnet)
 		}
 	}
-	for name, l := range map[string]Limits{"netbox": p.Netbox, "netbox-worker": p.Worker, "postgres": p.Postgres, "redis": p.Redis} {
+	limits := map[string]Limits{"netbox": p.Netbox, "netbox-worker": p.Worker, "postgres": p.Postgres, "redis": p.Redis}
+	if p.MCPEnabled {
+		limits[MCPService] = p.MCP
+	}
+	for name, l := range limits {
 		if l.Mem == "" || l.CPUs == "" || l.Pids <= 0 {
 			return nil, fmt.Errorf("%s: resource limits are required", name)
 		}
@@ -125,26 +170,44 @@ func NewComposeData(p Params) (*ComposeData, error) {
 	if p.Tuning.WebWorkers < 1 || p.Tuning.WebThreads < 1 || p.Tuning.WebBackpressure < 0 || p.Tuning.PgMaxConnections < 1 {
 		return nil, fmt.Errorf("tuning values are required")
 	}
+	if p.MCPEnabled {
+		if _, err := netip.ParseAddr(p.MCPTrustedProxy); err != nil {
+			return nil, fmt.Errorf("mcp: invalid trusted proxy address %q", p.MCPTrustedProxy)
+		}
+	}
 	return &ComposeData{
-		Project:        ProjectName(p.NetboxID),
-		NetboxID:       p.NetboxID,
-		FQDN:           p.FQDN,
-		PublicURL:      p.PublicURL,
-		SecureCookies:  strings.HasPrefix(p.PublicURL, "https://"),
-		Image:          p.Image,
-		EdgeNetwork:    p.EdgeNetwork,
-		EdgeAlias:      EdgeAlias(p.NetboxID),
-		Plugins:        strings.Join(p.Plugins, ","),
-		Subnet:         p.Subnet,
-		TenantLabel:    TenantLabel,
-		Netbox:         p.Netbox,
-		Worker:         p.Worker,
-		Postgres:       p.Postgres,
-		Redis:          p.Redis,
-		Tuning:         p.Tuning,
-		RedisMaxMemory: valkeyBytes(p.Tuning.RedisMaxMemory),
-		PostgresImage:  PostgresImage,
-		RedisImage:     RedisImage,
+		Project:  ProjectName(p.NetboxID),
+		NetboxID: p.NetboxID,
+		FQDN:     p.FQDN,
+		// netbox は MCP サーバーがテナントの網の中から呼ぶときの Host（外からは Traefik が Host で振り分けるので届かない）。
+		// MCP サーバーの有無にかかわらず入れる（付け外しのたびに netbox を作り直さないため）
+		AllowedHosts:    p.FQDN + " " + NetboxService,
+		NetboxPort:      NetboxPort,
+		PublicURL:       p.PublicURL,
+		SecureCookies:   strings.HasPrefix(p.PublicURL, "https://"),
+		Image:           p.Image,
+		EdgeNetwork:     p.EdgeNetwork,
+		EdgeAlias:       EdgeAlias(p.NetboxID),
+		Plugins:         strings.Join(p.Plugins, ","),
+		Subnet:          p.Subnet,
+		TenantLabel:     TenantLabel,
+		Netbox:          p.Netbox,
+		Worker:          p.Worker,
+		Postgres:        p.Postgres,
+		Redis:           p.Redis,
+		Tuning:          p.Tuning,
+		RedisMaxMemory:  valkeyBytes(p.Tuning.RedisMaxMemory),
+		PostgresImage:   PostgresImage,
+		RedisImage:      RedisImage,
+		MCPEnabled:      p.MCPEnabled,
+		MCP:             p.MCP,
+		MCPImage:        MCPImage,
+		MCPAlias:        MCPAlias(p.NetboxID),
+		MCPNetboxURL:    fmt.Sprintf("http://%s:%d/", NetboxService, NetboxPort),
+		MCPTrustedProxy: p.MCPTrustedProxy,
+		MCPService:      MCPService,
+		MCPPort:         MCPPort,
+		MCPPath:         MCPPath,
 	}, nil
 }
 
@@ -186,18 +249,43 @@ type TraefikData struct {
 	Entrypoint string
 	TLS        bool
 	ServerURL  string
+
+	// MCP サーバーの経路（MCPEnabled のときだけ描く）。名前は netbox_id に使えない「_」で区切り、
+	// ほかのテナントのルーターの名前（tenant-<netbox_id>）とぶつからないようにする
+	MCPEnabled   bool
+	MCPName      string
+	MCPRule      string
+	MCPServerURL string
 }
 
-func NewTraefikData(netboxID, fqdn, entrypoint string, tls bool) (*TraefikData, error) {
-	if err := ValidateNetboxID(netboxID); err != nil {
+// mcpPaths は MCP サーバーへ送るパス。NetBox 本体のルーターはこれを除くので、MCP サーバーが無いテナントでは
+// Traefik が 404 を返す（NetBox は /mcp を使っていない。NetBox のログイン画面への転送にしない）
+const mcpPaths = "(Path(`" + MCPPath + "`) || PathPrefix(`" + MCPPath + "/`))"
+
+// TraefikParams はテナントの Traefik の設定を描くための値。
+type TraefikParams struct {
+	NetboxID   string
+	FQDN       string
+	Entrypoint string
+	TLS        bool // ルーターに tls: {} を付けるか（TRAEFIK_TLS）
+	MCPEnabled bool // MCP サーバーの経路を描くか
+}
+
+func NewTraefikData(p TraefikParams) (*TraefikData, error) {
+	if err := ValidateNetboxID(p.NetboxID); err != nil {
 		return nil, err
 	}
+	host := "Host(`" + p.FQDN + "`)"
 	return &TraefikData{
-		Name:       "tenant-" + netboxID,
-		Rule:       "Host(`" + fqdn + "`)",
-		Entrypoint: entrypoint,
-		TLS:        tls,
-		ServerURL:  "http://" + EdgeAlias(netboxID) + ":8080",
+		Name:         "tenant-" + p.NetboxID,
+		Rule:         host + " && !" + mcpPaths,
+		Entrypoint:   p.Entrypoint,
+		TLS:          p.TLS,
+		ServerURL:    fmt.Sprintf("http://%s:%d", EdgeAlias(p.NetboxID), NetboxPort),
+		MCPEnabled:   p.MCPEnabled,
+		MCPName:      "tenant-" + p.NetboxID + "_mcp",
+		MCPRule:      host + " && " + mcpPaths,
+		MCPServerURL: fmt.Sprintf("http://%s:%d", MCPAlias(p.NetboxID), MCPPort),
 	}, nil
 }
 
@@ -212,8 +300,14 @@ func RenderTraefik(d *TraefikData) ([]byte, error) {
 // TraefikFileName は TRAEFIK_DYNAMIC_DIR に置くファイルの名前。
 func TraefikFileName(netboxID string) string { return "tenant-" + netboxID + ".yml" }
 
-// parseComposePlugins は描画済みの compose から netbox の NAAS_PLUGINS を取り出す。
-func parseComposePlugins(b []byte) ([]string, error) {
+// StackConfig は描画済みの compose から読み取った構成（reconfigure の巻き戻しに使う）。
+type StackConfig struct {
+	Plugins    []string
+	MCPEnabled bool
+}
+
+// parseComposeConfig は描画済みの compose から netbox の NAAS_PLUGINS と、MCP サーバーの有無を取り出す。
+func parseComposeConfig(b []byte) (*StackConfig, error) {
 	var doc struct {
 		Services map[string]struct {
 			Environment map[string]string `yaml:"environment"`
@@ -230,12 +324,13 @@ func parseComposePlugins(b []byte) ([]string, error) {
 	if !ok {
 		return nil, fmt.Errorf("compose: NAAS_PLUGINS not found")
 	}
-	out := []string{}
+	out := &StackConfig{Plugins: []string{}}
 	for _, k := range strings.Split(raw, ",") {
 		if k = strings.TrimSpace(k); k != "" {
-			out = append(out, k)
+			out.Plugins = append(out.Plugins, k)
 		}
 	}
+	_, out.MCPEnabled = doc.Services[MCPService]
 	return out, nil
 }
 

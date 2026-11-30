@@ -92,6 +92,8 @@ type Instance struct {
 	OwnerName  string  `json:"owner_name"`
 	Status     string  `json:"status"`
 	Plugins    Plugins `json:"plugins"`
+	// MCPEnabled は NetBox MCP サーバーを動かすか（無い古い tenant からの job は false）
+	MCPEnabled bool `json:"mcp_enabled"`
 	// 有効期限の設定（tenant が job の instance に入れる。instance_ready の本文に使う。無ければ nil）
 	TTLDays          *int `json:"ttl_days"`
 	ExtendDays       *int `json:"extend_days"`

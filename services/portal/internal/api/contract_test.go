@@ -93,6 +93,9 @@ func TestInstanceDecodesTenantSample(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if !failed.MCPEnabled || failed.MCPURL != "https://lab-tokyo.naas.iikanzi.com/mcp" || expired.MCPEnabled || expired.MCPURL != "" {
+		t.Errorf("mcp: failed=%v %q expired=%v %q", failed.MCPEnabled, failed.MCPURL, expired.MCPEnabled, expired.MCPURL)
+	}
 	if failed.FailedJobType != JobReconfigure || failed.LastRollbackAt == nil || !failed.Extendable ||
 		failed.ExtendDays != 30 || failed.ExtendWindowDays != 10 || failed.ExtendableFrom == nil ||
 		!failed.ExtendableFrom.Equal(time.Date(2026, 11, 21, 3, 20, 0, 0, time.UTC)) || failed.LastError == "" {

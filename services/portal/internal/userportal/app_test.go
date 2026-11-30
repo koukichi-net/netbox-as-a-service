@@ -546,12 +546,12 @@ func TestInstanceStates(t *testing.T) {
 		{"01JINST000000000000LABKYOT", []string{"変更の順番を待っています", `<span class="mono queue-n">1</span>`, "data-poll-url"}, nil},
 		{"01JINST0000000000000TMPLAB", []string{"削除の順番を待っています", `<span class="mono queue-n">3</span>`}, nil},
 		{"01JINST000000000000HOMENET", []string{"運営の承認をお待ちください", "申請を取り下げる"}, []string{"data-poll-url", "元に戻せません", `data-testid="expiry"`}},
-		{"01JINST00000000000COREWNET", []string{"プラグインの変更を反映しています", "data-poll-url"}, []string{"削除する", "順番を待っています"}},
+		{"01JINST00000000000COREWNET", []string{"プラグインや MCP サーバーの変更を反映しています", "data-poll-url"}, []string{"削除する", "順番を待っています"}},
 		{failed, []string{"構築がうまくいきませんでした", "運営に", `data-job="provision"`, `class="track"`}, []string{"password authentication failed", "プラグインの変更"}},
-		{fukuoka, []string{"プラグインの変更がうまくいかず", `data-job="reconfigure"`, "変更の受付", `data-testid="expiry"`}, []string{"構築がうまく", "netbox did not become healthy"}},
+		{fukuoka, []string{"プラグインや MCP サーバーの変更がうまくいかず", `data-job="reconfigure"`, "変更の受付", `data-testid="expiry"`}, []string{"構築がうまく", "netbox did not become healthy"}},
 		{rejected, []string{"却下されました", "用途の記載がなかったため"}, nil},
 		{"01JINST0000000000000OLDLAB", []string{"削除しています", "data-poll-url"}, []string{"確認のため", `data-testid="expiry"`}},
-		{sendai, []string{"元の組み合わせに戻しました", `data-testid="rolled-back"`}, []string{"ImproperlyConfigured"}},
+		{sendai, []string{"元の構成に戻しました", `data-testid="rolled-back"`}, []string{"ImproperlyConfigured"}},
 		// 稼働中に last_error が残っていても、巻き戻しの記録（last_rollback_at）がなければ巻き戻しとは言わない
 		{kobe, nil, []string{`data-testid="rolled-back"`}},
 	}
@@ -692,6 +692,110 @@ func TestCreateInstanceUsesUserinfo(t *testing.T) {
 	post(url.Values{"netbox_id": {"another-one"}}).Expect(t, 422).Contains(t, "上限に達しています")
 }
 
+// MCP サーバー：申請では既定で有効（外せる）、稼働後はプラグインと同じフォームで付け外しでき、
+// 有効で稼働中なら URL と接続の例を出す。
+func TestMCP(t *testing.T) {
+	e := loggedIn(t)
+	const checked = `data-testid="mcp-option" checked`
+	e.c.Get("/instances/new").Expect(t, 200).Contains(t, `name="mcp" value="on"`, checked)
+	post := func(v url.Values) tu.Resp { return e.c.PostForm("/instances/new", "/instances/new", v) }
+	// 入力に誤りがあって画面に戻すときは、送った選択をそのまま残す
+	post(url.Values{"netbox_id": {"Admin"}}).Expect(t, 422).NotContains(t, checked)
+	post(url.Values{"netbox_id": {"Admin"}, "mcp": {"on"}}).Expect(t, 422).Contains(t, checked)
+
+	post(url.Values{"netbox_id": {"mcp-on"}, "mcp": {"on"}}).Expect(t, http.StatusSeeOther)
+	post(url.Values{"netbox_id": {"mcp-off"}}).Expect(t, http.StatusSeeOther)
+	e.f.Mu(func() {
+		for _, it := range e.f.Instances {
+			if (it.NetboxID == "mcp-on") != it.MCPEnabled && (it.NetboxID == "mcp-on" || it.NetboxID == "mcp-off") {
+				t.Errorf("%s: mcp_enabled = %v", it.NetboxID, it.MCPEnabled)
+			}
+		}
+	})
+
+	// 有効で稼働中：URL、Claude Code の例、トークンの作り方と注意書き
+	page := "/instances/" + running
+	r := e.c.Get(page).Expect(t, 200)
+	mcpURL := "https://lab-tokyo." + tu.BaseDomain + "/mcp"
+	r.Contains(t, `data-testid="mcp-panel"`, mcpURL, "claude mcp add --transport http netbox "+mcpURL,
+		`--header "Authorization: Bearer &lt;NetBox の API トークン&gt;"`, "https://lab-tokyo."+tu.BaseDomain+"/user/api-tokens/",
+		"読み取り専用のトークン", "プラグインのデータ（BGP など）は読めません", "OAuth", checked)
+	// 無効なもの（マイグレーション前からある行など）は案内を出さず、チェックも外れている
+	r = e.c.Get("/instances/"+kobe).Expect(t, 200)
+	r.NotContains(t, `data-testid="mcp-panel"`, checked)
+	r.Contains(t, `name="mcp" value="on"`)
+	// 承認待ちは状態だけ出す（URL はまだ使えない）
+	r = e.c.Get("/instances/01JINST000000000000HOMENET").Expect(t, 200)
+	r.NotContains(t, `data-testid="mcp-panel"`)
+	r.Contains(t, "MCP サーバーは有効です")
+
+	// 付け外しはプラグインの変更と同じ POST と更新ジョブ。お知らせは変えたものに合わせる
+	shown := func(v url.Values) url.Values { v.Set("plugins_shown", "1"); return v }
+	r = e.c.PostForm("/instances/"+kobe, "/instances/"+kobe+"/plugins", shown(url.Values{"plugins": {"netbox_inventory"}, "mcp": {"on"}})).Expect(t, http.StatusSeeOther)
+	if got := e.f.Instance(kobe); got.Status != "updating" || !got.MCPEnabled || strings.Join(got.Plugins, ",") != "netbox_inventory" {
+		t.Errorf("enable: %+v", got)
+	}
+	e.c.Get(r.Location).Contains(t, `data-flash="mcp_updated"`, "MCP サーバーの変更を受け付けました")
+	r = e.c.PostForm(page, page+"/plugins", shown(url.Values{"plugins": {"netbox_bgp"}})).Expect(t, http.StatusSeeOther)
+	if got := e.f.Instance(running); got.Status != "updating" || got.MCPEnabled {
+		t.Errorf("disable: %+v", got)
+	}
+	e.c.Get(r.Location).Contains(t, `data-flash="config_updated"`)
+}
+
+// MCP サーバーだけを変えるとき、入っているプラグインは外さない（プラグインの一覧が空のとき、取れないとき）。
+func TestMCPChangeKeepsPlugins(t *testing.T) {
+	e := loggedIn(t)
+	page := "/instances/" + running
+	before := strings.Join(e.f.Instance(running).Plugins, ",")
+	var catalog []fakeupstream.Plugin
+	e.f.Mu(func() { catalog = e.f.Plugins })
+	if before == "" {
+		t.Fatal("試験の前提：プラグインが入っていること")
+	}
+	// 一覧が空：チェックボックスは出さず、プラグインは送らない
+	e.f.Mu(func() { e.f.Plugins = nil })
+	r := e.c.Get(page).Expect(t, 200)
+	r.Contains(t, "選べるプラグインはいまありません", "入っているプラグインは変わりません", `name="mcp" value="on"`, "変更を反映する")
+	r.NotContains(t, `name="plugins_shown"`, `name="plugins"`)
+	r = e.c.PostForm(page, page+"/plugins", url.Values{}).Expect(t, http.StatusSeeOther) // MCP のチェックを外して送る
+	got := e.f.Instance(running)
+	if strings.Join(got.Plugins, ",") != before || got.MCPEnabled || got.Status != "updating" {
+		t.Errorf("一覧が空のとき: plugins %q → %q, mcp=%v", before, strings.Join(got.Plugins, ","), got.MCPEnabled)
+	}
+	e.c.Get(r.Location).Contains(t, `data-flash="mcp_updated"`)
+	// 画面を開いたときは一覧があり、送るまでに空になった（plugins_shown はあるがチェックなし）：それでも外さない
+	e.f.Mu(func() { e.f.Instances[running].Status = "running" })
+	e.c.PostForm(page, page+"/plugins", url.Values{"plugins_shown": {"1"}, "mcp": {"on"}}).Expect(t, http.StatusSeeOther)
+	if got := e.f.Instance(running); strings.Join(got.Plugins, ",") != before || !got.MCPEnabled {
+		t.Errorf("送るまでに一覧が空になったとき: %q mcp=%v", strings.Join(got.Plugins, ","), got.MCPEnabled)
+	}
+
+	// 一覧の取得に失敗：その旨を出し、プラグインは送らない
+	e.f.Mu(func() {
+		e.f.Instances[running].Status = "running"
+		e.f.Plugins = catalog
+		e.f.FailNext["GET /v1/plugins"] = fakeupstream.FakeError{Status: 503, Code: "unavailable"}
+	})
+	r = e.c.Get(page).Expect(t, 200)
+	r.Contains(t, `data-testid="plugins-unavailable"`, `name="mcp" value="on"`)
+	r.NotContains(t, `name="plugins_shown"`, `name="plugins"`)
+	e.c.PostForm(page, page+"/plugins", url.Values{}).Expect(t, http.StatusSeeOther)
+	if got := e.f.Instance(running); strings.Join(got.Plugins, ",") != before || got.MCPEnabled {
+		t.Errorf("一覧が取れないとき: %q mcp=%v", strings.Join(got.Plugins, ","), got.MCPEnabled)
+	}
+	// 送るときに一覧が取れなければ、何も変えずに上流のエラーにする（画面を開いたあとで一覧が取れなくなった）
+	e.f.Mu(func() { e.f.Instances[running].Status = "running" })
+	tok := e.c.CSRF(page)
+	e.f.Mu(func() { e.f.FailNext["GET /v1/plugins"] = fakeupstream.FakeError{Status: 503, Code: "unavailable"} })
+	if code := e.c.Submit(page, page+"/plugins", url.Values{"csrf": {tok}, "plugins_shown": {"1"}, "mcp": {"on"}}).Status; code < 500 {
+		t.Errorf("一覧が取れないまま送った: %d", code)
+	}
+	if got := e.f.Instance(running); got.Status != "running" || strings.Join(got.Plugins, ",") != before {
+		t.Errorf("一覧が取れないまま変わった: %+v", got)
+	}
+}
+
 func TestAvailabilityEndpoint(t *testing.T) {
 	e := loggedIn(t)
 	cases := map[string]string{"lab-osaka": "", "lab-tokyo": "taken", "admin": "reserved", "x": "invalid_format", "Bad_ID": "invalid_format"}
@@ -730,7 +834,7 @@ func TestDeleteRequiresConfirmation(t *testing.T) {
 func TestChangePlugins(t *testing.T) {
 	e := loggedIn(t)
 	page := "/instances/" + running
-	e.c.PostForm(page, page+"/plugins", url.Values{"plugins": {"netbox_floorplan"}}).Expect(t, http.StatusSeeOther)
+	e.c.PostForm(page, page+"/plugins", url.Values{"plugins_shown": {"1"}, "plugins": {"netbox_floorplan"}}).Expect(t, http.StatusSeeOther)
 	got := e.f.Instance(running)
 	if got.Status != "updating" || strings.Join(got.Plugins, ",") != "netbox_floorplan" {
 		t.Errorf("after change: %s %v", got.Status, got.Plugins)
@@ -801,20 +905,20 @@ func TestPluginChangeErrorsAreShown(t *testing.T) {
 		e.f.FailNext["PUT /v1/instances/:id/plugins"] = fakeupstream.FakeError{Status: 422, Code: "validation_failed",
 			Fields: map[string]string{"plugins": "netbox_floorplan はこの NetBox の版では使えません"}}
 	})
-	r := e.c.PostForm(page, page+"/plugins", url.Values{"plugins": {"netbox_floorplan"}}).Expect(t, 422)
+	r := e.c.PostForm(page, page+"/plugins", url.Values{"plugins_shown": {"1"}, "plugins": {"netbox_floorplan"}}).Expect(t, 422)
 	r.Contains(t, `data-testid="plugins-error"`, "netbox_floorplan はこの NetBox の版では使えません")
 	// 送った値（floorplan だけ）で描き、元の組み合わせ（topology_views、bgp）には戻さない
 	r.Contains(t, `value="netbox_floorplan" checked`)
 	r.NotContains(t, `value="netbox_bgp" checked`, `value="netbox_topology_views" checked`)
 	// 一覧にないキー（portal の検査）も同じ場所に出す
-	r = e.c.PostForm(page, page+"/plugins", url.Values{"plugins": {"netbox_bgp", "evil"}}).Expect(t, 422)
+	r = e.c.PostForm(page, page+"/plugins", url.Values{"plugins_shown": {"1"}, "plugins": {"netbox_bgp", "evil"}}).Expect(t, 422)
 	r.Contains(t, `data-testid="plugins-error"`, "一覧にないプラグイン", `value="netbox_bgp" checked`)
 	// 出す場所のない項目のエラーは、フォーム全体のメッセージにまとめる
 	e.f.Mu(func() {
 		e.f.FailNext["PUT /v1/instances/:id/plugins"] = fakeupstream.FakeError{Status: 422, Code: "validation_failed",
 			Fields: map[string]string{"actor_role": "必須です"}}
 	})
-	r = e.c.PostForm(page, page+"/plugins", url.Values{"plugins": {"netbox_bgp"}}).Expect(t, 422)
+	r = e.c.PostForm(page, page+"/plugins", url.Values{"plugins_shown": {"1"}, "plugins": {"netbox_bgp"}}).Expect(t, 422)
 	r.Contains(t, `data-testid="form-message"`, "入力内容（actor_role）：必須です")
 }
 
@@ -986,7 +1090,7 @@ func TestExpiredApplicationKeepsInput(t *testing.T) {
 	tok := e.c.CSRF("/instances/new")
 	expire(t, e, false) // POST はキャッシュを使わないので、時計を進めなくても気づく
 	note := "検証用です。<b>太字</b> & \"引用\"\n2 行目"
-	form := url.Values{"csrf": {tok}, "netbox_id": {"lab-osaka"}, "plugins": {"netbox_bgp", "netbox_topology_views"}, "note": {note}}
+	form := url.Values{"csrf": {tok}, "netbox_id": {"lab-osaka"}, "plugins": {"netbox_bgp", "netbox_topology_views"}, "mcp": {"on"}, "note": {note}}
 	r := e.c.Submit("/instances/new", "/instances/new", form).Expect(t, http.StatusSeeOther)
 	if r.Location != "/login?next="+url.QueryEscape("/instances/new") {
 		t.Fatalf("location = %q", r.Location)
@@ -1015,7 +1119,7 @@ func TestExpiredApplicationKeepsInput(t *testing.T) {
 	}
 	r = e.c.Get("/instances/new").Expect(t, 200)
 	r.Contains(t, `data-flash="session_expired_draft"`, "ログインが切れていたため、申請は行われていません",
-		`value="lab-osaka"`, `value="netbox_bgp" checked`, `value="netbox_topology_views" checked`,
+		`value="lab-osaka"`, `value="netbox_bgp" checked`, `value="netbox_topology_views" checked`, `data-testid="mcp-option" checked`,
 		"検証用です。&lt;b&gt;太字&lt;/b&gt; &amp; &#34;引用&#34;\n2 行目")
 	r.NotContains(t, "<b>太字</b>", `data-testid="form-message"`)
 	if !strings.Contains(r.SetCookies(), "naas_draft=;") {

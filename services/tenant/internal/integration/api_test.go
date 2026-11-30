@@ -29,6 +29,10 @@ func TestLifecycle(t *testing.T) {
 	if !reflect.DeepEqual(inst["plugins"], []any{"netbox_bgp", "netbox_topology_views"}) {
 		t.Fatalf("plugins が違う（重複は除く）: %v", inst["plugins"])
 	}
+	// mcp_enabled を省いた申請は MCP サーバーが有効（新しい申請の既定）
+	if inst["mcp_enabled"] != true || inst["mcp_url"] != "http://my-box.naas.example.test:8080/mcp" {
+		t.Fatalf("mcp_enabled / mcp_url が違う: %v %v", inst["mcp_enabled"], inst["mcp_url"])
+	}
 	if _, err := time.Parse(time.RFC3339, inst["created_at"].(string)); err != nil || !strings.HasSuffix(inst["created_at"].(string), "Z") {
 		t.Fatalf("created_at が RFC 3339（UTC）でない: %v", inst["created_at"])
 	}
@@ -92,7 +96,7 @@ func TestLifecycle(t *testing.T) {
 		inst["netbox_image"] != "naas-netbox:4.2.0-0123456789ab" {
 		t.Fatalf("complete 後: %v", inst)
 	}
-	for _, k := range []string{"previous_plugins", "last_failed_job_id"} {
+	for _, k := range []string{"previous_plugins", "previous_mcp_enabled", "last_failed_job_id"} {
 		if _, ok := inst[k]; ok {
 			t.Errorf("instance に %s を出している", k)
 		}
@@ -109,6 +113,10 @@ func TestLifecycle(t *testing.T) {
 	j = e.mustClaim("w1", "reconfigure")
 	if !reflect.DeepEqual(j["instance"].(obj)["plugins"], []any{"netbox_floorplan"}) {
 		t.Fatalf("reconfigure のジョブに新しいプラグインがない: %v", j)
+	}
+	// mcp_enabled を付けない変更では、MCP サーバーの有無は今のまま
+	if j["instance"].(obj)["mcp_enabled"] != true {
+		t.Fatalf("reconfigure のジョブで mcp_enabled が変わった: %v", j)
 	}
 	e.mustComplete(j, "4.2.1")
 	// netbox_image を送らなければ、記録した値はそのまま
@@ -389,6 +397,101 @@ func TestReconfigureRolledBack(t *testing.T) {
 	e.must(204, "POST", jobPath(j, "fail"), report(j, "w1", obj{"error": "x", "rolled_back": true}))
 	if st := e.status(id2); st != "failed" {
 		t.Fatalf("provision の rolled_back: %s", st)
+	}
+}
+
+// MCP サーバーの付け外し：申請で外せる、プラグインの変更と同じ PUT と reconfigure で付け外しできる、巻き戻しで元に戻る
+func TestMCPToggle(t *testing.T) {
+	e := newEnv(t, envOpts{})
+	inst := e.must(201, "POST", "/v1/instances", obj{"owner_id": "u1", "owner_email": "u1@example.test", "owner_name": "利用者 u1",
+		"netbox_id": "mcp-box", "plugins": []string{}, "mcp_enabled": false})["instance"].(obj)
+	id := inst["id"].(string)
+	if inst["mcp_enabled"] != false || inst["mcp_url"] != nil {
+		t.Fatalf("外して申請: %v %v", inst["mcp_enabled"], inst["mcp_url"])
+	}
+	e.approve(id)
+	j := e.mustClaim("w1", "provision")
+	if j["instance"].(obj)["mcp_enabled"] != false {
+		t.Fatalf("provision のジョブ: %v", j)
+	}
+	e.mustComplete(j, "4.2.0")
+
+	// 稼働後に有効にする（プラグインはそのまま）
+	got := e.must(200, "PUT", "/v1/instances/"+id+"/plugins", user("u1", obj{"plugins": []string{}, "mcp_enabled": true}))["instance"].(obj)
+	if got["status"] != "updating" || got["mcp_enabled"] != true || got["mcp_url"] != "http://mcp-box.naas.example.test:8080/mcp" {
+		t.Fatalf("有効にする: %v", got)
+	}
+	j = e.mustClaim("w1", "reconfigure")
+	if j["instance"].(obj)["mcp_enabled"] != true {
+		t.Fatalf("reconfigure のジョブ: %v", j)
+	}
+	e.mustComplete(j, "")
+	ev := e.must(200, "GET", "/v1/instances/"+id+"/events", nil)["items"].([]any)
+	var changed obj
+	for _, x := range ev {
+		if x.(obj)["type"] == "plugins_changed" {
+			changed = x.(obj)["detail"].(obj)
+		}
+	}
+	if changed == nil || changed["old_mcp_enabled"] != false || changed["new_mcp_enabled"] != true {
+		t.Fatalf("plugins_changed の履歴: %v", changed)
+	}
+
+	// 外す変更が巻き戻されたら、有効に戻る
+	e.must(200, "PUT", "/v1/instances/"+id+"/plugins", user("u1", obj{"plugins": []string{"netbox_bgp"}, "mcp_enabled": false}))
+	j = e.mustClaim("w1", "reconfigure")
+	e.must(204, "POST", jobPath(j, "fail"), report(j, "w1", obj{"error": "起動しない", "rolled_back": true}))
+	inst = e.instance(id)
+	if inst["status"] != "running" || inst["mcp_enabled"] != true || !reflect.DeepEqual(inst["plugins"], []any{}) {
+		t.Fatalf("巻き戻し後: %v", inst)
+	}
+	ev = e.must(200, "GET", "/v1/instances/"+id+"/events", nil)["items"].([]any)
+	d := ev[len(ev)-1].(obj)["detail"].(obj)
+	if d["restored_mcp_enabled"] != true || d["failed_mcp_enabled"] != false {
+		t.Fatalf("巻き戻しの履歴: %v", d)
+	}
+
+	// 外す変更が成功すれば無効になり、mcp_url は null
+	e.must(200, "PUT", "/v1/instances/"+id+"/plugins", user("u1", obj{"plugins": []string{}, "mcp_enabled": false}))
+	e.mustComplete(e.mustClaim("w1", "reconfigure"), "")
+	if inst = e.instance(id); inst["mcp_enabled"] != false || inst["mcp_url"] != nil {
+		t.Fatalf("外したあと: %v", inst)
+	}
+	// plugins を省くと、プラグインは今のまま MCP サーバーだけが変わる
+	e.must(200, "PUT", "/v1/instances/"+id+"/plugins", user("u1", obj{"plugins": []string{"netbox_bgp"}}))
+	e.mustComplete(e.mustClaim("w1", "reconfigure"), "")
+	got = e.must(200, "PUT", "/v1/instances/"+id+"/plugins", user("u1", obj{"mcp_enabled": true}))["instance"].(obj)
+	if !reflect.DeepEqual(got["plugins"], []any{"netbox_bgp"}) || got["mcp_enabled"] != true {
+		t.Fatalf("mcp だけの変更でプラグインが変わった: %v", got)
+	}
+	j = e.mustClaim("w1", "reconfigure")
+	if !reflect.DeepEqual(j["instance"].(obj)["plugins"], []any{"netbox_bgp"}) {
+		t.Fatalf("reconfigure のジョブ: %v", j)
+	}
+	e.mustComplete(j, "")
+	// どちらも省くと 422
+	e.expectErr(422, "validation_failed", "PUT", "/v1/instances/"+id+"/plugins", user("u1", obj{}))
+
+	// カタログから消えたが入っているプラグインは、送られなくても外さない（送られても受け付ける）
+	if _, err := e.db.Exec(`UPDATE instances SET plugins = '["netbox_retired", "netbox_bgp"]' WHERE id = ?`, id); err != nil {
+		t.Fatal(err)
+	}
+	got = e.must(200, "PUT", "/v1/instances/"+id+"/plugins", user("u1", obj{"plugins": []string{"netbox_floorplan"}}))["instance"].(obj)
+	if !reflect.DeepEqual(got["plugins"], []any{"netbox_floorplan", "netbox_retired"}) {
+		t.Fatalf("カタログに無いプラグインが外れた: %v", got["plugins"])
+	}
+	e.mustComplete(e.mustClaim("w1", "reconfigure"), "")
+	got = e.must(200, "PUT", "/v1/instances/"+id+"/plugins", user("u1", obj{"plugins": []string{"netbox_retired"}}))["instance"].(obj)
+	if !reflect.DeepEqual(got["plugins"], []any{"netbox_retired"}) {
+		t.Fatalf("送られたカタログに無いプラグイン: %v", got["plugins"])
+	}
+	e.mustComplete(e.mustClaim("w1", "reconfigure"), "")
+	// 入っていない、カタログにも無いものはこれまでどおり 422
+	e.expectErr(422, "validation_failed", "PUT", "/v1/instances/"+id+"/plugins", user("u1", obj{"plugins": []string{"nope"}}))
+
+	// 型の違う値は 400（JSON として読めない）
+	if code, _ := e.call("PUT", "/v1/instances/"+id+"/plugins", user("u1", obj{"plugins": []string{}, "mcp_enabled": "yes"})); code != 400 {
+		t.Fatalf("mcp_enabled に文字列: %d", code)
 	}
 }
 

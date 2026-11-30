@@ -78,6 +78,8 @@ type Instance struct {
 	DeleteReason string `json:"delete_reason"`
 	// LastRollbackAt はプラグインの変更を巻き戻した時刻。
 	LastRollbackAt *time.Time `json:"last_rollback_at"`
+	// MCPEnabled は NetBox MCP サーバーを動かすか（mcp_url は MarshalJSON が URL から作る）。
+	MCPEnabled bool `json:"mcp_enabled"`
 	// advanceAt を過ぎたら次の状態へ進める（開発用のモックで動きを見るため）。
 	advanceAt time.Time
 }
@@ -120,6 +122,14 @@ func (in Instance) extendable(now time.Time) bool {
 
 func days(d time.Duration) int { return int(d / (24 * time.Hour)) }
 
+// mcpURL は tenant と同じく、MCP サーバーが有効なときだけ URL + /mcp を返す。
+func (in Instance) mcpURL() *string {
+	if !in.MCPEnabled {
+		return nil
+	}
+	return nullIfEmpty(in.URL + "/mcp")
+}
+
 func (in Instance) MarshalJSON() ([]byte, error) {
 	type plain Instance
 	var qp *int
@@ -145,9 +155,10 @@ func (in Instance) MarshalJSON() ([]byte, error) {
 		TTLDays          int        `json:"ttl_days"`
 		ExtendDays       int        `json:"extend_days"`
 		ExtendWindowDays int        `json:"extend_window_days"`
+		MCPURL           *string    `json:"mcp_url"`
 	}{plain(in), nullIfEmpty(in.RejectReason), nullIfEmpty(in.NetboxVersion), nullIfEmpty(in.NetboxImage),
 		nullIfEmpty(in.LastError), nullIfEmpty(in.ApprovedBy), qp, failedJob, nullIfEmpty(in.DeleteReason),
-		in.extendable(time.Now()), in.extendableFrom(), days(TTL), days(ExtendBy), days(ExtendWindow)})
+		in.extendable(time.Now()), in.extendableFrom(), days(TTL), days(ExtendBy), days(ExtendWindow), in.mcpURL()})
 }
 
 type Event struct {
@@ -761,14 +772,19 @@ func (f *Fake) createInstance(w http.ResponseWriter, in map[string]any) {
 		return
 	}
 	now := time.Now().UTC()
+	// tenant と同じく、mcp_enabled を省いたら有効
+	mcp := true
+	if v, ok := in["mcp_enabled"].(bool); ok {
+		mcp = v
+	}
 	it := &Instance{
 		ID: f.nextID("I"), NetboxID: id, OwnerID: str("owner_id"), OwnerEmail: str("owner_email"), OwnerName: str("owner_name"),
-		Status: "pending", Plugins: plugins, Note: str("note"), CreatedAt: now, UpdatedAt: now,
+		Status: "pending", Plugins: plugins, Note: str("note"), CreatedAt: now, UpdatedAt: now, MCPEnabled: mcp,
 	}
 	f.fill(it)
 	f.Instances[it.ID] = it
 	f.Events[it.ID] = append(f.Events[it.ID], Event{ID: f.nextID("E"), InstanceID: it.ID, ActorID: it.OwnerID, ActorRole: "user", Type: "requested",
-		Detail: map[string]any{"netbox_id": id, "plugins": plugins, "note": it.Note}, CreatedAt: now})
+		Detail: map[string]any{"netbox_id": id, "plugins": plugins, "mcp_enabled": mcp, "note": it.Note}, CreatedAt: now})
 	writeJSON(w, 201, map[string]any{"instance": it})
 }
 
@@ -948,21 +964,32 @@ func (f *Fake) transition(w http.ResponseWriter, parts []string, method string, 
 		it.Status, it.LastError, it.FailedJobType, evType = next, "", "", "retried"
 		f.enqueue(it)
 	case "plugins":
-		raw, ok := in["plugins"].([]any)
-		if !ok {
-			writeErr(w, 422, "validation_failed", "入力に誤りがあります", map[string]string{"plugins": "必須です"})
+		// tenant と同じく、plugins を省けばプラグインは今のまま、mcp_enabled を省けば MCP サーバーは今のまま
+		raw, hasPlugins := in["plugins"].([]any)
+		_, hasMCP := in["mcp_enabled"].(bool)
+		if !hasPlugins && !hasMCP {
+			writeErr(w, 422, "validation_failed", "入力に誤りがあります", map[string]string{"plugins": "plugins か mcp_enabled のどちらかが必要です"})
 			return
 		}
 		if it.Status != "running" {
 			bad()
 			return
 		}
-		ps := []string{}
-		for _, p := range raw {
-			s, _ := p.(string)
-			ps = append(ps, s)
+		ps := slices.Clone(it.Plugins)
+		if hasPlugins {
+			ps = []string{}
+			for _, p := range raw {
+				s, _ := p.(string)
+				ps = append(ps, s)
+			}
 		}
 		detail["old"], detail["new"] = it.Plugins, ps
+		// mcp_enabled を省いたら今のまま（tenant と同じ）
+		detail["old_mcp_enabled"] = it.MCPEnabled
+		if v, ok := in["mcp_enabled"].(bool); ok {
+			it.MCPEnabled = v
+		}
+		detail["new_mcp_enabled"] = it.MCPEnabled
 		it.Plugins, it.Status, evType = ps, "updating", "plugins_changed"
 		it.LastRollbackAt = nil
 		f.enqueue(it)

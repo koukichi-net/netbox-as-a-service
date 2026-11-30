@@ -48,3 +48,21 @@ http:
         # NetBox の Web サーバー（granian）が付ける Server ヘッダーを消す（空の値はヘッダーを消す指定）
         customResponseHeaders:
           Server: ""
+    # テナントの NetBox MCP サーバー（provisioner が書く tenant-<id>_mcp のルーターが参照する）。
+    # 本番と同じく接続元ごとの回数の上限を付ける（開発では E2E の邪魔にならない大きさ）。uvicorn の Server ヘッダーは消す
+    tenant-mcp:
+      chain:
+        middlewares: [naas-tenant-mcp-headers, naas-tenant-mcp-ratelimit]
+    naas-tenant-mcp-headers:
+      headers:
+        contentTypeNosniff: true
+        customResponseHeaders:
+          Server: ""
+    naas-tenant-mcp-ratelimit:
+      rateLimit:
+        average: 10
+        period: 1s
+        burst: 40
+        sourceCriterion:
+          ipStrategy:
+            ipv6Subnet: 64

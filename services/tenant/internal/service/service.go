@@ -107,6 +107,12 @@ func (s *Service) URL(netboxID string) string {
 	return (&url.URL{Scheme: s.cfg.PublicScheme, Host: host}).String()
 }
 
+// MCPPath はテナントの NetBox MCP サーバーの公開パス（provisioner が Traefik に書く経路と同じ）。
+const MCPPath = "/mcp"
+
+// MCPURL はテナントの NetBox MCP サーバーの公開 URL。
+func (s *Service) MCPURL(netboxID string) string { return s.URL(netboxID) + MCPPath }
+
 // statusIn は状態の一覧を SQL の IN 句（"status IN (?,?)"）と引数にする。
 func statusIn(col string, sts []state.Status) (string, []any) {
 	ph := make([]string, len(sts))
@@ -168,7 +174,7 @@ type queryer interface {
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 }
 
-const instanceCols = `id, netbox_id, owner_id, owner_email, owner_name, status, plugins, previous_plugins, note,
+const instanceCols = `id, netbox_id, owner_id, owner_email, owner_name, status, plugins, previous_plugins, mcp_enabled, previous_mcp_enabled, note,
 	reject_reason, netbox_version, netbox_image, last_error, last_failed_job_id, approved_by, created_at, updated_at, deleted_at,
 	expires_at, expiry_notice_stage, delete_reason, last_rollback_at, `
 
@@ -201,11 +207,12 @@ func (s *Service) scanInstance(sc scanner) (*Instance, error) {
 		deletedAt                                           sql.NullTime
 		queuePos                                            sql.NullInt64
 		failedJobType                                       sql.NullString
+		prevMCP                                             sql.NullBool
 		expiresAt                                           sql.NullTime
 		deleteReason                                        sql.NullString
 		lastRollback                                        sql.NullTime
 	)
-	if err := sc.Scan(&in.ID, &in.NetboxID, &in.OwnerID, &in.OwnerEmail, &in.OwnerName, &in.Status, &plugins, &prevPlugins, &in.Note,
+	if err := sc.Scan(&in.ID, &in.NetboxID, &in.OwnerID, &in.OwnerEmail, &in.OwnerName, &in.Status, &plugins, &prevPlugins, &in.MCPEnabled, &prevMCP, &in.Note,
 		&rejectReason, &netboxVersion, &netboxImage, &lastError, &lastFailedJob, &approvedBy, &createdAt, &updatedAt, &deletedAt,
 		&expiresAt, &in.ExpiryNoticeStage, &deleteReason, &lastRollback, &failedJobType, &queuePos); err != nil {
 		return nil, err
@@ -220,6 +227,10 @@ func (s *Service) scanInstance(sc scanner) (*Instance, error) {
 		if err := json.Unmarshal(prevPlugins, &in.PreviousPlugins); err != nil {
 			return nil, err
 		}
+	}
+	if prevMCP.Valid {
+		v := prevMCP.Bool
+		in.PreviousMCPEnabled = &v
 	}
 	in.RejectReason = strPtr(rejectReason)
 	in.NetboxVersion = strPtr(netboxVersion)
@@ -250,6 +261,10 @@ func (s *Service) scanInstance(sc scanner) (*Instance, error) {
 	}
 	in.FQDN = s.FQDN(in.NetboxID)
 	in.URL = s.URL(in.NetboxID)
+	if in.MCPEnabled {
+		u := s.MCPURL(in.NetboxID)
+		in.MCPURL = &u
+	}
 	return &in, nil
 }
 
@@ -299,6 +314,10 @@ func (s *Service) saveInstance(ctx context.Context, tx *sql.Tx, in *Instance) er
 			return err
 		}
 	}
+	var prevMCP any
+	if in.PreviousMCPEnabled != nil {
+		prevMCP = *in.PreviousMCPEnabled
+	}
 	var deletedAt any
 	if in.DeletedAt != nil {
 		deletedAt = in.DeletedAt.Time
@@ -307,11 +326,11 @@ func (s *Service) saveInstance(ctx context.Context, tx *sql.Tx, in *Instance) er
 	if in.ExpiresAt != nil {
 		expiresAt = in.ExpiresAt.Time
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE instances SET status = ?, plugins = ?, previous_plugins = ?, reject_reason = ?,
+	_, err = tx.ExecContext(ctx, `UPDATE instances SET status = ?, plugins = ?, previous_plugins = ?, mcp_enabled = ?, previous_mcp_enabled = ?, reject_reason = ?,
 		netbox_version = ?, netbox_image = ?, last_error = ?, last_failed_job_id = ?, approved_by = ?, updated_at = ?, deleted_at = ?,
 		expires_at = ?, expiry_notice_stage = ?, delete_reason = ?, last_rollback_at = ?
 		WHERE id = ?`,
-		in.Status, plugins, prevPlugins, nullStr(in.RejectReason), nullStr(in.NetboxVersion), nullStr(in.NetboxImage),
+		in.Status, plugins, prevPlugins, in.MCPEnabled, prevMCP, nullStr(in.RejectReason), nullStr(in.NetboxVersion), nullStr(in.NetboxImage),
 		nullStr(in.LastError), nullStr(in.LastFailedJobID), nullStr(in.ApprovedBy), in.UpdatedAt.Time, deletedAt,
 		expiresAt, in.ExpiryNoticeStage, nullStr(in.DeleteReason), tsArg(in.LastRollbackAt), in.ID)
 	return err

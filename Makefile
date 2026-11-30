@@ -12,8 +12,11 @@ PROD_PLATFORM := docker compose -p platform --env-file $(PROD_ENV) -f platform/c
 PROD          := docker compose -p naas --env-file $(PROD_ENV) -f compose.yaml -f compose.prod.yaml
 
 NETBOX_IMAGE ?= naas-netbox:current
+# テナントの MCP サーバーのイメージ（provisioner が埋め込む 1 行のファイルが元になる）。最初の構築で Docker Hub から
+# 取れずに失敗しないよう、起動のときに先に取っておく
+MCP_IMAGE := $(shell cat services/provisioner/internal/stack/mcp-image.txt)
 
-.PHONY: help netbox-image dev-up dev-down dev-logs dev-reset prod-up prod-down prod-logs print-dns print-web-dns e2e \
+.PHONY: help netbox-image mcp-image dev-up dev-down dev-logs dev-reset prod-up prod-down prod-logs print-dns print-web-dns e2e \
 	guard-dev guard-prod guard-edge
 
 help: ## 使える操作の一覧
@@ -21,6 +24,10 @@ help: ## 使える操作の一覧
 
 netbox-image: ## プラグイン入りの NetBox イメージを組む（同じ土台とカタログなら組み直さない）
 	$(MAKE) -C services/provisioner netbox-image
+
+mcp-image: ## テナントの MCP サーバーのイメージを取る（手元にあれば何もしない）
+	@test -n "$(MCP_IMAGE)" || { echo "エラー: services/provisioner/internal/stack/mcp-image.txt が読めません" >&2; exit 1; }
+	@docker image inspect $(MCP_IMAGE) >/dev/null 2>&1 || docker pull $(MCP_IMAGE)
 
 # 網 edge が IPv6 を持たない古い形で残っていれば止める。そのまま up すると、compose は網を作り直そうとして
 # Traefik を止め、つながっているコンテナがあるので網を消せずに失敗する（Traefik は止まったままになる）
@@ -45,7 +52,7 @@ guard-dev:
 	  echo "エラー: 本番のデータ（ボリューム naas_mysql-data）があります。このホストでは dev-* を使えません" >&2; exit 1; \
 	fi
 
-dev-up: guard-dev guard-edge ## 開発環境を起動する（platform-dev → naas-dev）
+dev-up: guard-dev guard-edge mcp-image ## 開発環境を起動する（platform-dev → naas-dev）
 	deploy/gen-secrets.sh ./secrets/dev
 	$(DEV_PLATFORM) up -d --wait
 	$(DEV) up -d --build --wait
@@ -75,7 +82,7 @@ guard-prod:
 	done
 	@test -f $(PROD_ENV) || { echo "エラー: $(PROD_ENV) がありません（$(PROD_ENV).example を写して作る）" >&2; exit 1; }
 
-prod-up: guard-prod guard-edge ## 本番を起動・更新する（NetBox のイメージ → 秘密 → platform → naas）
+prod-up: guard-prod guard-edge mcp-image ## 本番を起動・更新する（MCP サーバーと NetBox のイメージ → 秘密 → platform → naas）
 	@test -s secrets/cf_dns_api_token || { echo "エラー: secrets/cf_dns_api_token がありません（docs/operations.md）" >&2; exit 1; }
 	@docker image inspect $(NETBOX_IMAGE) >/dev/null 2>&1 || $(MAKE) netbox-image
 	deploy/gen-secrets.sh ./secrets

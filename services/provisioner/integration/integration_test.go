@@ -170,6 +170,20 @@ var jobSeq int
 
 func (f *fakeAPI) run(t *testing.T, typ, netboxID string, plugins []string, timeout time.Duration) (result, time.Duration) {
 	t.Helper()
+	return f.runMCP(t, typ, netboxID, plugins, withoutMCP, timeout)
+}
+
+// mcpOption は job の instance の mcp_enabled（runMCP の引数を取り違えにくくする）。
+type mcpOption bool
+
+const (
+	withMCP    mcpOption = true
+	withoutMCP mcpOption = false
+)
+
+// runMCP は run と同じで、job の instance の mcp_enabled を決められる。
+func (f *fakeAPI) runMCP(t *testing.T, typ, netboxID string, plugins []string, mcp mcpOption, timeout time.Duration) (result, time.Duration) {
+	t.Helper()
 	jobSeq++
 	id := fmt.Sprintf("job-%d-%s", jobSeq, typ)
 	if plugins == nil {
@@ -181,7 +195,7 @@ func (f *fakeAPI) run(t *testing.T, typ, netboxID string, plugins []string, time
 			"id": "inst-" + netboxID, "netbox_id": netboxID,
 			"fqdn": netboxID + "." + baseDomain, "url": "http://" + netboxID + "." + baseDomain + ":" + traefikPort,
 			"owner_id": "u1", "owner_email": "owner@example.com", "owner_name": "結合テスト",
-			"status": "provisioning", "plugins": plugins,
+			"status": "provisioning", "plugins": plugins, "mcp_enabled": bool(mcp),
 		},
 	})
 	start := time.Now()
@@ -248,6 +262,12 @@ const commonTraefik = `http:
           X-NaaS-Test: "1"
           # deploy/traefik/naas.*.yml と同じく、granian の Server ヘッダーを消す
           Server: ""
+    # MCP サーバーの経路（本番では回数の上限も付く）。uvicorn の Server ヘッダーを消す
+    tenant-mcp:
+      headers:
+        customResponseHeaders:
+          X-NaaS-Test: "mcp"
+          Server: ""
 `
 
 // missingPlugin はカタログにあるがイメージには入っていないプラグイン（reconfigure の巻き戻しを起こすのに使う）
@@ -267,6 +287,9 @@ func setup(t *testing.T, apiURL string, extraEnv ...string) {
 		traefikImg,
 		"--providers.file.directory=/dynamic", "--providers.file.watch=true",
 		"--entryPoints.web.address=:80", "--log.level=INFO")
+
+	// MCP サーバー（uvicorn）が X-Forwarded-* を信じる相手として、この網での Traefik のアドレスを渡す
+	traefikIP := mustDocker(t, "inspect", "--format", `{{(index .NetworkSettings.Networks "`+edgeNetwork+`").IPAddress}}`, traefikName)
 
 	catalog, err := os.ReadFile("../../../plugins/catalog.yaml")
 	if err != nil {
@@ -291,6 +314,7 @@ func setup(t *testing.T, apiURL string, extraEnv ...string) {
 		"-e", "TRAEFIK_TLS=false",
 		"-e", "TRAEFIK_PROBE_URL=http://" + traefikName + ":80",
 		"-e", "TENANT_EDGE_NETWORK=" + edgeNetwork,
+		"-e", "TRAEFIK_TENANT_EDGE_IP=" + traefikIP,
 		"-e", "NETBOX_IMAGE=" + netboxImage,
 		"-e", "PLUGIN_CATALOG_FILE=/catalog.yaml",
 		"-e", "WORKER_ID=integration",
@@ -413,11 +437,18 @@ func statusPlugins(t *testing.T, c *http.Client, netboxID string) (map[string]an
 	return st.Plugins, st.NetboxVersion
 }
 
-// provisionToken は API でトークンを発行し、そのトークンで API を呼べることを確かめる。
-func provisionToken(t *testing.T, netboxID, password string) {
+// provisionToken は管理者（admin）の API トークンを発行し、そのトークンで API を呼べることを確かめる。
+// MCP サーバーに Bearer で送る値（v2 は nbt_<key>.<token>、v1 はトークンそのもの）を返す。
+func provisionToken(t *testing.T, netboxID, password string) string {
+	t.Helper()
+	return provisionTokenFor(t, netboxID, "admin", password)
+}
+
+// provisionTokenFor は username の API トークンを発行する（provisionToken と同じ）。
+func provisionTokenFor(t *testing.T, netboxID, username, password string) string {
 	t.Helper()
 	c := tenantClient()
-	body, _ := json.Marshal(map[string]string{"username": "admin", "password": password})
+	body, _ := json.Marshal(map[string]string{"username": username, "password": password})
 	req, _ := http.NewRequest(http.MethodPost, origin(netboxID)+"/api/users/tokens/provision/", strings.NewReader(string(body)))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
@@ -433,15 +464,18 @@ func provisionToken(t *testing.T, netboxID, password string) {
 	var tok map[string]any
 	json.Unmarshal(raw, &tok)
 	// v2 トークンは "Bearer nbt_<key>.<token>"、v1 は "Token <token>"
-	var auth string
+	var auth, bearer string
 	key, _ := tok["key"].(string)
 	plain, _ := tok["token"].(string)
 	if v, _ := tok["version"].(float64); v == 2 && key != "" {
-		auth = "Bearer nbt_" + key + "." + plain
+		bearer = "nbt_" + key + "." + plain
+		auth = "Bearer " + bearer
 	} else {
+		bearer = plain
 		auth = "Token " + plain
 	}
-	req, _ = http.NewRequest(http.MethodGet, origin(netboxID)+"/api/dcim/sites/", nil)
+	// 確かめる API は、権限の無い利用者でも通るもの（認証が通れば 200）
+	req, _ = http.NewRequest(http.MethodGet, origin(netboxID)+"/api/authentication-check/", nil)
 	req.Header.Set("Authorization", auth)
 	req.Header.Set("Accept", "application/json")
 	resp2, err := c.Do(req)
@@ -453,6 +487,7 @@ func provisionToken(t *testing.T, netboxID, password string) {
 		b, _ := io.ReadAll(resp2.Body)
 		t.Fatalf("API with token = %d %s (token response keys: %v)", resp2.StatusCode, b, keys(tok))
 	}
+	return bearer
 }
 
 func keys(m map[string]any) []string {
@@ -466,6 +501,11 @@ func keys(m map[string]any) []string {
 func projectContainers(t *testing.T, project string) []string {
 	out, _ := docker(t, "", "ps", "--all", "--quiet", "--filter", "label=com.docker.compose.project="+project)
 	return strings.Fields(out)
+}
+
+func mcpContainerID(t *testing.T, project string) string {
+	out, _ := docker(t, "", "ps", "--all", "--quiet", "--filter", "label=com.docker.compose.project="+project, "--filter", "label=com.docker.compose.service=mcp")
+	return out
 }
 
 func netboxContainerID(t *testing.T, project string) string {
@@ -555,8 +595,8 @@ func TestProvisionLifecycle(t *testing.T) {
 		t.Fatalf("invalid id: %+v", r)
 	}
 
-	// 1. provision
-	r, took := api.run(t, "provision", id, []string{"netbox_bgp", "netbox_dns"}, 25*time.Minute)
+	// 1. provision（MCP サーバーあり）
+	r, took := api.runMCP(t, "provision", id, []string{"netbox_bgp", "netbox_dns"}, withMCP, 25*time.Minute)
 	if !r.Completed {
 		t.Fatalf("provision failed: %s", r.Error)
 	}
@@ -596,8 +636,12 @@ func TestProvisionLifecycle(t *testing.T) {
 	if !hasPlugin(plugins, "bgp") || !hasPlugin(plugins, "dns") {
 		t.Errorf("plugins after provision: %v", plugins)
 	}
-	provisionToken(t, id, password)
+	token := provisionToken(t, id, password)
 	checkHeadersAndCookies(t, id, project)
+	// MCP サーバー：Traefik 経由で initialize からツールの呼び出しまで通る
+	checkMCP(t, id, project, password, token)
+	checkMCPProxyHeaders(t, id, project)
+	checkOwnFQDNNotAliased(t, id, project)
 
 	// keep-alive の接続を開いたままでも、新しい接続を受け付ける（backpressure で接続が絞られていない）
 	checkKeepAliveDirect(t, id)
@@ -619,7 +663,7 @@ func TestProvisionLifecycle(t *testing.T) {
 
 	// コンテナと網：ラベル、資源の上限、権限の制限、割り当てたアドレス
 	ids := projectContainers(t, project)
-	if len(ids) != 4 {
+	if len(ids) != 5 {
 		t.Fatalf("containers = %v", ids)
 	}
 	conf := inspectField(t, `{{index .Config.Labels "com.docker.compose.service"}} label={{index .Config.Labels "io.naas.tenant"}} mem={{.HostConfig.Memory}} cpus={{.HostConfig.NanoCpus}} pids={{.HostConfig.PidsLimit}} capdrop={{.HostConfig.CapDrop}} capadd={{.HostConfig.CapAdd}} sec={{.HostConfig.SecurityOpt}} user={{.Config.User}}`, ids...)
@@ -631,13 +675,18 @@ func TestProvisionLifecycle(t *testing.T) {
 			t.Errorf("container lacks limits or hardening: %s", line)
 		}
 	}
+	// MCP サーバーは非 root（イメージの appuser）で、ルートファイルシステムは読み取り専用
+	if mcpConf := inspectField(t, `{{.Config.User}} ro={{.HostConfig.ReadonlyRootfs}} env={{.Config.Env}}`, mcpContainerID(t, project)); !strings.HasPrefix(mcpConf, "10001:10001 ro=true") ||
+		strings.Contains(mcpConf, "NETBOX_TOKEN") || !strings.Contains(mcpConf, "TOKEN_PASSTHROUGH=true") {
+		t.Errorf("mcp container: %s", mcpConf)
+	}
 	if netConf := inspectField(t, `{{index .Labels "io.naas.tenant"}} {{range .IPAM.Config}}{{.Subnet}}{{end}}`, project+"_default"); netConf != id+" 198.18.0.0/28" {
 		t.Errorf("tenant network = %q", netConf)
 	}
 
 	// 2. 同じ provision をもう一度流しても壊れず、通知も作り直しも起きない
 	before := netboxContainerID(t, project)
-	r, took = api.run(t, "provision", id, []string{"netbox_dns", "netbox_bgp"}, 15*time.Minute)
+	r, took = api.runMCP(t, "provision", id, []string{"netbox_dns", "netbox_bgp"}, withMCP, 15*time.Minute)
 	if !r.Completed {
 		t.Fatalf("second provision failed: %s", r.Error)
 	}
@@ -651,7 +700,7 @@ func TestProvisionLifecycle(t *testing.T) {
 	login(t, id, password)
 
 	// 3. reconfigure：bgp を外して topology views を足す
-	r, took = api.run(t, "reconfigure", id, []string{"netbox_dns", "netbox_topology_views"}, 15*time.Minute)
+	r, took = api.runMCP(t, "reconfigure", id, []string{"netbox_dns", "netbox_topology_views"}, withMCP, 15*time.Minute)
 	if !r.Completed {
 		t.Fatalf("reconfigure failed: %s", r.Error)
 	}
@@ -664,7 +713,8 @@ func TestProvisionLifecycle(t *testing.T) {
 	}
 
 	// 4. reconfigure の巻き戻し：イメージにないプラグインを選ぶと、確認で失敗し、元の構成に戻して rolled_back を返す
-	r, took = api.run(t, "reconfigure", id, []string{"netbox_dns", missingPlugin}, 15*time.Minute)
+	// （同時に MCP サーバーを外す変更も、元の「あり」に戻る）
+	r, took = api.runMCP(t, "reconfigure", id, []string{"netbox_dns", missingPlugin}, withoutMCP, 15*time.Minute)
 	if r.Completed || !r.RolledBack || r.Retryable || !strings.Contains(r.Error, missingPlugin) {
 		t.Fatalf("rollback: %+v", r)
 	}
@@ -674,9 +724,12 @@ func TestProvisionLifecycle(t *testing.T) {
 	if !hasPlugin(plugins, "dns") || !hasPlugin(plugins, "topology") || len(plugins) != 2 {
 		t.Errorf("plugins after rollback: %v", plugins)
 	}
+	if code := mcpStatus(t, id); code != http.StatusUnauthorized || mcpContainerID(t, project) == "" {
+		t.Errorf("mcp after rollback: GET /mcp = %d", code)
+	}
 
-	// 5. reconfigure：プラグインを全部外す（外したプラグインの表は残るが、起動できる）
-	r, took = api.run(t, "reconfigure", id, nil, 15*time.Minute)
+	// 5. reconfigure：プラグインを全部外し、MCP サーバーも外す（外したプラグインの表は残るが、起動できる）
+	r, took = api.runMCP(t, "reconfigure", id, nil, withoutMCP, 15*time.Minute)
 	if !r.Completed {
 		t.Fatalf("reconfigure to none failed: %s", r.Error)
 	}
@@ -685,6 +738,11 @@ func TestProvisionLifecycle(t *testing.T) {
 	if plugins, _ = statusPlugins(t, c, id); len(plugins) != 0 {
 		t.Errorf("plugins after removing all: %v", plugins)
 	}
+	// MCP サーバーのコンテナと経路が消え、/mcp は Traefik の 404（NetBox のログイン画面には送らない）
+	if mcpContainerID(t, project) != "" {
+		t.Errorf("mcp container left after disabling")
+	}
+	waitMCPStatus(t, id, http.StatusNotFound)
 	t.Logf("memory after reconfigure:\n%s", memUsage(t, project))
 	if api.messageCount() != 1 {
 		t.Errorf("reconfigure sent messages: %d", api.messageCount())

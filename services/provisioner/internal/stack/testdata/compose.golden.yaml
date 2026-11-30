@@ -32,7 +32,8 @@ x-netbox: &netbox
     REDIS_DATABASE: "0"
     REDIS_CACHE_HOST: redis
     REDIS_CACHE_DATABASE: "1"
-    ALLOWED_HOSTS: "acme-net.naas.example.com"
+    # FQDN と、MCP サーバーがテナントの網の中から呼ぶときの名前 netbox（空白区切り）
+    ALLOWED_HOSTS: "acme-net.naas.example.com netbox"
     CSRF_TRUSTED_ORIGINS: "https://acme-net.naas.example.com"
     # 公開 URL が https のときだけ Cookie に Secure を付ける（イメージの /etc/netbox/config/naas_security.py が読む）
     SESSION_COOKIE_SECURE: "true"
@@ -63,12 +64,14 @@ services:
     pids_limit: 512
     healthcheck:
       test: ["CMD", "/opt/netbox/health.sh"]
-      start_period: 600s
+      start_period: 1500s
       start_interval: 5s
       interval: 15s
       timeout: 5s
       retries: 3
     networks:
+      # テナントの網では FQDN の別名を付けない。付けると netbox と netbox-worker から自分の公開 URL が
+      # netbox コンテナ（8080 だけ）に解決され、Webhook やスクリプトが公開 URL を開けなくなる
       default: {}
       edge:
         aliases:
@@ -92,7 +95,7 @@ services:
     healthcheck:
       # 待ち合わせの sh の引数にも rqworker の文字があるので、python が rqworker を動かしていることを確かめる
       test: ["CMD-SHELL", "pgrep -f '^/opt/netbox/venv/bin/python /opt/netbox/netbox/manage.py rqworker' >/dev/null || exit 1"]
-      start_period: 600s
+      start_period: 1500s
       start_interval: 5s
       interval: 15s
       timeout: 3s
@@ -172,6 +175,56 @@ services:
       - redis:/data
     networks:
       default: {}
+
+  # NetBox MCP サーバー（読み取り専用のツール、streamable HTTP の /mcp）。NetBox の API トークンは持たせず、
+  # 利用者が Authorization: Bearer で送る自分のトークンをそのまま NetBox に渡す（TOKEN_PASSTHROUGH）。
+  # NetBox へはテナントの網の中で直接つなぎ、Traefik からは tenant-edge 網の別名で受ける
+  mcp:
+    image: "docker.io/netboxlabs/netbox-mcp-server:1.4.0@sha256:d755e0879b3f3dde3adeadb9e7bbc2ff78930d3b18fab135b5cab822cfc0f7d5"
+    pull_policy: missing
+    # イメージの appuser（uid 10001）で動かす。書き込む場所は要らない
+    user: "10001:10001"
+    read_only: true
+    restart: unless-stopped
+    logging: *logging
+    labels:
+      io.naas.tenant: "acme-net"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      # NetBox へはテナントの網の中で直接つなぐ（http://netbox:8080/。NetBox の ALLOWED_HOSTS に netbox を入れてある）
+      NETBOX_URL: "http://netbox:8080/"
+      TRANSPORT: http
+      HOST: 0.0.0.0
+      PORT: "8000"
+      TOKEN_PASSTHROUGH: "true"
+      LOG_LEVEL: INFO
+      # 起動時の表示と、それに伴う PyPI への版の確認（外向きの通信）をしない
+      FASTMCP_SHOW_SERVER_BANNER: "false"
+      FASTMCP_CHECK_FOR_UPDATES: "off"
+      # uvicorn が X-Forwarded-For・X-Forwarded-Proto を信じる相手（tenant-edge 網の Traefik だけ）。
+      # 信じないと、/mcp/ への要求の転送先（Location）が http:// になり、アクセスログの接続元が Traefik になる
+      FORWARDED_ALLOW_IPS: "198.18.16.2"
+    depends_on:
+      netbox:
+        condition: service_started
+    mem_limit: "192m"
+    mem_reservation: "96m"
+    cpus: "0.25"
+    pids_limit: 64
+    healthcheck:
+      # 専用の口は無いので、トークンなしの GET /mcp に 401 が返ること（認証の層まで動いていること）を確かめる。NetBox は呼ばない
+      test: ["CMD", "python", "-c", "import sys, http.client as h; c = h.HTTPConnection('127.0.0.1', 8000, timeout=3); c.request('GET', '/mcp'); sys.exit(0 if c.getresponse().status == 401 else 1)"]
+      start_period: 60s
+      start_interval: 2s
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    networks:
+      default: {}
+      edge:
+        aliases:
+          - "naas-t-acme-net-mcp"
 
 networks:
   default:

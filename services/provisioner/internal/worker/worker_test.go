@@ -142,10 +142,14 @@ func (f *fakeDocker) Run(ctx context.Context, args []string, stdin []byte) ([]by
 		}
 		return nil, nil, nil
 	case has(args, "compose") && has(args, "ps"):
+		services := []string{"netbox", "netbox-worker", "postgres", "redis"}
+		if body, err := os.ReadFile(argAfter(args, "--file")); err == nil && strings.Contains(string(body), "\n  mcp:\n") {
+			services = append(services, "mcp")
+		}
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		var b strings.Builder
-		for _, svc := range []string{"netbox", "netbox-worker", "postgres", "redis"} {
+		for _, svc := range services {
 			state := "running"
 			if s, ok := f.stateOverride[svc]; ok {
 				state = s
@@ -191,7 +195,7 @@ func (f *fakeDocker) Run(ctx context.Context, args []string, stdin []byte) ([]by
 	case has(args, "exec") && strings.Contains(joined, "release.yaml"):
 		return []byte("version: \"4.7.6\"\nedition: \"Community\"\n"), nil, nil
 	case has(args, "logs"):
-		return []byte("netbox log line\n"), nil, nil
+		return []byte(args[len(args)-1] + " log line\n"), nil, nil
 	}
 	return nil, nil, nil
 }
@@ -331,29 +335,30 @@ type env struct {
 
 func testLimits() config.Limits {
 	l := stack.Limits{Mem: "256m", CPUs: "0.5", Pids: 128}
-	return config.Limits{Netbox: l, Worker: l, Postgres: l, Redis: l}
+	return config.Limits{Netbox: l, Worker: l, Postgres: l, Redis: l, MCP: stack.Limits{Mem: "192m", CPUs: "0.25", Pids: 64}}
 }
 
 func newEnv(t *testing.T) *env {
 	t.Helper()
 	root := t.TempDir()
 	cfg := &config.Config{
-		BaseDomain:        "naas.example.com",
-		PublicScheme:      "http",
-		PublicPort:        "8080",
-		StateDir:          filepath.Join(root, "state"),
-		TraefikDynamicDir: filepath.Join(root, "dynamic"),
-		TraefikEntrypoint: "web",
-		TenantEdgeNetwork: "naas-prov-test-edge",
-		TenantSubnetPool:  netip.MustParsePrefix("198.18.0.0/20"),
-		NetboxImage:       "naas-netbox:current",
-		MaxConcurrentJobs: 2,
-		WorkerID:          "w1",
-		ClaimInterval:     10 * time.Millisecond,
-		HeartbeatInterval: time.Hour,
-		HealthTimeout:     5 * time.Second,
-		ProbeTimeout:      time.Second,
-		Limits:            testLimits(),
+		BaseDomain:          "naas.example.com",
+		PublicScheme:        "http",
+		PublicPort:          "8080",
+		StateDir:            filepath.Join(root, "state"),
+		TraefikDynamicDir:   filepath.Join(root, "dynamic"),
+		TraefikEntrypoint:   "web",
+		TenantEdgeNetwork:   "naas-prov-test-edge",
+		TraefikTenantEdgeIP: "198.18.16.2",
+		TenantSubnetPool:    netip.MustParsePrefix("198.18.0.0/20"),
+		NetboxImage:         "naas-netbox:current",
+		MaxConcurrentJobs:   2,
+		WorkerID:            "w1",
+		ClaimInterval:       10 * time.Millisecond,
+		HeartbeatInterval:   time.Hour,
+		HealthTimeout:       5 * time.Second,
+		ProbeTimeout:        time.Second,
+		Limits:              testLimits(),
 		Tuning: stack.Tuning{WebWorkers: 1, WebThreads: 2, PgSharedBuffers: "32MB", PgMaxConnections: 30,
 			PgWorkMem: "2MB", PgMaintenanceWorkMem: "32MB", RedisMaxMemoryPolicy: "volatile-lru"},
 	}
@@ -598,7 +603,7 @@ func TestReconfigureRollback(t *testing.T) {
 		t.Fatalf("failed = %+v completed = %+v", ft.failed, ft.completed)
 	}
 	f := ft.failed[0]
-	if !f.RolledBack || f.Retryable || !strings.Contains(f.Error, "rolled back to the previous plugins: [netbox_bgp]") {
+	if !f.RolledBack || f.Retryable || !strings.Contains(f.Error, "rolled back to the previous configuration: [netbox_bgp], mcp=false") {
 		t.Errorf("failure = %+v", f)
 	}
 	if after := e.composeFile(t, "ptest-r"); after != before {
@@ -616,8 +621,90 @@ func TestReconfigureRollback(t *testing.T) {
 	e.docker.upErr = errors.New("daemon down")
 	e.docker.upErrAfter = 0
 	ft = e.runJobs(t, job("reconfigure", "ptest-r", "netbox_dns"))
-	if len(ft.failed) != 1 || ft.failed[0].RolledBack || !ft.failed[0].Retryable || !strings.Contains(ft.failed[0].Error, "rollback to [netbox_bgp] also failed") {
+	if len(ft.failed) != 1 || ft.failed[0].RolledBack || !ft.failed[0].Retryable || !strings.Contains(ft.failed[0].Error, "rollback to [netbox_bgp], mcp=false also failed") {
 		t.Fatalf("rollback failure: %+v", ft.failed)
+	}
+}
+
+// MCP サーバーの付け外し：compose のサービスと Traefik の経路が一緒に変わり、巻き戻しでは両方とも元に戻る
+func TestReconfigureMCP(t *testing.T) {
+	e := newEnv(t)
+	traefik := func() string {
+		b, err := os.ReadFile(filepath.Join(e.cfg.TraefikDynamicDir, "tenant-ptest-m.yml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	withMCP := func(j *clients.Job, on bool) *clients.Job { j.Instance.MCPEnabled = on; return j }
+
+	ft := e.runJobs(t, withMCP(job("provision", "ptest-m", "netbox_bgp"), true))
+	if len(ft.completed) != 1 {
+		t.Fatalf("provision: %+v", ft.failed)
+	}
+	if c := e.composeFile(t, "ptest-m"); !strings.Contains(c, "\n  mcp:\n") || !strings.Contains(c, `NETBOX_URL: "http://netbox:8080/"`) {
+		t.Fatalf("mcp not rendered:\n%s", c)
+	}
+	if tr := traefik(); !strings.Contains(tr, "tenant-ptest-m_mcp:") || !strings.Contains(tr, "http://naas-t-ptest-m-mcp:8000") {
+		t.Fatalf("mcp route not written:\n%s", tr)
+	}
+	withRoute := traefik()
+
+	// 外す変更が失敗したら、MCP サーバーごと元の構成に戻す（Traefik の経路も残す）
+	before := e.composeFile(t, "ptest-m")
+	e.docker.missingPlugins["netbox_dns"] = true
+	ft = e.runJobs(t, withMCP(job("reconfigure", "ptest-m", "netbox_dns"), false))
+	if len(ft.failed) != 1 || !ft.failed[0].RolledBack || !strings.Contains(ft.failed[0].Error, "[netbox_bgp], mcp=true") {
+		t.Fatalf("rollback: %+v", ft.failed)
+	}
+	if after := e.composeFile(t, "ptest-m"); after != before {
+		t.Errorf("compose not restored:\n%s", after)
+	}
+	if traefik() != withRoute {
+		t.Errorf("traefik changed by a rolled-back reconfigure:\n%s", traefik())
+	}
+
+	// 外す：サービスと経路の両方が消え、NetBox 本体の経路は /mcp を除いたまま
+	e.docker.missingPlugins = map[string]bool{}
+	ft = e.runJobs(t, withMCP(job("reconfigure", "ptest-m", "netbox_bgp"), false))
+	if len(ft.completed) != 1 {
+		t.Fatalf("disable: %+v", ft.failed)
+	}
+	if c := e.composeFile(t, "ptest-m"); strings.Contains(c, "\n  mcp:\n") {
+		t.Errorf("mcp still rendered:\n%s", c)
+	}
+	if tr := traefik(); strings.Contains(tr, "_mcp") || !strings.Contains(tr, "!(Path(`/mcp`)") {
+		t.Errorf("traefik after disable:\n%s", tr)
+	}
+	// 付け外しで netbox の定義は変わらない（netbox を作り直さない）
+	nb := func(c string) string {
+		return c[strings.Index(c, "\n  netbox:\n"):strings.Index(c, "\n  netbox-worker:\n")]
+	}
+	if nb(e.composeFile(t, "ptest-m")) != nb(before) {
+		t.Errorf("netbox service changed by toggling mcp")
+	}
+}
+
+// 失敗したサービスのログを付ける（MCP サーバーが原因なら mcp のログ）
+func TestFailureAttachesFailedServiceLogs(t *testing.T) {
+	e := newEnv(t)
+	e.docker.healthOverride["mcp"] = "unhealthy"
+	j := job("provision", "ptest-l")
+	j.Instance.MCPEnabled = true
+	ft := e.runJobs(t, j)
+	if len(ft.failed) != 1 {
+		t.Fatalf("failed = %+v", ft.failed)
+	}
+	msg := ft.failed[0].Error
+	if !strings.Contains(msg, "mcp container is unhealthy") || !strings.Contains(msg, "--- mcp logs ---\nmcp log line") || strings.Contains(msg, "netbox logs") {
+		t.Errorf("error = %q", msg)
+	}
+	// どのサービスか分からない失敗（compose up）は netbox のログ
+	e2 := newEnv(t)
+	e2.docker.upErr = errors.New("boom")
+	ft = e2.runJobs(t, job("provision", "ptest-l2"))
+	if len(ft.failed) != 1 || !strings.Contains(ft.failed[0].Error, "--- netbox logs ---\nnetbox log line") {
+		t.Errorf("up failure = %+v", ft.failed)
 	}
 }
 
@@ -777,6 +864,7 @@ func TestEvaluateHealth(t *testing.T) {
 		restarts map[string]int
 		baseline map[string]int
 		oom      string
+		mcp      bool
 		done     bool
 		errSub   string
 	}{
@@ -794,6 +882,13 @@ func TestEvaluateHealth(t *testing.T) {
 		{name: "restart count grew", services: healthy, restarts: map[string]int{"netbox": 1}, errSub: "netbox restarted 1 time"},
 		{name: "old restarts are ignored", services: healthy, restarts: map[string]int{"postgres": 3}, baseline: map[string]int{"c-postgres": 3}, done: true},
 		{name: "oom", services: with(map[string]svc{"netbox": {"running", "starting"}}), oom: "netbox", errSub: "OOM"},
+		// MCP サーバー：有効なら healthy まで待つ。無効なら見ない（消える途中のコンテナが残っていても待たない）
+		{name: "mcp healthy", services: with(map[string]svc{"mcp": {"running", "healthy"}}), mcp: true, done: true},
+		{name: "mcp missing waits", services: healthy, mcp: true},
+		{name: "mcp starting waits", services: with(map[string]svc{"mcp": {"running", "starting"}}), mcp: true},
+		{name: "mcp unhealthy", services: with(map[string]svc{"mcp": {"running", "unhealthy"}}), mcp: true, errSub: "mcp container is unhealthy"},
+		{name: "mcp oom", services: with(map[string]svc{"mcp": {"running", "starting"}}), mcp: true, oom: "mcp", errSub: "mcp was killed by the OOM"},
+		{name: "mcp ignored when disabled", services: with(map[string]svc{"mcp": {"exited", ""}}), done: true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -807,7 +902,7 @@ func TestEvaluateHealth(t *testing.T) {
 			if baseline == nil {
 				baseline = map[string]int{}
 			}
-			_, done, err := evaluateHealth(states, inspected, baseline)
+			_, done, err := evaluateHealth(states, inspected, baseline, c.mcp)
 			if c.errSub != "" {
 				if err == nil || !strings.Contains(err.Error(), c.errSub) {
 					t.Fatalf("err = %v, want %q", err, c.errSub)

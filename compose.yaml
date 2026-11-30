@@ -216,6 +216,9 @@ services:
       STATE_DIR: /var/lib/naas/tenants
       TRAEFIK_DYNAMIC_DIR: /dynamic
       TENANT_EDGE_NETWORK: naas-tenant-edge
+      # naas-tenant-edge での Traefik のアドレス（platform/compose.yaml で固定）。テナントの MCP サーバーが
+      # X-Forwarded-For・X-Forwarded-Proto を信じる相手にする。変えるときは両方を直す
+      TRAEFIK_TENANT_EDGE_IP: 198.18.16.2
       TENANT_SUBNET_POOL: 198.18.0.0/20
       NETBOX_IMAGE: ${NETBOX_IMAGE:-naas-netbox:current}
       PLUGIN_CATALOG_FILE: /etc/naas/catalog.yaml

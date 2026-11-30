@@ -333,7 +333,8 @@ form.inline { display: inline; }
 .quote-label { font-size: 12px; color: var(--text-3); line-height: 1.5; }
 .quote-body { font-size: 14px; white-space: pre-wrap; }
 
-.errlog {
+/* .cmd はコマンドの例（エラーの記録と同じ見た目） */
+.errlog, .cmd {
   margin-top: 12px; padding: 12px 16px; max-height: 240px; overflow: auto;
   background: var(--sunken); border: 1px solid var(--line); border-radius: 8px;
   font-size: 12.5px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text);
@@ -557,6 +558,10 @@ input[type="checkbox"] { width: 16px; height: 16px; margin: 0; accent-color: var
 .props dd .errlog { margin-top: 0; }
 
 .panel-danger { margin-top: 24px; border-color: var(--bad-line); }
+.panel-mcp { margin-top: 24px; }
+.panel-mcp .props { margin-top: 16px; }
+.panel-mcp .hint { margin-top: 16px; }
+.panel-mcp .cmd { margin-top: 6px; }
 
 /* 有効期限 */
 .expiry { margin-top: 24px; }

@@ -64,6 +64,7 @@ services:
         # 既定経路（ACME などの外向き）は edge 側にする。テナントの網からの通信として絞られないように
         gw_priority: 1
       tenant-edge:
+        # provisioner の TRAEFIK_TENANT_EDGE_IP（compose.yaml）に入れてある。変えるときは両方を直す
         ipv4_address: 198.18.16.2
     healthcheck:
       # 環境変数の静的設定から ping の待ち受け（127.0.0.1:8082）を読む

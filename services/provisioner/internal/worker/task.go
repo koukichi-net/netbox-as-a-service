@@ -80,7 +80,8 @@ func (t *task) provision(ctx context.Context) (clients.Result, error) {
 	}
 
 	// 4〜6. compose を描画して起動し、healthy とプラグインを確かめる
-	c, err := t.up(ctx, plugins)
+	mcp := inst.MCPEnabled
+	c, err := t.up(ctx, plugins, mcp)
 	if err != nil {
 		return clients.Result{}, err
 	}
@@ -94,7 +95,7 @@ func (t *task) provision(ctx context.Context) (clients.Result, error) {
 	}
 
 	// 8〜9. Traefik の設定と公開 URL の確認
-	if err := t.route(ctx); err != nil {
+	if err := t.route(ctx, mcp); err != nil {
 		return clients.Result{}, err
 	}
 
@@ -166,8 +167,8 @@ func (t *task) reconfigure(ctx context.Context) (clients.Result, error) {
 	if t.secrets, err = t.w.Store.LoadSecrets(t.id); err != nil {
 		return clients.Result{}, permanent("load secrets: %v", err)
 	}
-	// 1. 今の構成を控える（巻き戻しに使う）
-	prev, err := t.w.Store.PluginsInCompose(t.id)
+	// 1. 今の構成（プラグインと MCP サーバーの有無）を控える（巻き戻しに使う）
+	prev, err := t.w.Store.ConfigInCompose(t.id)
 	if err != nil {
 		return clients.Result{}, permanent("read current compose: %v", err)
 	}
@@ -180,14 +181,16 @@ func (t *task) reconfigure(ctx context.Context) (clients.Result, error) {
 
 	// 2. 新しい構成で起動する。失敗したら控えた構成に戻す
 	plugins, err := t.w.resolvePlugins(t.job.Instance.Plugins)
+	mcp := t.job.Instance.MCPEnabled
 	var c dockercli.Compose
 	if err == nil {
-		c, err = t.up(ctx, plugins)
+		c, err = t.up(ctx, plugins, mcp)
 	}
 	if err != nil {
 		return clients.Result{}, t.rollback(ctx, prev, err)
 	}
-	if err := t.route(ctx); err != nil {
+	// MCP サーバーを外したときは、コンテナを消したあとで経路を外す（そのあいだの /mcp は Traefik の 502）
+	if err := t.route(ctx, mcp); err != nil {
 		return clients.Result{}, err
 	}
 	return t.result(ctx, c), nil
@@ -195,16 +198,18 @@ func (t *task) reconfigure(ctx context.Context) (clients.Result, error) {
 
 // rollback は reconfigure の失敗のあと、控えた構成で起動し直す。戻せたら rolledBackError を返す。
 // ctx が終わっている（停止、ロックの喪失、期限切れ）ときは何もしない（ほかのワーカーと重ならないようにする）。
-func (t *task) rollback(ctx context.Context, prev []string, cause error) error {
+// Traefik の設定は、up が成功したあとでしか書き換えないので、巻き戻したときは元の構成のまま残っている。
+func (t *task) rollback(ctx context.Context, prev *stack.StackConfig, cause error) error {
 	if ctx.Err() != nil {
 		return cause
 	}
-	t.log.Warn("reconfigure failed; rolling back", "plugins", strings.Join(prev, ","), "error", t.redact(cause.Error()))
-	if _, err := t.up(ctx, prev); err != nil {
-		return errors.Join(cause, fmt.Errorf("rollback to [%s] also failed: %w", strings.Join(prev, ","), err))
+	desc := fmt.Sprintf("[%s], mcp=%t", strings.Join(prev.Plugins, ","), prev.MCPEnabled)
+	t.log.Warn("reconfigure failed; rolling back", "plugins", strings.Join(prev.Plugins, ","), "mcp", prev.MCPEnabled, "error", t.redact(cause.Error()))
+	if _, err := t.up(ctx, prev.Plugins, prev.MCPEnabled); err != nil {
+		return errors.Join(cause, fmt.Errorf("rollback to %s also failed: %w", desc, err))
 	}
-	t.log.Info("rolled back to the previous plugins")
-	return rolledBackError{fmt.Errorf("%w (rolled back to the previous plugins: [%s])", cause, strings.Join(prev, ","))}
+	t.log.Info("rolled back to the previous configuration")
+	return rolledBackError{fmt.Errorf("%w (rolled back to the previous configuration: %s)", cause, desc)}
 }
 
 func (t *task) destroy(ctx context.Context) error {
@@ -332,22 +337,25 @@ func (t *task) ensureSubnet() error {
 }
 
 // up は compose を描画・保存して起動し、healthy になるのを待ってから、有効なプラグインを確かめる。
-func (t *task) up(ctx context.Context, plugins []string) (dockercli.Compose, error) {
+func (t *task) up(ctx context.Context, plugins []string, mcp bool) (dockercli.Compose, error) {
 	cfg := t.w.Cfg
 	fqdn := cfg.FQDN(t.id)
 	data, err := stack.NewComposeData(stack.Params{
-		NetboxID:    t.id,
-		FQDN:        fqdn,
-		PublicURL:   cfg.PublicURL(fqdn),
-		Image:       t.image.Ref(),
-		EdgeNetwork: cfg.TenantEdgeNetwork,
-		Plugins:     plugins,
-		Subnet:      t.subnet,
-		Netbox:      cfg.Limits.Netbox,
-		Worker:      cfg.Limits.Worker,
-		Postgres:    cfg.Limits.Postgres,
-		Redis:       cfg.Limits.Redis,
-		Tuning:      cfg.Tuning,
+		NetboxID:        t.id,
+		FQDN:            fqdn,
+		PublicURL:       cfg.PublicURL(fqdn),
+		Image:           t.image.Ref(),
+		EdgeNetwork:     cfg.TenantEdgeNetwork,
+		Plugins:         plugins,
+		Subnet:          t.subnet,
+		Netbox:          cfg.Limits.Netbox,
+		Worker:          cfg.Limits.Worker,
+		Postgres:        cfg.Limits.Postgres,
+		Redis:           cfg.Limits.Redis,
+		Tuning:          cfg.Tuning,
+		MCPEnabled:      mcp,
+		MCP:             cfg.Limits.MCP,
+		MCPTrustedProxy: cfg.TraefikTenantEdgeIP,
 	})
 	if err != nil {
 		return dockercli.Compose{}, permanent("render compose: %v", err)
@@ -363,7 +371,7 @@ func (t *task) up(ctx context.Context, plugins []string) (dockercli.Compose, err
 	c := t.compose(path)
 
 	baseline := t.restartCounts(ctx, c)
-	t.log.Info("compose up", "plugins", strings.Join(plugins, ","), "image", t.image.Display())
+	t.log.Info("compose up", "plugins", strings.Join(plugins, ","), "mcp", mcp, "image", t.image.Display())
 	uctx, cancel := context.WithTimeout(ctx, upTimeout)
 	err = c.Up(uctx)
 	cancel()
@@ -371,7 +379,7 @@ func (t *task) up(ctx context.Context, plugins []string) (dockercli.Compose, err
 		return c, t.withLogs(ctx, c, fmt.Errorf("compose up: %w", err))
 	}
 	wctx, cancel := context.WithTimeout(ctx, cfg.HealthTimeout)
-	err = t.waitHealthy(wctx, c, baseline)
+	err = t.waitHealthy(wctx, c, baseline, mcp)
 	cancel()
 	if err != nil {
 		return c, t.withLogs(ctx, c, err)
@@ -382,17 +390,36 @@ func (t *task) up(ctx context.Context, plugins []string) (dockercli.Compose, err
 	return c, nil
 }
 
+// withLogs はエラー文に、失敗したサービスのログの末尾を付ける（どのサービスか分からなければ netbox）。
 func (t *task) withLogs(ctx context.Context, c dockercli.Compose, err error) error {
 	if ctx.Err() != nil {
 		return err
 	}
+	service := stack.NetboxService
+	var se *serviceError
+	if errors.As(err, &se) && se.Service != "" {
+		service = se.Service
+	}
 	lctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), logsTimeout)
 	defer cancel()
-	logs := strings.TrimSpace(c.Logs(lctx, "netbox", 25))
+	logs := strings.TrimSpace(c.Logs(lctx, service, 25))
 	if logs == "" {
 		return err
 	}
-	return fmt.Errorf("%w\n--- netbox logs ---\n%s", err, logs)
+	return fmt.Errorf("%w\n--- %s logs ---\n%s", err, service, logs)
+}
+
+// serviceError は、どのサービスが原因で待つのをやめたかを持つエラー（withLogs がそのサービスのログを付ける）。
+type serviceError struct {
+	Service string
+	Err     error
+}
+
+func (e *serviceError) Error() string { return e.Err.Error() }
+func (e *serviceError) Unwrap() error { return e.Err }
+
+func failedService(service, format string, args ...any) error {
+	return &serviceError{Service: service, Err: fmt.Errorf(format, args...)}
 }
 
 // restartCounts は今あるコンテナの再起動の回数を読む（up のあとで増えたかを見るため）。
@@ -425,7 +452,7 @@ func containerIDs(states []dockercli.ServiceState) []string {
 }
 
 // waitHealthy は全サービスが揃うまで待つ。再起動の繰り返しや OOM などの失敗が見えたら、待たずに返す。
-func (t *task) waitHealthy(ctx context.Context, c dockercli.Compose, baseline map[string]int) error {
+func (t *task) waitHealthy(ctx context.Context, c dockercli.Compose, baseline map[string]int, mcp bool) error {
 	interval := 5 * time.Second
 	if t.w.pollInterval > 0 {
 		interval = t.w.pollInterval
@@ -442,7 +469,7 @@ func (t *task) waitHealthy(ctx context.Context, c dockercli.Compose, baseline ma
 		}
 		cancel()
 		if err == nil {
-			status, done, ferr := evaluateHealth(states, inspected, baseline)
+			status, done, ferr := evaluateHealth(states, inspected, baseline, mcp)
 			if ferr != nil {
 				return ferr
 			}
@@ -455,7 +482,12 @@ func (t *task) waitHealthy(ctx context.Context, c dockercli.Compose, baseline ma
 		}
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("timed out waiting for the tenant to become healthy (last: %s)", last)
+			// last は evaluateHealth の「<サービス>: state=…」。待っていたサービスのログを付ける
+			service, _, _ := strings.Cut(last, ":")
+			if service != stack.MCPService && service != "netbox-worker" && service != "postgres" && service != "redis" {
+				service = stack.NetboxService
+			}
+			return failedService(service, "timed out waiting for the tenant to become healthy (last: %s)", last)
 		case <-tick.C:
 		}
 	}
@@ -463,7 +495,8 @@ func (t *task) waitHealthy(ctx context.Context, c dockercli.Compose, baseline ma
 
 // evaluateHealth は compose ps と docker inspect の結果から、待ち終わったか、失敗が確定したかを判定する。
 // baseline は up の前の再起動の回数（コンテナ ID ごと。無いコンテナは 0 から数える）。
-func evaluateHealth(states []dockercli.ServiceState, inspected []dockercli.ContainerState, baseline map[string]int) (status string, done bool, err error) {
+// mcp が真なら MCP サーバーも running かつ healthy になるまで待つ（偽なら見ない。--remove-orphans で消える途中のものがあっても待たない）。
+func evaluateHealth(states []dockercli.ServiceState, inspected []dockercli.ContainerState, baseline map[string]int, mcp bool) (status string, done bool, err error) {
 	byID := map[string]dockercli.ContainerState{}
 	for _, c := range inspected {
 		byID[c.ID] = c
@@ -472,8 +505,12 @@ func evaluateHealth(states []dockercli.ServiceState, inspected []dockercli.Conta
 	for _, s := range states {
 		byService[s.Service] = s
 	}
+	others := []string{"netbox-worker", "postgres", "redis"}
+	if mcp {
+		others = append(others, stack.MCPService)
+	}
 	// 失敗の確定はサービスの順に見る（エラー文を安定させる）
-	for _, name := range []string{"netbox", "netbox-worker", "postgres", "redis"} {
+	for _, name := range append([]string{"netbox"}, others...) {
 		s, ok := byService[name]
 		if !ok {
 			continue
@@ -489,15 +526,15 @@ func evaluateHealth(states []dockercli.ServiceState, inspected []dockercli.Conta
 		}
 		switch {
 		case inspectedOK && ci.OOMKilled:
-			return "", false, fmt.Errorf("%s was killed by the OOM killer (out of memory; raise its memory limit)", name)
+			return "", false, failedService(name, "%s was killed by the OOM killer (out of memory; raise its memory limit)", name)
 		case s.State == "restarting":
-			return "", false, fmt.Errorf("%s is restarting (crash loop, exit code %d)", name, s.ExitCode)
+			return "", false, failedService(name, "%s is restarting (crash loop, exit code %d)", name, s.ExitCode)
 		case inspectedOK && ci.RestartCount > baseline[ci.ID]:
-			return "", false, fmt.Errorf("%s restarted %d time(s) while starting (exit code %d)", name, ci.RestartCount-baseline[ci.ID], ci.ExitCode)
+			return "", false, failedService(name, "%s restarted %d time(s) while starting (exit code %d)", name, ci.RestartCount-baseline[ci.ID], ci.ExitCode)
 		case s.State == "exited" || s.State == "dead":
-			return "", false, fmt.Errorf("%s container %s (exit code %d)", name, s.State, s.ExitCode)
-		case name == "netbox" && s.Health == "unhealthy":
-			return "", false, errors.New("netbox container is unhealthy")
+			return "", false, failedService(name, "%s container %s (exit code %d)", name, s.State, s.ExitCode)
+		case (name == "netbox" || name == stack.MCPService) && s.Health == "unhealthy":
+			return "", false, failedService(name, "%s container is unhealthy", name)
 		}
 	}
 	nb, ok := byService["netbox"]
@@ -508,7 +545,7 @@ func evaluateHealth(states []dockercli.ServiceState, inspected []dockercli.Conta
 	if nb.State != "running" || nb.Health != "healthy" {
 		return status, false, nil
 	}
-	for _, name := range []string{"netbox-worker", "postgres", "redis"} {
+	for _, name := range others {
 		s, ok := byService[name]
 		if !ok || s.State != "running" || (s.Health != "" && s.Health != "healthy") {
 			return fmt.Sprintf("%s: state=%s health=%s", name, s.State, s.Health), false, nil
@@ -620,11 +657,13 @@ func NeedNotify(a *stack.AdminState, adminResult string) bool {
 	return adminResult == AdminCreated || adminResult == AdminExistsSame
 }
 
-// route は Traefik の設定を置き、公開 URL が応答するのを確かめる。
-func (t *task) route(ctx context.Context) error {
+// route は Traefik の設定を置き、公開 URL（mcp が真なら MCP サーバーの経路も）が応答するのを確かめる。
+func (t *task) route(ctx context.Context, mcp bool) error {
 	cfg := t.w.Cfg
 	fqdn := cfg.FQDN(t.id)
-	data, err := stack.NewTraefikData(t.id, fqdn, cfg.TraefikEntrypoint, cfg.TraefikTLS)
+	data, err := stack.NewTraefikData(stack.TraefikParams{
+		NetboxID: t.id, FQDN: fqdn, Entrypoint: cfg.TraefikEntrypoint, TLS: cfg.TraefikTLS, MCPEnabled: mcp,
+	})
 	if err != nil {
 		return permanent("render traefik: %v", err)
 	}
@@ -640,7 +679,7 @@ func (t *task) route(ctx context.Context) error {
 	}
 	pctx, cancel := context.WithTimeout(ctx, cfg.ProbeTimeout)
 	defer cancel()
-	if err := t.w.Probe(pctx, fqdn); err != nil {
+	if err := t.w.Probe(pctx, fqdn, mcp); err != nil {
 		return fmt.Errorf("probe via traefik: %w", err)
 	}
 	return nil
