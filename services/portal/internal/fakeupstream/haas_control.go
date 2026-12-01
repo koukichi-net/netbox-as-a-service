@@ -53,23 +53,61 @@ type HSNode struct {
 	AvailableRoutes []string   `json:"available_routes"`
 	CreatedAt       time.Time  `json:"created_at"`
 	RegisterMethod  string     `json:"register_method"`
+	// hs は subnet_routes を決めるときに、同じ経路を出すほかの端末を見るのに使う（AddNode が入れる）。
+	hs *Headscale
+}
+
+func (n *HSNode) expired() bool {
+	return n.Expiry != nil && n.Expiry.Year() > 1 && !time.Now().Before(*n.Expiry)
+}
+
+// serves は端末が経路 r を広告していて、承認されているか。
+func (n *HSNode) serves(r string) bool {
+	return slices.Contains(n.AvailableRoutes, r) && slices.Contains(n.ApprovedRoutes, r)
+}
+
+// subnetRoutes は Headscale（0.29）の subnet_routes をまねる。サブネットの経路は、同じ経路を出す端末のうち
+// オンラインのもの 1 台だけ（ここでは ID の小さいもの）が中継する。出口ノードの経路は、広告していて承認されていれば入る。
+func (n HSNode) subnetRoutes() []string {
+	out := []string{}
+	for _, r := range n.AvailableRoutes {
+		if !n.serves(r) {
+			continue
+		}
+		if r == "0.0.0.0/0" || r == "::/0" {
+			out = append(out, r)
+			continue
+		}
+		if !n.Online || n.expired() || n.hs == nil {
+			continue
+		}
+		var primary *HSNode
+		for _, o := range n.hs.Nodes {
+			if o.Online && !o.expired() && o.serves(r) && (primary == nil || idLess(o.ID, primary.ID)) {
+				primary = o
+			}
+		}
+		if primary != nil && primary.ID == n.ID {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+func idLess(a, b string) bool {
+	x, _ := strconv.Atoi(a)
+	y, _ := strconv.Atoi(b)
+	return x < y
 }
 
 // MarshalJSON は haas-control と同じく expired と subnet_routes を足す。
 func (n HSNode) MarshalJSON() ([]byte, error) {
 	type plain HSNode
-	expired := n.Expiry != nil && n.Expiry.Year() > 1 && !time.Now().Before(*n.Expiry)
-	subnet := []string{}
-	for _, r := range n.ApprovedRoutes {
-		if r != "0.0.0.0/0" && r != "::/0" {
-			subnet = append(subnet, r)
-		}
-	}
 	return json.Marshal(struct {
 		plain
 		Expired      bool     `json:"expired"`
 		SubnetRoutes []string `json:"subnet_routes"`
-	}{plain(n), expired, subnet})
+	}{plain(n), n.expired(), n.subnetRoutes()})
 }
 
 type HSPreAuthKey struct {
@@ -146,6 +184,7 @@ func (hs *Headscale) AddNode(n HSNode) *HSNode {
 	if n.AvailableRoutes == nil {
 		n.AvailableRoutes = []string{}
 	}
+	n.hs = hs
 	hs.Nodes = append(hs.Nodes, &n)
 	return &n
 }
@@ -362,15 +401,22 @@ func (h *HaaS) control(w http.ResponseWriter, r *http.Request, caller string, pa
 			writeErr(w, 404, "not_found", "端末が見つかりません", nil)
 			return
 		}
-		routes := strList(in["routes"])
-		for _, rt := range routes {
+		// Headscale 0.29 の approve_routes と同じく、広告していない経路も受け付け（前もって承認できる）、
+		// 出口ノードの経路は片方だけでも対の両方を承認する
+		routes := []string{}
+		for _, rt := range strList(in["routes"]) {
 			if _, err := netip.ParsePrefix(rt); err != nil {
 				writeErr(w, 422, "validation_failed", "入力に誤りがあります", map[string]string{"routes": "CIDR の形にしてください: " + rt})
 				return
 			}
-			if !slices.Contains(n.AvailableRoutes, rt) {
-				upstreamRejected(w, "setting approved routes: route "+rt+" is not advertised by the node")
-				return
+			add := []string{rt}
+			if rt == "0.0.0.0/0" || rt == "::/0" {
+				add = []string{"0.0.0.0/0", "::/0"}
+			}
+			for _, x := range add {
+				if !slices.Contains(routes, x) {
+					routes = append(routes, x)
+				}
 			}
 		}
 		n.ApprovedRoutes = routes

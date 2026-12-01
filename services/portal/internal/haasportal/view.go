@@ -27,12 +27,15 @@ type tabLink struct {
 	Current          bool
 	// Disabled は、いまは開けないタブ（構築中・変更中）。
 	Disabled bool
+	// Count は見出しに添える件数（経路のタブの承認待ち）。
+	Count int
 }
 
 var tabList = []struct{ key, label, path string }{
 	{"overview", "概要", ""},
 	{"users", "ユーザー", "/users"},
 	{"nodes", "端末", "/nodes"},
+	{"routes", "経路", "/routes"},
 	{"keys", "認証キー", "/keys"},
 	{"acl", "ACL", "/acl"},
 	{"dns", "DNS", "/dns"},
@@ -92,8 +95,8 @@ type nodeView struct {
 	LastSeen   string
 	Expiry     string
 	Expired    bool
-	// Pending は端末が広告しているが、まだ承認していない経路。
-	Pending []string
+	// Routes は経路の印（承認済みのサブネット・出口ノード、承認待ちの件数）。
+	Routes routeMarks
 }
 
 func nodeViewOf(n haasapi.Node, now time.Time) nodeView {
@@ -110,11 +113,7 @@ func nodeViewOf(n haasapi.Node, now time.Time) nodeView {
 		v.Expiry = fmtTime(n.Expiry)
 		v.Expired = v.Expired || !now.Before(*n.Expiry)
 	}
-	for _, r := range n.AvailableRoutes {
-		if !slices.Contains(n.ApprovedRoutes, r) {
-			v.Pending = append(v.Pending, r)
-		}
-	}
+	v.Routes = marksOf(n)
 	return v
 }
 

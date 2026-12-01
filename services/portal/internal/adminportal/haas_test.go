@@ -150,7 +150,7 @@ func TestHaaSApproveRejectRetryDeleteExtend(t *testing.T) {
 func TestHaaSInstanceDetails(t *testing.T) {
 	e := setupHaaS(t, true)
 	r := e.c.Get("/haas/instances/"+fakeupstream.HOffice).Expect(t, 200)
-	r.Contains(t, "office-vpn", fakeupstream.HeadscaleImage, `data-testid="hs-summary"`, "ユーザー <span class=\"mono\">3</span>", "端末 <span class=\"mono\">4</span>",
+	r.Contains(t, "office-vpn", fakeupstream.HeadscaleImage, `data-testid="hs-summary"`, "ユーザー <span class=\"mono\">3</span>", "端末 <span class=\"mono\">8</span>",
 		`action="/haas/instances/`+fakeupstream.HOffice+`/extend"`, `action="/haas/instances/`+fakeupstream.HOffice+`/delete"`, "Headscale とデータは削除され", "構築完了")
 	e.c.Get("/haas/instances/"+fakeupstream.HDev).Expect(t, 200).Contains(t, `data-testid="rolled-back"`, "設定の変更", "変更の巻き戻し")
 	e.c.Get("/haas/instances/"+fakeupstream.HGone).Expect(t, 200).Contains(t, `data-testid="expired"`)

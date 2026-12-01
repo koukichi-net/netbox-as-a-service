@@ -219,6 +219,8 @@ type FakeError struct {
 	Status int
 	Code   string
 	Fields map[string]string // 項目ごとのエラー（validation_failed のとき）
+	// Skip は、エラーを返す前にそのまま通す回数（HaaS の FailNext だけが見る。2 回目の呼び出しを失敗させる試験用）。
+	Skip int
 }
 
 // Call は受けた要求の記録。

@@ -226,6 +226,16 @@ const screens = [
   { name: "haas-user", base: HAAS, path: `${HO}/users/1`, as: "haas" },
   { name: "haas-nodes", base: HAAS, path: `${HO}/nodes`, as: "haas" },
   { name: "haas-node", base: HAAS, path: `${HO}/nodes/6`, as: "haas" },
+  // 経路（承認待ちあり、すべて承認したあと、つなぎ方を開いたところ、空）と、待機している端末の詳細（office-router-2）
+  { name: "haas-routes", base: HAAS, path: `${HO}/routes`, as: "haas" },
+  { name: "haas-routes-approved", base: HAAS, path: `${HO}/routes`, as: "haas", hreset: true, act: async (p) => {
+      await submitForm(p, `form[action="${HO}/routes/approve-all"]`);
+    } },
+  { name: "haas-routes-howto", base: HAAS, path: `${HO}/routes`, as: "haas", act: async (p) => {
+      await p.locator('[data-testid="route-howto"] summary').click();
+    } },
+  { name: "haas-routes-empty", base: HAAS, path: `/instances/${H.home}/routes`, as: "haas" },
+  { name: "haas-node-standby", base: HAAS, path: `${HO}/nodes/14`, as: "haas" },
   { name: "haas-keys", base: HAAS, path: `${HO}/keys`, as: "haas" },
   { name: "haas-keys-created", base: HAAS, path: `${HO}/keys`, as: "haas", hreset: true, act: async (p) => {
       await p.selectOption("#user_id", { label: "sato" }); await p.check('input[name="reusable"]');

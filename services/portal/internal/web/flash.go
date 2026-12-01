@@ -49,7 +49,6 @@ var flashTexts = map[string]flashText{
 	"hs_node_registered":  {"ok", "端末を登録しました"},
 	"hs_node_renamed":     {"ok", "端末の名前を変えました"},
 	"hs_node_tags":        {"ok", "端末のタグを変えました"},
-	"hs_node_routes":      {"ok", "承認する経路を変えました"},
 	"hs_node_expired":     {"ok", "端末を失効させました。もう一度ログインするまで、この端末はつながりません"},
 	"hs_node_deleted":     {"ok", "端末を削除しました"},
 	"hs_key_expired":      {"ok", "認証キーを失効させました"},
@@ -62,6 +61,21 @@ var flashTexts = map[string]flashText{
 	"hs_repair_requested": {"ok", "接続を直すため、Headscale を作り直しています。数十秒かかります"},
 	"hs_too_many":         {"error", "設定の変更か作り直しを受け付けたばかりです。少し待ってから、もう一度お試しください"},
 	"hs_too_many_wait":    {"error", "設定の変更か作り直しを受け付けたばかりです。あと %s 秒ほど待ってから、もう一度お試しください"},
+
+	// 経路の承認と取り消し（端末ごと）。%s は経路（10.30.0.0/24）か端末の名前（出口ノード）。
+	"hs_node_routes_approved":     {"ok", "%s を承認しました"},
+	"hs_node_routes_unapproved":   {"ok", "%s の承認を取り消しました"},
+	"hs_node_exit_approved":       {"ok", "%s を出口ノードとして承認しました"},
+	"hs_node_exit_unapproved":     {"ok", "%s の出口ノードの承認を取り消しました"},
+	"hs_node_routes_approved_all": {"ok", "承認待ちを %s 件承認しました"},
+	// 変えるものが無かったとき（ほかの画面で、すでに承認・取り消しをしていた）
+	"hs_node_routes_already_approved":   {"ok", "%s はすでに承認されています"},
+	"hs_node_routes_already_unapproved": {"ok", "%s の承認はすでに取り消されています"},
+	"hs_node_exit_already_approved":     {"ok", "%s はすでに出口ノードとして承認されています"},
+	"hs_node_exit_already_unapproved":   {"ok", "%s の出口ノードの承認はすでに取り消されています"},
+	// 「すべて承認する」の途中で、インスタンスが稼働中でなくなった
+	"hs_node_routes_approve_stopped": {"error", "承認待ちを %s 件承認したところで止まりました。いまの状態ではこの操作はできません。状態を確かめてください"},
+
 	// ログインが切れた状態で送られた操作。ログインし直したあとの元の画面で出す。
 	// _draft は入力を預かって戻したとき（KeepForm。申請の画面だけで使う）。
 	"session_expired":       {"error", "ログインが切れていたため、操作は行われていません。もう一度お試しください"},
@@ -75,6 +89,20 @@ var longFlash = map[string]bool{"signed_out": true, "session_expired": true, "se
 
 var flashArgRe = regexp.MustCompile(`^[a-z0-9-]{1,30}$`)
 
+// flashRouteArgRe は、経路のお知らせに添える値（CIDR か、63 文字までの端末の名前）。
+var flashRouteArgRe = regexp.MustCompile(`^[a-z0-9.:/-]{1,63}$`)
+
+var flashRouteCodes = map[string]bool{"hs_node_routes_approved": true, "hs_node_routes_unapproved": true, "hs_node_exit_approved": true, "hs_node_exit_unapproved": true,
+	"hs_node_routes_already_approved": true, "hs_node_routes_already_unapproved": true, "hs_node_exit_already_approved": true, "hs_node_exit_already_unapproved": true}
+
+// argOK は、code のお知らせに arg を添えてよいか。
+func argOK(code, arg string) bool {
+	if flashRouteCodes[code] {
+		return flashRouteArgRe.MatchString(arg)
+	}
+	return flashArgRe.MatchString(arg)
+}
+
 var flashDateRe = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}$`)
 
 // SetFlash は次の画面で出すお知らせを予約する。arg は netbox_id など。
@@ -83,7 +111,7 @@ func (s *Server) SetFlash(w http.ResponseWriter, code, arg string) {
 		return
 	}
 	v := code
-	if arg != "" && flashArgRe.MatchString(arg) {
+	if arg != "" && argOK(code, arg) {
 		v += "." + arg
 	}
 	maxAge := 60
@@ -124,10 +152,10 @@ func (s *Server) popFlash(w http.ResponseWriter, r *http.Request) *Flash {
 		return &f
 	}
 	if strings.Contains(f.Text, "%s") {
-		if flashArgRe.MatchString(arg) {
+		if argOK(code, arg) {
 			f.Text = strings.Replace(f.Text, "%s", arg, 1)
 		} else {
-			f.Text = strings.NewReplacer("%s の", "", "%s を", "").Replace(f.Text)
+			f.Text = strings.NewReplacer("%s の", "", "%s を", "", "%s は", "", " %s 件", "").Replace(f.Text)
 		}
 	}
 	return &f

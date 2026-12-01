@@ -52,6 +52,8 @@ const SOCAT_IMAGE = process.env.E2E_SOCAT_IMAGE ?? "alpine/socat:1.8.0.3";
 const E2E_LABEL = "io.naas.e2e=haas";
 
 export type TsStatus = { backend: string; hostName: string; dnsName: string; magicDNSSuffix: string; ips: string[] };
+export type TsPeer = { HostName?: string; Online?: boolean; PrimaryRoutes?: string[] | null; AllowedIPs?: string[] | null; ExitNodeOption?: boolean; ExitNode?: boolean };
+export type TsStatusJSON = { BackendState?: string; Peer?: Record<string, TsPeer> | null; Self?: TsPeer };
 
 export class TailscaleClient {
   readonly proxy: string;
@@ -62,19 +64,56 @@ export class TailscaleClient {
     this.name = `e2e-haas-ts-${tag}`;
   }
 
-  /** 中継とクライアントを起動する（認証キーは環境変数で渡し、出力しない）。 */
-  start(authKey: string) {
+  /**
+   * 中継とクライアントを起動する（認証キーは環境変数で渡し、出力しない）。
+   * kernel：ユーザー空間ではなく tun を使う（経路を受け入れたとき、コンテナの網の名前空間の経路表 52 に入る）。
+   * 中継のコンテナの網の名前空間の中だけで、開発機の本体の経路は変えない。
+   */
+  start(authKey: string, opts: { kernel?: boolean } = {}) {
     const host = `${this.headscaleId}.${HAAS_BASE_DOMAIN}`;
     docker([
       "run", "-d", "--rm", "--name", this.proxy, "--label", E2E_LABEL, "--network", "edge", "--add-host", `${host}:127.0.0.1`,
       SOCAT_IMAGE, "TCP-LISTEN:8080,fork,reuseaddr,bind=127.0.0.1", "TCP:traefik:80",
     ]);
+    const mode = opts.kernel
+      ? ["--cap-add", "NET_ADMIN", "--cap-add", "NET_RAW", "--device", "/dev/net/tun", "-e", "TS_USERSPACE=false"]
+      : ["-e", "TS_USERSPACE=true"];
     docker([
-      "run", "-d", "--name", this.name, "--label", E2E_LABEL, "--network", `container:${this.proxy}`,
-      "-e", "TS_USERSPACE=true", "-e", "TS_STATE_DIR=/var/lib/tailscale", "-e", `TS_AUTHKEY=${authKey}`,
+      "run", "-d", "--name", this.name, "--label", E2E_LABEL, "--network", `container:${this.proxy}`, ...mode,
+      "-e", "TS_STATE_DIR=/var/lib/tailscale", "-e", `TS_AUTHKEY=${authKey}`,
       "-e", `TS_EXTRA_ARGS=--login-server=http://${host}:8080 --hostname=${this.hostname}`,
       TS_IMAGE,
     ]);
+  }
+
+  /** クライアントの中で tailscale のコマンドを実行する（引数に秘密を入れないこと）。失敗したら標準エラーつきで例外。 */
+  cli(...args: string[]): string {
+    return docker(["exec", this.name, "tailscale", ...args]);
+  }
+
+  /** クライアントの中でコマンドを実行する（tailscale 以外。ip route など）。 */
+  sh(...args: string[]): string {
+    return docker(["exec", this.name, ...args], { quiet: true });
+  }
+
+  /** tailscale status --json の生の値（Peer の経路などを見る）。 */
+  statusJSON(): TsStatusJSON | null {
+    const out = docker(["exec", this.name, "tailscale", "status", "--json"], { quiet: true });
+    try {
+      return out ? (JSON.parse(out) as TsStatusJSON) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** クライアントを止める（中継は残す）。tailscaled は SIGTERM で制御サーバーとの接続を閉じる。 */
+  stop() {
+    docker(["stop", "-t", "10", this.name]);
+  }
+
+  /** 止めたクライアントをもう一度起動する（状態はコンテナの中に残っているので、同じ端末としてつながる）。 */
+  restart() {
+    docker(["start", this.name]);
   }
 
   status(): TsStatus | null {

@@ -133,6 +133,8 @@ type HaaS struct {
 	lastChange map[string]time.Time
 	// FailNext は「メソッド パターン」（例 "POST /v1/instances/:id/hs/users"）に一度だけ返すエラー（テスト用）。
 	FailNext map[string]FakeError
+	// Delay は「メソッド パターン」ごとの応答の遅れ（テスト用。遅れているあいだは鍵を持たない。呼び出し元が切れば待つのをやめる）。
+	Delay map[string]time.Duration
 	// Jobs は構築ジョブとそのログ（jobs.go）。
 	Jobs  JobBook
 	Calls []Call
@@ -291,6 +293,18 @@ func (h *HaaS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 401, "unauthorized", "認証が必要です", nil)
 		return
 	}
+	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+	route := r.Method + " /" + strings.Join(hpattern(parts), "/")
+	h.mu.Lock()
+	delay := h.Delay[route]
+	h.mu.Unlock()
+	if delay > 0 {
+		select {
+		case <-time.After(delay):
+		case <-r.Context().Done():
+			return
+		}
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	var in map[string]any
@@ -302,12 +316,15 @@ func (h *HaaS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	h.Calls = append(h.Calls, Call{Caller: caller, Method: r.Method, Path: r.URL.Path, Query: r.URL.RawQuery, Body: in})
 	h.tick()
-	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
-	route := r.Method + " /" + strings.Join(hpattern(parts), "/")
 	if e, ok := h.FailNext[route]; ok {
-		delete(h.FailNext, route)
-		writeErr(w, e.Status, e.Code, "テスト用のエラー", e.Fields)
-		return
+		if e.Skip > 0 {
+			e.Skip--
+			h.FailNext[route] = e
+		} else {
+			delete(h.FailNext, route)
+			writeErr(w, e.Status, e.Code, "テスト用のエラー", e.Fields)
+			return
+		}
 	}
 	isControl := caller == CallerControlUser || caller == CallerControlAdmin
 	if len(parts) >= 4 && parts[0] == "v1" && parts[1] == "instances" && parts[3] == "hs" {

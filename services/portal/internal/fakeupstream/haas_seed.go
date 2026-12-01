@@ -1,6 +1,9 @@
 package fakeupstream
 
-import "time"
+import (
+	"fmt"
+	"time"
+)
 
 // HaaSUserClientID は HaaS の利用者ポータルの OIDC のクライアント（auth の clients.yaml の haas-user-portal）。
 const HaaSUserClientID = "haas-user-portal"
@@ -96,6 +99,26 @@ func (h *HaaS) Seed() {
 		hs.AddAPIKey(HSAPIKey{Prefix: hs.OperatorPrefix, Expiration: in(3650 * day), CreatedAt: ago(20 * day)})
 		hs.AddAPIKey(HSAPIKey{Prefix: "k3x9q2mzt7", Expiration: in(70 * day), CreatedAt: ago(20 * day), LastSeen: seen(2 * time.Hour)})
 		hs.AddAPIKey(HSAPIKey{Prefix: "a81fh2kw0c", Expiration: in(-5 * day), CreatedAt: ago(95 * day)})
+		// 経路の見本（ID がずれないよう、キーのあとに足す）：
+		//   office-router（上）  10.20.0.0/24 を中継している（有効）、10.30.0.0/24 は承認待ち
+		//   office-router-2       10.20.0.0/24 を承認済みだが、office-router が中継している（待機）
+		//   home-gw               出口ノード（承認済み）と 192.168.10.0/24（有効）。192.168.20.0/24 は広告をやめた承認済みの経路
+		//   lab-exit              出口ノードとして広告している（承認待ち）
+		//   old-gw                オフライン。10.40.0.0/24 を承認済み（ほかに中継する端末が無い）
+		tagged := func(name, host string, ip int, online bool, last time.Duration, avail, approved []string, tags ...string) {
+			hs.AddNode(HSNode{Name: name, Hostname: host, IPAddresses: []string{fmt.Sprintf("100.64.0.%d", ip), fmt.Sprintf("fd7a:115c:a1e0::%d", ip)},
+				Online: online, LastSeen: seen(last), Expiry: in(150 * day), Tags: tags, AvailableRoutes: avail, ApprovedRoutes: approved,
+				CreatedAt: ago(10 * day), RegisterMethod: "auth_key"})
+		}
+		tagged("office-router-2", "office-router-2", 6, true, 0, []string{"10.20.0.0/24"}, []string{"10.20.0.0/24"}, "tag:router")
+		hs.AddNode(HSNode{Name: "home-gw", Hostname: "raspberrypi", User: ref(sk), IPAddresses: []string{"100.64.0.7", "fd7a:115c:a1e0::7"},
+			Online: true, LastSeen: seen(0), Expiry: in(150 * day), CreatedAt: ago(12 * day), RegisterMethod: "auth_key",
+			AvailableRoutes: []string{"0.0.0.0/0", "::/0", "192.168.10.0/24"},
+			ApprovedRoutes:  []string{"0.0.0.0/0", "::/0", "192.168.10.0/24", "192.168.20.0/24"}})
+		hs.AddNode(HSNode{Name: "lab-exit", Hostname: "lab-exit", User: ref(lab), IPAddresses: []string{"100.64.0.8", "fd7a:115c:a1e0::8"},
+			Online: true, LastSeen: seen(0), Expiry: in(150 * day), CreatedAt: ago(1 * day), RegisterMethod: "cli",
+			AvailableRoutes: []string{"0.0.0.0/0", "::/0"}})
+		tagged("old-gw", "old-gw", 9, false, 2*day, []string{"10.40.0.0/24"}, []string{"10.40.0.0/24"}, "tag:router")
 		hs.Policy = `{
   // 事務所の端末どうしと、ルーター経由の社内網だけを許可する
   "groups": {

@@ -9,7 +9,7 @@
 </div>
 {{with .Data.Tabs}}<div class="tabs-wrap"><nav class="tabs" aria-label="インスタンスの画面" data-testid="tabs">
   {{- range .}}
-  {{if .Disabled}}<span class="tab" aria-disabled="true" title="変更が終わると開けます">{{.Label}}</span>{{else}}<a class="tab" href="{{.Href}}" data-tab="{{.Key}}"{{if .Current}} aria-current="page"{{end}}>{{.Label}}</a>{{end}}
+  {{if .Disabled}}<span class="tab" aria-disabled="true" title="変更が終わると開けます">{{.Label}}</span>{{else}}<a class="tab" href="{{.Href}}" data-tab="{{.Key}}"{{if .Current}} aria-current="page"{{end}}>{{.Label}}{{if .Count}}<span class="tab-count mono" data-testid="tab-count" title="承認待ち {{.Count}} 件"><span class="sr-only">（承認待ち </span>{{.Count}}<span class="sr-only"> 件）</span></span>{{end}}</a>{{end}}
   {{- end}}
 </nav></div>{{end}}
 {{if and .Data.OperatorKeyRejected (not .Data.Unavailable)}}{{template "repair-panel" .}}{{end}}
@@ -56,6 +56,86 @@
 
 {{/* タグの並び。引数は []string */}}
 {{define "tags"}}{{if .}}<ul class="taglist">{{range .}}<li class="mono">{{.}}</li>{{end}}</ul>{{else}}<span class="muted">なし</span>{{end}}{{end}}
+
+{{/* 経路の表の端末の欄（名前とオンラインか）。引数は dict "I"（インスタンスの ID）"N"（routeNode） */}}
+{{define "route-node"}}<span class="cell-2"><a class="rowlink mono" href="/instances/{{.I}}/nodes/{{.N.ID}}">{{.N.Name}}</a>{{if .N.Online}}<span class="state state-sm"><span class="led led-ok" aria-hidden="true"></span>オンライン</span>{{else}}<span class="state state-sm state-off"><span class="led led-off" aria-hidden="true"></span>オフライン</span>{{end}}</span>{{end}}
+
+{{/* 経路の状態（LED と文字、補足）。引数は dict "S"（routeState）"Note" */}}
+{{define "route-state"}}<span class="cell-2" data-state="{{.S.Key}}">{{template "led-label" dict "Tone" .S.Tone "Label" .S.Label}}{{with .Note}}<span class="small muted">{{.}}</span>{{end}}</span>{{end}}
+
+{{/* 経路を承認する・取り消すボタン（1 つのフォーム）。サーバーは端末を読み直してから、この差分だけを当てる。
+   引数は dict "P"（Page）"I"（インスタンスの ID）"N"（端末の ID）"Op"（approve / unapprove）"Routes" "Back"（routes / node）"What"（読み上げ用の対象の名前） */}}
+{{define "route-op"}}<form method="post" action="/instances/{{.I}}/nodes/{{.N}}/routes" class="route-op">
+  {{- template "csrf" .P}}<input type="hidden" name="op" value="{{.Op}}">{{range .Routes}}<input type="hidden" name="route" value="{{.}}">{{end}}<input type="hidden" name="back" value="{{.Back}}">
+  {{- if eq .Op "approve"}}<button type="submit" class="btn btn-secondary btn-sm" aria-label="{{.What}}を承認する">承認する</button>{{else}}<button type="submit" class="btn btn-quiet btn-quiet-danger btn-sm" aria-label="{{.What}}の承認を取り消す">取り消す</button>{{end -}}
+</form>{{end}}
+
+{{/* 端末の経路（サブネットと出口ノード）の表。経路のタブと端末の詳細で使う。
+   引数は dict "P"（Page）"R"（routeOverview）"Back"（routes / node）"Kind"（subnets / exits）"WithNode"（端末の欄を出す） */}}
+{{define "route-table"}}{{$p := .P}}{{$i := $p.Data.Instance.ID}}{{$back := .Back}}{{$wn := .WithNode}}
+{{if eq .Kind "subnets"}}
+<div class="table-wrap table-flat">
+<table class="table table-stack table-routes" data-testid="route-subnets">
+  <thead><tr><th scope="col">経路</th>{{if $wn}}<th scope="col">端末</th>{{end}}<th scope="col">状態</th><th scope="col" class="cell-action"><span class="sr-only">操作</span></th></tr></thead>
+  <tbody>
+  {{range .R.Subnets}}
+  <tr data-route="{{.Prefix}}" data-node="{{.Node.Name}}"{{if and $wn .Joined}} class="is-joined"{{end}}>
+    <td data-label="経路"><span class="cell-2"><span class="mono{{if and $wn (not .First)}} muted{{end}}">{{.Prefix}}</span>{{if and $wn .First (gt .Routers 1)}}<span class="small muted">{{.Routers}} 台が広告</span>{{end}}</span></td>
+    {{if $wn}}<td data-label="端末">{{template "route-node" dict "I" $i "N" .Node}}</td>{{end}}
+    <td data-label="状態">{{template "route-state" dict "S" .State "Note" .Note}}</td>
+    <td class="cell-action">{{if eq .State.Key "pending"}}{{template "route-op" dict "P" $p "I" $i "N" .Node.ID "Op" "approve" "Routes" .Routes "Back" $back "What" (printf "%s（%s）" .Prefix .Node.Name)}}{{else}}{{template "route-op" dict "P" $p "I" $i "N" .Node.ID "Op" "unapprove" "Routes" .Routes "Back" $back "What" (printf "%s（%s）" .Prefix .Node.Name)}}{{end}}</td>
+  </tr>
+  {{end}}
+  </tbody>
+</table>
+</div>
+{{else}}
+<div class="table-wrap table-flat">
+<table class="table table-stack table-routes" data-testid="route-exits">
+  <thead><tr>{{if $wn}}<th scope="col">端末</th>{{end}}<th scope="col">経路</th><th scope="col">状態</th><th scope="col" class="cell-action"><span class="sr-only">操作</span></th></tr></thead>
+  <tbody>
+  {{range .R.Exits}}
+  <tr data-node="{{.Node.Name}}">
+    {{if $wn}}<td data-label="端末">{{template "route-node" dict "I" $i "N" .Node}}</td>{{end}}
+    <td data-label="経路"><span class="cell-2">{{range .Routes}}<span class="mono">{{.}}</span>{{end}}</span></td>
+    <td data-label="状態">{{template "route-state" dict "S" .State}}</td>
+    <td class="cell-action">{{if eq .State.Key "pending"}}{{template "route-op" dict "P" $p "I" $i "N" .Node.ID "Op" "approve" "Routes" .Routes "Back" $back "What" (printf "%s の出口ノード" .Node.Name)}}{{else}}{{template "route-op" dict "P" $p "I" $i "N" .Node.ID "Op" "unapprove" "Routes" .Routes "Back" $back "What" (printf "%s の出口ノード" .Node.Name)}}{{end}}</td>
+  </tr>
+  {{end}}
+  </tbody>
+</table>
+</div>
+{{end}}
+{{end}}
+
+{{/* 経路のつなぎ方（出す側と使う側のコマンド、ACL）。引数は dict "I"（インスタンスの ID）"Open"（開いた形で出す） */}}
+{{define "route-howto"}}
+<details class="howto" data-testid="route-howto"{{if .Open}} open{{end}}>
+  <summary>つなぎ方</summary>
+  <div class="howto-body">
+    <h3 class="sub-title">経路を広告する端末</h3>
+    <p class="hint">サブネットへの経路を広告します（複数あるときはカンマで区切ります）。</p>
+    <pre class="cmd mono">sudo tailscale set --advertise-routes=192.0.2.0/24</pre>
+    <p class="hint">出口ノードとして広告します。</p>
+    <pre class="cmd mono">sudo tailscale set --advertise-exit-node</pre>
+    <p class="hint">Linux では、先に IP フォワーディングを有効にします。</p>
+    <pre class="cmd mono cmd-nowrap">echo 'net.ipv4.ip_forward = 1' | sudo tee -a /etc/sysctl.d/99-tailscale.conf
+echo 'net.ipv6.conf.all.forwarding = 1' | sudo tee -a /etc/sysctl.d/99-tailscale.conf
+sudo sysctl -p /etc/sysctl.d/99-tailscale.conf</pre>
+    <p class="hint">広告した経路は、ここで承認すると使えるようになります。</p>
+
+    <h3 class="sub-title">経路を使う端末</h3>
+    <p class="hint">Linux の端末は、サブネットへの経路を受け入れるよう設定します。ほかの OS は、初期設定で受け入れます。</p>
+    <pre class="cmd mono">sudo tailscale set --accept-routes</pre>
+    <p class="hint">出口ノードを使うときは、端末の名前を指定します。</p>
+    <pre class="cmd mono">tailscale set --exit-node=&lt;端末の名前&gt;</pre>
+
+    <h3 class="sub-title">ACL を変えている場合</h3>
+    <p class="hint">ACL を全許可から変えているときは、経路を使う端末に、宛先の経路への通信を許可します。出口ノードを使うときは、宛先に <span class="mono">autogroup:internet</span> を許可します。</p>
+    <pre class="cmd mono cmd-nowrap">{"action": "accept", "src": ["group:staff"], "dst": ["192.0.2.0/24:*", "autogroup:internet:*"]}</pre>
+  </div>
+</details>
+{{end}}
 
 {{/* 設定ファイルを取り込んだ結果。引数は dict "P"（importPreview）"Before"（比べる相手の名前）"Empty"（変わる項目が無いときの文） */}}
 {{define "import-preview"}}{{$p := .P}}

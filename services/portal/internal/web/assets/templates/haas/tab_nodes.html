@@ -5,7 +5,7 @@
 {{if .Data.Nodes}}
 <div class="table-wrap">
 <table class="table table-stack" data-testid="nodes">
-  <thead><tr><th scope="col">状態</th><th scope="col">名前</th><th scope="col">ユーザー</th><th scope="col">アドレス</th><th scope="col">最後に見えた時刻</th><th scope="col">期限</th><th scope="col">タグ</th></tr></thead>
+  <thead><tr><th scope="col">状態</th><th scope="col">名前</th><th scope="col">ユーザー</th><th scope="col">アドレス</th><th scope="col">最後に見えた時刻</th><th scope="col">期限</th><th scope="col">タグ・経路</th></tr></thead>
   <tbody>
   {{range .Data.Nodes}}
   <tr data-node="{{.Name}}">
@@ -15,7 +15,7 @@
     <td data-label="アドレス"><span class="cell-2">{{range .IPv4}}<span class="mono">{{.}}</span>{{end}}{{range .IPv6}}<span class="mono muted">{{.}}</span>{{end}}</span></td>
     <td data-label="最後に見えた時刻" class="mono nowrap">{{if .Online}}<span class="muted">いま</span>{{else}}{{.LastSeen}}{{end}}</td>
     <td data-label="期限" class="mono nowrap">{{.Expiry}}</td>
-    <td data-label="タグ"><span class="cell-2">{{template "tags" .Tags}}{{with .Pending}}<span class="small exp-warn nowrap" data-testid="pending-routes">未承認の経路 {{len .}}</span>{{end}}</span></td>
+    <td data-label="タグ・経路"><span class="cell-2">{{template "tags" .Tags}}{{with .Routes}}{{if or .Subnet .Exit .Pending}}<a class="route-marks" href="/instances/{{$i.ID}}/routes" data-testid="route-marks">{{if .Subnet}}<span class="route-mark">サブネット</span>{{end}}{{if .Exit}}<span class="route-mark">出口ノード</span>{{end}}{{if .Pending}}<span class="route-mark route-mark-wait" data-testid="pending-routes">承認待ち {{.Pending}}</span>{{end}}</a>{{end}}{{end}}</span></td>
   </tr>
   {{end}}
   </tbody>

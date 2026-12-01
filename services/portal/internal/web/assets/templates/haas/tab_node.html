@@ -52,33 +52,27 @@
       <div class="actions"><button type="submit" class="btn btn-secondary">タグを保存する</button></div>
     </form>
   </section>
-
-  <section class="panel">
-    <h2 class="panel-title">経路の承認</h2>
-    {{if eq .Form.Name "routes"}}{{template "form-message" .}}{{end}}
-    {{if $n.AvailableRoutes}}
-    <form method="post" action="/instances/{{$i.ID}}/nodes/{{$n.ID}}/routes" class="form">
-      {{template "csrf" .}}
-      <fieldset class="field">
-        <legend>この端末が広告している経路</legend>
-        <div class="plugins plugins-compact">
-          {{range $n.AvailableRoutes}}
-          <label class="plugin">
-            <input type="checkbox" name="routes" value="{{.}}"{{if contains $n.ApprovedRoutes .}} checked{{end}}>
-            <span class="plugin-body"><span class="plugin-name mono">{{.}}</span><span class="plugin-sum">{{if contains $n.ApprovedRoutes .}}承認済み{{else}}まだ承認していません{{end}}</span></span>
-          </label>
-          {{end}}
-        </div>
-      </fieldset>
-      <p class="hint">チェックした経路を承認します。外すと承認を取り消します。</p>
-      <div class="actions"><button type="submit" class="btn btn-secondary">承認を保存する</button></div>
-    </form>
-    {{else}}
-    <p class="muted">この端末は経路を広告していません。</p>
-    <p class="hint">端末で <span class="mono">tailscale up --advertise-routes=10.0.0.0/24</span> のように広告すると、ここで承認できます。</p>
-    {{end}}
-  </section>
 </div>
+
+{{$r := .Data.Routes}}
+<section class="panel" id="routes" data-testid="node-routes">
+  <div class="panel-head">
+    <h2 class="panel-title">経路</h2>
+    <a class="panel-meta" href="/instances/{{$i.ID}}/routes">tailnet 全体の経路</a>
+  </div>
+  {{if eq .Form.Name "routes"}}{{template "form-message" .}}{{end}}
+  {{if $r.Empty}}
+  <p class="muted">この端末は経路を広告していません。</p>
+  <p class="hint">端末で <span class="mono">sudo tailscale set --advertise-routes=192.0.2.0/24</span> や <span class="mono">sudo tailscale set --advertise-exit-node</span> を実行して広告すると、ここで承認できます。詳しくは<a href="/instances/{{$i.ID}}/routes">経路</a>のタブの「つなぎ方」を見てください。</p>
+  {{else}}
+  <h3 class="sub-title sub-title-first">サブネット</h3>
+  {{if $r.Subnets}}{{template "route-table" dict "P" . "R" $r "Back" "node" "Kind" "subnets" "WithNode" false}}
+  {{else}}<p class="muted">サブネットへの経路は広告していません。</p>{{end}}
+  <h3 class="sub-title">出口ノード</h3>
+  {{if $r.Exits}}{{template "route-table" dict "P" . "R" $r "Back" "node" "Kind" "exits" "WithNode" false}}
+  {{else}}<p class="muted">出口ノードとしては広告していません。</p>{{end}}
+  {{end}}
+</section>
 
 {{if not $n.Expired}}
 <section class="panel panel-danger">

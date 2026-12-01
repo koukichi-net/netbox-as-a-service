@@ -101,8 +101,10 @@ func TestEveryPageRenders(t *testing.T) {
 		inst(office, ""):                 {"--login-server https://office-vpn." + tu.HaaSBaseDomain, `data-testid="tabs"`},
 		inst(office, "/users"):           {"ユーザーを追加する", "sato"},
 		inst(office, "/users/"+uid):      {"名前を変える", "ユーザーを削除する"},
-		inst(office, "/nodes"):           {"office-router", "未承認の経路 1", "タグで登録"},
-		inst(office, "/nodes/"+nid):      {"経路の承認", "10.30.0.0/24", "端末を削除する"},
+		inst(office, "/nodes"):           {"office-router", `data-testid="pending-routes"`, "承認待ち 1", "タグで登録"},
+		inst(office, "/nodes/"+nid):      {`data-testid="node-routes"`, "10.30.0.0/24", "端末を削除する"},
+		inst(office, "/routes"):          {`data-testid="routes-pending"`, "すべて承認する", "サブネットルーター", "出口ノード", "autoApprovers"},
+		inst(home, "/routes"):            {`data-testid="routes-empty"`, "tailscale set --advertise-routes=192.0.2.0/24", "autogroup:internet"},
 		inst(office, "/keys"):            {"認証キーを作る", "期限切れ"},
 		inst(office, "/keys/"+kid):       {"失効させる"},
 		inst(office, "/acl"):             {"tag:router", "確かめる"},
@@ -300,7 +302,7 @@ func TestNodesOperations(t *testing.T) {
 	e.c.Post(np+"/rename", url.Values{"csrf": {tok}, "new_name": {"gw"}}).Expect(t, http.StatusSeeOther)
 	e.c.Post(np+"/tags", url.Values{"csrf": {tok}, "tags": {"server"}}).Expect(t, http.StatusUnprocessableEntity).Contains(t, "tag: で始め", `value="server"`)
 	e.c.Post(np+"/tags", url.Values{"csrf": {tok}, "tags": {"tag:router, tag:gw"}}).Expect(t, http.StatusSeeOther)
-	e.c.Post(np+"/routes", url.Values{"csrf": {tok}, "routes": {"10.20.0.0/24", "10.30.0.0/24"}}).Expect(t, http.StatusSeeOther)
+	e.c.Post(np+"/routes", url.Values{"csrf": {tok}, "op": {"approve"}, "route": {"10.30.0.0/24"}}).Expect(t, http.StatusSeeOther)
 	// 失効も名前を打ち込んで確かめる（違えば何もしない）
 	e.c.Post(np+"/expire", url.Values{"csrf": {tok}, "confirm": {"office-router"}}).Expect(t, http.StatusUnprocessableEntity).Contains(t, "端末の名前と一致しません")
 	e.c.Post(np+"/expire", url.Values{"csrf": {tok}, "confirm": {"gw"}}).Expect(t, http.StatusSeeOther)
@@ -310,8 +312,10 @@ func TestNodesOperations(t *testing.T) {
 			t.Errorf("node: %+v", n)
 		}
 	})
-	// 経路を全部外す（[] を送る）
-	e.c.Post(np+"/routes", url.Values{"csrf": {tok}}).Expect(t, http.StatusSeeOther)
+	// 経路を全部外す（最後の 1 つを取り消すと [] を送る）
+	for _, rt := range []string{"10.20.0.0/24", "10.30.0.0/24"} {
+		e.c.Post(np+"/routes", url.Values{"csrf": {tok}, "op": {"unapprove"}, "route": {rt}}).Expect(t, http.StatusSeeOther)
+	}
 	calls := e.h.CallsTo("/routes")
 	if b := calls[len(calls)-1].Body["routes"]; b == nil || len(b.([]any)) != 0 {
 		t.Errorf("routes body: %v", calls[len(calls)-1].Body)

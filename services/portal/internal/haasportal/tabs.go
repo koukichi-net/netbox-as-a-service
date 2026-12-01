@@ -50,6 +50,7 @@ func (a *App) tabPage(w http.ResponseWriter, r *http.Request, inst *haasapi.Inst
 	if f != nil && f.Code == haasapi.CodeOperatorKeyRejected {
 		d["OperatorKeyRejected"] = true
 	}
+	a.markRouteTab(r, inst, d)
 	return p
 }
 
@@ -211,7 +212,12 @@ func (a *App) renderUsers(w http.ResponseWriter, r *http.Request, status int, in
 		f = web.NewForm(nil)
 	}
 	f.Show("name", "display_name", "email")
-	a.renderTab(w, r, status, inst, "users", "tab_users", map[string]any{"Users": userViews(users, nodes), "NodesKnown": err == nil}, f)
+	data := map[string]any{"Users": userViews(users, nodes), "NodesKnown": err == nil}
+	data[nodesKey] = nodes
+	if err != nil {
+		data[nodesKey] = nodesUnknown{}
+	}
+	a.renderTab(w, r, status, inst, "users", "tab_users", data, f)
 }
 
 func (a *App) createUser(w http.ResponseWriter, r *http.Request) {
@@ -340,7 +346,7 @@ func (a *App) renderNodes(w http.ResponseWriter, r *http.Request, status int, in
 				f = web.NewForm(nil)
 			}
 			f.Show("user_id", "auth_id")
-			a.renderTab(w, r, status, inst, "nodes", "tab_nodes", map[string]any{"Nodes": nodeViews(nodes, a.now()), "Users": users}, f)
+			a.renderTab(w, r, status, inst, "nodes", "tab_nodes", map[string]any{"Nodes": nodeViews(nodes, a.now()), "Users": users, nodesKey: nodes}, f)
 			return
 		}
 	}
@@ -384,8 +390,16 @@ func (a *App) node(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// renderNode は端末の詳細を出す。経路の状態（待機など）はほかの端末と比べて決めるので、一覧を読んで探す。
 func (a *App) renderNode(w http.ResponseWriter, r *http.Request, status int, inst *haasapi.Instance, f *web.Form) {
-	n, err := a.Control.Node(r.Context(), inst.ID, actor(r), r.PathValue("nid"))
+	nid := r.PathValue("nid")
+	nodes, err := a.Control.Nodes(r.Context(), inst.ID, actor(r))
+	var n *haasapi.Node
+	if err == nil {
+		if n = find(nodes, func(n haasapi.Node) bool { return n.ID.String() == nid }); n == nil {
+			err = &api.Error{Status: http.StatusNotFound, Code: "not_found"}
+		}
+	}
 	if err != nil {
 		a.loadFailed(w, r, inst, "nodes", "tab_node", err)
 		return
@@ -393,8 +407,10 @@ func (a *App) renderNode(w http.ResponseWriter, r *http.Request, status int, ins
 	if f == nil {
 		f = web.NewForm(nil)
 	}
-	f.Show("new_name", "tags", "routes", "confirm")
-	a.renderTab(w, r, status, inst, "nodes", "tab_node", map[string]any{"Node": nodeViewOf(*n, a.now())}, f)
+	f.Show("new_name", "tags", "confirm")
+	a.renderTab(w, r, status, inst, "nodes", "tab_node", map[string]any{
+		"Node": nodeViewOf(*n, a.now()), "Routes": routesOf(nodes, a.now()).forNode(nid), nodesKey: nodes,
+	}, f)
 }
 
 // nodeAction は端末の 1 つの操作。終わったら端末の画面へ戻る。
@@ -425,20 +441,6 @@ func (a *App) setNodeTags(w http.ResponseWriter, r *http.Request) {
 		tags := checkTags(f)
 		return func(inst *haasapi.Instance) error {
 			return a.Control.SetNodeTags(r.Context(), inst.ID, actor(r), nid, tags)
-		}
-	})
-}
-
-func (a *App) setNodeRoutes(w http.ResponseWriter, r *http.Request) {
-	a.nodeAction(w, r, "routes", "hs_node_routes", func(f *web.Form, nid string) func(*haasapi.Instance) error {
-		routes := []string{}
-		for _, rt := range f.Values["routes"] {
-			if rt = strings.TrimSpace(rt); rt != "" {
-				routes = append(routes, rt)
-			}
-		}
-		return func(inst *haasapi.Instance) error {
-			return a.Control.SetNodeRoutes(r.Context(), inst.ID, actor(r), nid, routes)
 		}
 	})
 }

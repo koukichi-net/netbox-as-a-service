@@ -23,6 +23,8 @@ type App struct {
 	*web.Server
 	Tenant  *haasapi.Tenant
 	Control *haasapi.Control
+	// routeCounts は経路のタブの見出しに出す承認待ちの件数（インスタンスごとに数秒だけ覚える。routes_http.go）。
+	routeCounts routeCountCache
 }
 
 func New(srv *web.Server, tenant *haasapi.Tenant, control *haasapi.Control) *App {
@@ -82,9 +84,11 @@ func (a *App) router() *web.Router {
 	rt.Handle("GET /instances/{id}/nodes/{nid}", a.node)
 	rt.Handle("POST /instances/{id}/nodes/{nid}/rename", a.renameNode)
 	rt.Handle("POST /instances/{id}/nodes/{nid}/tags", a.setNodeTags)
-	rt.Handle("POST /instances/{id}/nodes/{nid}/routes", a.setNodeRoutes)
+	rt.Handle("POST /instances/{id}/nodes/{nid}/routes", a.changeNodeRoutes)
 	rt.Handle("POST /instances/{id}/nodes/{nid}/expire", a.expireNode)
 	rt.Handle("POST /instances/{id}/nodes/{nid}/delete", a.deleteNode)
+	rt.Handle("GET /instances/{id}/routes", a.routes)
+	rt.Handle("POST /instances/{id}/routes/approve-all", a.approveAllRoutes)
 	rt.Handle("GET /instances/{id}/keys", a.keys)
 	rt.Handle("POST /instances/{id}/keys", a.createKey)
 	rt.Handle("GET /instances/{id}/keys/{kid}", a.key)
@@ -212,7 +216,7 @@ func (a *App) instancePage(p *web.Page, inst *haasapi.Instance, tab string, f *w
 
 func (a *App) renderInstance(w http.ResponseWriter, r *http.Request, status int, inst *haasapi.Instance, f *web.Form) {
 	p := a.NewPage(w, r, inst.HeadscaleID, "instances")
-	a.instancePage(p, inst, "overview", f)
+	a.markRouteTab(r, inst, a.instancePage(p, inst, "overview", f))
 	a.Render(w, r, status, "instance", p)
 }
 

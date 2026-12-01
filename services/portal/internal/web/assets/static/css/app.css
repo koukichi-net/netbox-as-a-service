@@ -806,6 +806,50 @@ textarea.code-input { font-size: 13px; line-height: 1.6; tab-size: 2; }
 .confirm-save { margin-top: 20px; padding-top: 20px; border-top: 1px solid var(--line); }
 .confirm-save > * + * { margin-top: 0; }
 
+/* 経路（サブネットルーターと出口ノード）。状態は LED と文字で示し、色だけで分けない */
+.tab-count {
+  display: inline-block; margin-left: 8px; padding: 4px 6px; border-radius: 4px;
+  font-size: 12px; line-height: 1; vertical-align: 1px;
+  color: var(--wait-ink); background: var(--wait-tint); box-shadow: inset 0 0 0 1px var(--wait-line);
+}
+.route-section + .route-section { margin-top: 24px; }
+.panel .table-wrap { box-shadow: none; }
+.panel-head form { flex: none; }
+.panel-title .panel-meta { margin-left: 8px; font-weight: 400; }
+.panel-lead + .table-wrap, .panel-lead + .muted { margin-top: 0; }
+.table-routes td.cell-action { width: 1%; }
+.route-op { display: inline-block; }
+/* 長い状態（承認済み（端末が広告していない））は折り返す。LED は 1 行目にそろえる */
+.table-routes .state { white-space: normal; align-items: flex-start; }
+.table-routes .state > .led { margin-top: 6px; }
+.state-sm { font-size: 12px; line-height: 18px; gap: 6px; color: var(--text-2); }
+.table-routes .state-sm > .led { margin-top: 6px; }
+.state-sm .led { width: 6px; height: 6px; }
+/* 同じ経路を出す端末の行は、境目の線を引かずにひとまとまりに見せる */
+.table-routes tr.is-joined td { border-bottom-color: transparent; }
+.sub-title-first { margin-top: 0; }
+.route-marks { display: flex; flex-wrap: wrap; gap: 4px; width: fit-content; text-decoration: none; }
+.route-mark { font-size: 12px; line-height: 1; padding: 4px 6px; border-radius: 4px; background: var(--raised); color: var(--text-2); }
+.route-mark-wait { color: var(--wait-ink); background: var(--wait-tint); box-shadow: inset 0 0 0 1px var(--wait-line); }
+.route-marks:hover .route-mark { color: var(--text); }
+.route-marks:hover .route-mark-wait { color: var(--wait-ink); text-decoration: underline; text-underline-offset: 3px; }
+/* つなぎ方（折りたたみ） */
+.howto summary {
+  display: flex; align-items: center; gap: 8px; width: fit-content; cursor: pointer;
+  font-size: 16px; font-weight: 500; line-height: 1.5; list-style: none;
+}
+.howto summary::-webkit-details-marker { display: none; }
+.howto summary::before {
+  content: ""; width: 6px; height: 6px; flex: none; margin: 0 4px 0 2px;
+  border-right: 1.5px solid var(--text-3); border-bottom: 1.5px solid var(--text-3);
+  transform: rotate(-45deg); transition: transform 140ms var(--ease);
+}
+.howto[open] summary::before { transform: rotate(45deg); }
+.howto-body { margin-top: 8px; max-width: 760px; }
+.howto-body .sub-title { margin-top: 20px; margin-bottom: 4px; }
+.howto-body .hint + .cmd { margin-top: 6px; }
+.howto-body .cmd + .hint { margin-top: 12px; }
+
 /* 管理者ポータルの製品の切り替え（HaaS を使うときだけ出る） */
 .product-switch {
   display: grid; grid-template-columns: 1fr 1fr; gap: 2px; padding: 2px;

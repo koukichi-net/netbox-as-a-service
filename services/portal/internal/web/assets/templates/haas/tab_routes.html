@@ -1,0 +1,65 @@
+{{define "content"}}{{$i := .Data.Instance}}{{$r := .Data.Routes}}
+{{template "inst-header" .}}
+{{if .Data.Unavailable}}{{template "hs-unavailable" .}}{{else}}
+{{if eq .Form.Name "routes"}}{{template "form-message" .}}{{end}}
+
+{{if $r.Empty}}
+<section class="empty" data-testid="routes-empty">
+  <h2 class="empty-title">まだ経路はありません</h2>
+  <p class="empty-text">端末がサブネットへの経路や出口ノードを広告すると、ここに出ます。承認すると、ほかの端末から使えるようになります。</p>
+</section>
+<section class="panel section-gap">
+  {{template "route-howto" dict "Open" true}}
+</section>
+{{else}}
+
+{{with $r.Pending}}
+<section class="panel panel-warn" data-testid="routes-pending">
+  <div class="panel-head">
+    <h2 class="panel-title">承認待ち <span class="panel-meta mono">{{len .}} 件</span></h2>
+    <form method="post" action="/instances/{{$i.ID}}/routes/approve-all">
+      {{template "csrf" $}}
+      {{range .}}<input type="hidden" name="item" value="{{.Value}}">{{end}}
+      <button type="submit" class="btn btn-primary btn-sm" data-testid="approve-all">すべて承認する</button>
+    </form>
+  </div>
+  <p class="panel-lead">端末が広告していて、まだ承認していない経路と出口ノードです。承認すると、ほかの端末から使えるようになります。</p>
+  <div class="table-wrap table-flat">
+  <table class="table table-stack table-routes">
+    <thead><tr><th scope="col">経路</th><th scope="col">端末</th><th scope="col" class="cell-action"><span class="sr-only">操作</span></th></tr></thead>
+    <tbody>
+    {{range .}}{{$what := printf "%s（%s）" (index .Routes 0) .Node.Name}}{{if .Exit}}{{$what = printf "%s の出口ノード" .Node.Name}}{{end}}
+    <tr data-node="{{.Node.Name}}">
+      <td data-label="経路">{{if .Exit}}<span class="cell-2"><span>出口ノード</span><span class="mono muted">{{join .Routes ", "}}</span></span>{{else}}<span class="mono">{{index .Routes 0}}</span>{{end}}</td>
+      <td data-label="端末">{{template "route-node" dict "I" $i.ID "N" .Node}}</td>
+      <td class="cell-action">{{template "route-op" dict "P" $ "I" $i.ID "N" .Node.ID "Op" "approve" "Routes" .Routes "Back" "routes" "What" $what}}</td>
+    </tr>
+    {{end}}
+    </tbody>
+  </table>
+  </div>
+</section>
+{{end}}
+
+<section class="panel route-section" data-testid="routes-subnets-panel">
+  <h2 class="panel-title">サブネットルーター</h2>
+  <p class="panel-lead">tailnet の外のネットワークへの経路です。同じ経路を複数の端末が広告しているときは、1 台が中継し、ほかは待機します。中継している端末が落ちると、待機している端末に切り替わります。</p>
+  {{if $r.Subnets}}{{template "route-table" dict "P" $ "R" $r "Back" "routes" "Kind" "subnets" "WithNode" true}}
+  {{else}}<p class="muted">サブネットへの経路を広告している端末はありません。</p>{{end}}
+</section>
+
+<section class="panel route-section" data-testid="routes-exits-panel">
+  <h2 class="panel-title">出口ノード</h2>
+  <p class="panel-lead">出口ノードを使う端末は、インターネットへの通信を出口ノード経由で出します。<span class="mono">0.0.0.0/0</span> と <span class="mono">::/0</span> は、まとめて承認し、まとめて取り消します。</p>
+  {{if $r.Exits}}{{template "route-table" dict "P" $ "R" $r "Back" "routes" "Kind" "exits" "WithNode" true}}
+  {{else}}<p class="muted">出口ノードとして広告している端末はありません。</p>{{end}}
+</section>
+
+<section class="panel route-section">
+  {{template "route-howto" dict "Open" false}}
+</section>
+{{end}}
+
+<p class="hint section-gap" data-testid="auto-approvers">決まった経路やタグの端末を自動で承認したいときは、ACL の <span class="mono">autoApprovers</span> に書きます。<a href="/instances/{{$i.ID}}/acl">ACL のタブ</a>で編集できます。</p>
+{{end}}
+{{end}}
