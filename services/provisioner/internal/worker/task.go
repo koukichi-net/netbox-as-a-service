@@ -13,6 +13,8 @@ import (
 	"strings"
 	"time"
 
+	"go.opentelemetry.io/otel/attribute"
+
 	"github.com/koukichi-net/netbox-as-a-service/services/provisioner/internal/clients"
 	"github.com/koukichi-net/netbox-as-a-service/services/provisioner/internal/dockercli"
 	"github.com/koukichi-net/netbox-as-a-service/services/provisioner/internal/joblog"
@@ -63,25 +65,15 @@ func (t *task) provision(ctx context.Context) (clients.Result, error) {
 	}
 
 	// 1. 秘密（初回だけ作る）
-	sec, created, err := t.w.Store.EnsureSecrets(t.id)
-	if err != nil {
-		return clients.Result{}, fmt.Errorf("secrets: %w", err)
+	if err := t.ensureSecrets(ctx); err != nil {
+		return clients.Result{}, err
 	}
-	t.secrets = sec
-	t.rec.AddSecrets(sec.Values()...)
-	if created {
-		t.log.Info("secrets generated")
-	}
-	if t.admin, err = t.w.Store.EnsureAdmin(t.id); err != nil {
-		return clients.Result{}, fmt.Errorf("admin state: %w", err)
-	}
-	t.rec.AddSecrets(t.admin.Password)
 
 	// 2〜3. イメージと網のアドレス（どちらも一度決めたら変えない）
 	if err := t.ensureImage(ctx); err != nil {
 		return clients.Result{}, err
 	}
-	if err := t.ensureSubnet(); err != nil {
+	if err := t.ensureSubnet(ctx); err != nil {
 		return clients.Result{}, err
 	}
 
@@ -117,6 +109,29 @@ func (t *task) provision(ctx context.Context) (clients.Result, error) {
 		t.log.Info("instance_ready already sent")
 	}
 	return t.result(ctx, c), nil
+}
+
+// ensureSecrets は秘密と管理者の初期パスワードを読む（なければ作って STATE_DIR に書く）。
+// 読み書き（書くときは fsync する）を span（secrets.ensure）にする。属性は作ったかどうか（created）だけで、値は載せない
+// （キーに secret を入れない。Collector はキーに secret、token などを含む属性を消す。deploy/otel/config.yaml）。
+func (t *task) ensureSecrets(ctx context.Context) (err error) {
+	_, span := telemetry.StartSpan(ctx, "secrets.ensure")
+	defer func() { telemetry.End(span, err) }()
+	sec, created, err := t.w.Store.EnsureSecrets(t.id)
+	if err != nil {
+		return fmt.Errorf("secrets: %w", err)
+	}
+	span.SetAttributes(attribute.Bool("created", created))
+	t.secrets = sec
+	t.rec.AddSecrets(sec.Values()...)
+	if created {
+		t.log.Info("secrets generated")
+	}
+	if t.admin, err = t.w.Store.EnsureAdmin(t.id); err != nil {
+		return fmt.Errorf("admin state: %w", err)
+	}
+	t.rec.AddSecrets(t.admin.Password)
+	return nil
 }
 
 func (t *task) result(ctx context.Context, c dockercli.Compose) clients.Result {
@@ -184,7 +199,7 @@ func (t *task) reconfigure(ctx context.Context) (clients.Result, error) {
 	if err := t.ensureImage(ctx); err != nil {
 		return clients.Result{}, err
 	}
-	if err := t.ensureSubnet(); err != nil {
+	if err := t.ensureSubnet(ctx); err != nil {
 		return clients.Result{}, err
 	}
 
@@ -333,7 +348,7 @@ func immutableTag(tags []string) string {
 }
 
 // ensureSubnet はテナントの網のアドレスを決める。記録が無く compose ファイルがあるテナントは、網を作り直さないよう割り当てない。
-func (t *task) ensureSubnet() error {
+func (t *task) ensureSubnet(ctx context.Context) error {
 	if rec, err := t.w.Store.LoadNetwork(t.id); err == nil {
 		t.subnet = rec.Subnet
 		return nil
@@ -346,7 +361,10 @@ func (t *task) ensureSubnet() error {
 		t.log.Info("tenant network predates subnet allocation; keeping it as is")
 		return nil
 	}
+	// 割り当て（ほかのジョブとの順番待ちと、全テナントの記録の読み取り）を span にする。初回だけ通る
+	_, span := telemetry.StartSpan(ctx, "subnet.allocate")
 	subnet, err := t.w.Store.AllocateSubnet(t.id, t.w.Cfg.TenantSubnetPool)
+	telemetry.End(span, err)
 	if errors.Is(err, stack.ErrPoolExhausted) {
 		return permanent("no free /28 left in TENANT_SUBNET_POOL %s", t.w.Cfg.TenantSubnetPool)
 	}
@@ -362,9 +380,41 @@ func (t *task) ensureSubnet() error {
 func (t *task) up(ctx context.Context, plugins []string, mcp bool) (_ dockercli.Compose, err error) {
 	ctx, end := stage(ctx, "up")
 	defer end(&err)
+	path, err := t.writeCompose(ctx, plugins, mcp)
+	if err != nil {
+		return dockercli.Compose{}, err
+	}
+	c := t.compose(path)
+
+	baseline := t.restartCounts(ctx, c)
+	t.log.Info("compose up", "plugins", strings.Join(plugins, ","), "mcp", mcp, "image", t.image.Display())
+	joblog.Info(ctx, fmt.Sprintf("docker compose up（プラグイン [%s]、mcp=%t、イメージ %s）", strings.Join(plugins, ","), mcp, t.image.Display()))
+	t.logsSince = time.Now()
+	uctx, cancel := context.WithTimeout(ctx, upTimeout)
+	err = c.Up(composeOutput(uctx))
+	cancel()
+	if err != nil {
+		return c, t.withLogs(ctx, c, fmt.Errorf("compose up: %w", err))
+	}
+	wctx, cancel := context.WithTimeout(ctx, t.w.Cfg.HealthTimeout)
+	err = t.waitHealthy(wctx, c, baseline, mcp)
+	cancel()
+	if err != nil {
+		return c, t.withLogs(ctx, c, err)
+	}
+	if err := t.verifyPlugins(ctx, c, plugins); err != nil {
+		return c, err
+	}
+	return c, nil
+}
+
+// writeCompose は compose を描画して（span は compose.render）、env ファイルと一緒に STATE_DIR に書き（span は state.write。
+// fsync する）、compose ファイルのパスを返す。
+func (t *task) writeCompose(ctx context.Context, plugins []string, mcp bool) (string, error) {
 	cfg := t.w.Cfg
 	fqdn := cfg.FQDN(t.id)
-	data, err := stack.NewComposeData(stack.Params{
+	_, span := telemetry.StartSpan(ctx, "compose.render", attribute.Int("plugin.count", len(plugins)), attribute.Bool("mcp.enabled", mcp))
+	body, err := renderCompose(stack.Params{
 		NetboxID:        t.id,
 		FQDN:            fqdn,
 		PublicURL:       cfg.PublicURL(fqdn),
@@ -381,39 +431,26 @@ func (t *task) up(ctx context.Context, plugins []string, mcp bool) (_ dockercli.
 		MCP:             cfg.Limits.MCP,
 		MCPTrustedProxy: cfg.TraefikTenantEdgeIP,
 	})
+	telemetry.End(span, err)
 	if err != nil {
-		return dockercli.Compose{}, permanent("render compose: %v", err)
+		return "", permanent("render compose: %v", err)
 	}
-	body, err := stack.RenderCompose(data)
+	envFiles := stack.EnvFiles(t.secrets)
+	_, span = telemetry.StartSpan(ctx, "state.write", attribute.Int("file.count", len(envFiles)+1))
+	path, err := t.w.Store.WriteStack(t.id, body, envFiles)
+	telemetry.End(span, err)
 	if err != nil {
-		return dockercli.Compose{}, permanent("render compose: %v", err)
+		return "", fmt.Errorf("write compose: %w", err)
 	}
-	path, err := t.w.Store.WriteStack(t.id, body, stack.EnvFiles(t.secrets))
-	if err != nil {
-		return dockercli.Compose{}, fmt.Errorf("write compose: %w", err)
-	}
-	c := t.compose(path)
+	return path, nil
+}
 
-	baseline := t.restartCounts(ctx, c)
-	t.log.Info("compose up", "plugins", strings.Join(plugins, ","), "mcp", mcp, "image", t.image.Display())
-	joblog.Info(ctx, fmt.Sprintf("docker compose up（プラグイン [%s]、mcp=%t、イメージ %s）", strings.Join(plugins, ","), mcp, t.image.Display()))
-	t.logsSince = time.Now()
-	uctx, cancel := context.WithTimeout(ctx, upTimeout)
-	err = c.Up(composeOutput(uctx))
-	cancel()
+func renderCompose(p stack.Params) ([]byte, error) {
+	data, err := stack.NewComposeData(p)
 	if err != nil {
-		return c, t.withLogs(ctx, c, fmt.Errorf("compose up: %w", err))
+		return nil, err
 	}
-	wctx, cancel := context.WithTimeout(ctx, cfg.HealthTimeout)
-	err = t.waitHealthy(wctx, c, baseline, mcp)
-	cancel()
-	if err != nil {
-		return c, t.withLogs(ctx, c, err)
-	}
-	if err := t.verifyPlugins(ctx, c, plugins); err != nil {
-		return c, err
-	}
-	return c, nil
+	return stack.RenderCompose(data)
 }
 
 // withLogs はエラー文に、失敗したサービスのログの末尾を付ける（どのサービスか分からなければ netbox）。
@@ -708,8 +745,27 @@ func (t *task) route(ctx context.Context, mcp bool) (err error) {
 	defer end(&err)
 	cfg := t.w.Cfg
 	fqdn := cfg.FQDN(t.id)
+	if err := t.writeTraefik(ctx, mcp); err != nil {
+		return err
+	}
+	if t.w.Probe == nil {
+		return nil
+	}
+	pctx, cancel := context.WithTimeout(ctx, cfg.ProbeTimeout)
+	defer cancel()
+	if err := t.w.Probe(pctx, fqdn, mcp); err != nil {
+		return fmt.Errorf("probe via traefik: %w", err)
+	}
+	return nil
+}
+
+// writeTraefik は Traefik の動的設定を描画して置く（fsync する）。全体を span（traefik.render）にする。
+func (t *task) writeTraefik(ctx context.Context, mcp bool) (err error) {
+	_, span := telemetry.StartSpan(ctx, "traefik.render", attribute.Bool("mcp.enabled", mcp))
+	defer func() { telemetry.End(span, err) }()
+	cfg := t.w.Cfg
 	data, err := stack.NewTraefikData(stack.TraefikParams{
-		NetboxID: t.id, FQDN: fqdn, Entrypoint: cfg.TraefikEntrypoint, TLS: cfg.TraefikTLS, MCPEnabled: mcp,
+		NetboxID: t.id, FQDN: cfg.FQDN(t.id), Entrypoint: cfg.TraefikEntrypoint, TLS: cfg.TraefikTLS, MCPEnabled: mcp,
 	})
 	if err != nil {
 		return permanent("render traefik: %v", err)
@@ -720,14 +776,6 @@ func (t *task) route(ctx context.Context, mcp bool) (err error) {
 	}
 	if err := stack.WriteTraefik(cfg.TraefikDynamicDir, t.id, body); err != nil {
 		return fmt.Errorf("write traefik config: %w", err)
-	}
-	if t.w.Probe == nil {
-		return nil
-	}
-	pctx, cancel := context.WithTimeout(ctx, cfg.ProbeTimeout)
-	defer cancel()
-	if err := t.w.Probe(pctx, fqdn, mcp); err != nil {
-		return fmt.Errorf("probe via traefik: %w", err)
 	}
 	return nil
 }

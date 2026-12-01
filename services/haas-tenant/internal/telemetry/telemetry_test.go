@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -173,11 +174,26 @@ func TestEndToEndNoForbiddenData(t *testing.T) {
 		resp.Body.Close()
 	}
 
+	// DB の span：SQL の本文（値を直書きしたもの）、引数、エラーの本文は載らない
+	okDB := sql.OpenDB(WrapConnector(&fakeConnector{skip: true}))
+	defer okDB.Close()
+	badDB := sql.OpenDB(WrapConnector(&fakeConnector{err: errors.New("Error 1062 (23000): Duplicate entry '" + secretEmail + "' for key " + secretToken)}))
+	defer badDB.Close()
+	dbCalls := func(r *http.Request) {
+		if _, err := okDB.ExecContext(r.Context(), "UPDATE users SET note = '"+secretQuery+"' WHERE email = ? AND token = ?", secretEmail, secretToken); err != nil {
+			t.Error(err)
+		}
+		if _, err := badDB.ExecContext(r.Context(), "INSERT INTO sessions (email, token) VALUES (?, ?)", secretEmail, secretToken); err == nil {
+			t.Error("エラーにならない")
+		}
+	}
+
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { call(r, "/from-health") })
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { call(r, "/from-health"); dbCalls(r) })
 	mux.HandleFunc("GET /v1/instances/{id}/status", func(w http.ResponseWriter, r *http.Request) { call(r, "/from-poll") })
 	mux.HandleFunc("POST /v1/instances/{id}", func(w http.ResponseWriter, r *http.Request) {
 		call(r, "/from-op")
+		dbCalls(r)
 		log.InfoContext(r.Context(), "INFO は送らない", "detail", "info-only-marker")
 		log.WarnContext(r.Context(), "警告 "+secretEmail+" http://x.example/p?"+secretQuery,
 			"email", secretEmail, "remote", secretIP, "instance_id", r.PathValue("id"), "err", errors.New("failed for "+secretEmail))
@@ -235,10 +251,20 @@ func TestEndToEndNoForbiddenData(t *testing.T) {
 			}
 		}
 	}
-	for _, want := range []string{"POST /v1/instances/{id}", "naas-test", "service.namespace", "GET down"} {
+	for _, want := range []string{"POST /v1/instances/{id}", "naas-test", "service.namespace", "GET down",
+		"UPDATE users", "INSERT sessions", "db.collection.name", "mysql_1062"} {
 		if !strings.Contains(traces, want) {
 			t.Errorf("traces に %q がない", want)
 		}
+	}
+	for _, bad := range []string{"SET note", "email = ?", "VALUES", "Duplicate entry"} {
+		if strings.Contains(traces, bad) {
+			t.Errorf("traces に SQL の本文かエラーの本文 %q が入っている", bad)
+		}
+	}
+	// span を作らない要求（ヘルスチェック）の中の問い合わせにも span を作らない
+	if n := strings.Count(traces, "UPDATE users"); n != 1 {
+		t.Errorf("UPDATE users の span が %d 個", n)
 	}
 	for _, bad := range []string{"/healthz", "/status", "GET /no/such"} {
 		if strings.Contains(traces, bad) {
@@ -505,15 +531,87 @@ func TestScrubAttrs(t *testing.T) {
 		attribute.String("exception.message", secretEmail),
 		attribute.String("note", "to "+secretEmail),
 		attribute.String("instance.id", "demo"),
+		// DB の span：SQL の本文は落とし、DB の span が付ける属性はそのまま残す
+		attribute.String("db.query.text", "SELECT * FROM users WHERE email = '"+secretEmail+"'"),
+		attribute.String("db.statement", "SELECT 1"),
+		attribute.String("db.system.name", "mysql"),
+		attribute.String("db.operation.name", "SELECT"),
+		attribute.String("db.collection.name", "users"),
+		attribute.String("db.namespace", "naas"),
+		attribute.String("peer.service", "mysql"),
 	}
 	out := scrubAttrs(in)
 	got := map[string]string{}
 	for _, kv := range out {
 		got[string(kv.Key)] = kv.Value.Emit()
 	}
-	if len(got) != 3 || got["url.full"] != "https://tenant:8080" || got["instance.id"] != "demo" ||
-		got["note"] != "to [REDACTED_EMAIL]" {
+	if len(got) != 8 || got["url.full"] != "https://tenant:8080" || got["instance.id"] != "demo" ||
+		got["note"] != "to [REDACTED_EMAIL]" || got["db.collection.name"] != "users" || got["db.namespace"] != "naas" ||
+		got["db.operation.name"] != "SELECT" || got["db.system.name"] != "mysql" || got["peer.service"] != "mysql" {
 		t.Errorf("scrubAttrs: %v", got)
+	}
+}
+
+// DB の span に付ける属性は、決めた名前だけ（SQL の本文、引数、エラーの本文の入る属性を作らない）。
+// 送り口（scrubExporter）を通したあとも同じ。
+func TestDBSpanAttributesAllowlist(t *testing.T) {
+	m := setupInMemory(t)
+	ok := sql.OpenDB(WrapConnectorNamespace(&fakeConnector{skip: true}, "naas"))
+	defer ok.Close()
+	bad := sql.OpenDB(WrapConnectorNamespace(&fakeConnector{err: errors.New("Error 1406 (22001): Data too long '" + secretEmail + "'")}, "naas"))
+	defer bad.Close()
+	ctx, root := StartRoot(context.Background(), "req")
+	if _, err := ok.ExecContext(ctx, "UPDATE users SET email = ? WHERE id = ?", secretEmail, secretToken); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = bad.ExecContext(ctx, "INSERT INTO users (email) VALUES ('"+secretEmail+"')")
+	var n int
+	if err := ok.QueryRowContext(ctx, "SELECT COUNT(*) FROM users WHERE email = ?", secretEmail).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := ok.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	End(root, nil)
+	m.flush(t)
+	exp := tracetest.NewInMemoryExporter()
+	if err := (scrubExporter{exp}).ExportSpans(context.Background(), m.spans.GetSpans().Snapshots()); err != nil {
+		t.Fatal(err)
+	}
+	allowed := map[string]bool{
+		"db.system.name": true, "db.operation.name": true, "db.collection.name": true, "db.namespace": true,
+		"peer.service": true, "error.type": true, "db.transaction.outcome": true, "db.response.returned_rows": true,
+	}
+	n = 0
+	for _, s := range exp.GetSpans() {
+		if s.Name == "req" {
+			continue
+		}
+		n++
+		for _, kv := range s.Attributes {
+			if !allowed[string(kv.Key)] {
+				t.Errorf("%q に決めていない属性 %s", s.Name, kv.Key)
+			}
+			for _, b := range []string{secretEmail, secretToken, "SET email", "VALUES", "Data too long"} {
+				if strings.Contains(kv.Value.Emit(), b) {
+					t.Errorf("%q の %s に %q", s.Name, kv.Key, b)
+				}
+			}
+		}
+		if len(s.Events) != 0 || s.Status.Description != "" {
+			t.Errorf("%q にイベントか状態の説明がある: %v %q", s.Name, s.Events, s.Status.Description)
+		}
+		if attr(s.Attributes, "db.namespace") != "naas" {
+			t.Errorf("%q に db.namespace がない", s.Name)
+		}
+	}
+	// db.connect 2 回（接続 2 本）、UPDATE、INSERT、SELECT、db.tx
+	if n != 6 {
+		t.Errorf("DB の span の数 %d", n)
 	}
 }
 
@@ -676,27 +774,119 @@ func TestSQLHelpers(t *testing.T) {
 }
 
 // fakeConnector は試験用の database/sql のドライバー。
+// skip が真なら、接続の ExecContext と QueryContext は driver.ErrSkip を返す（引数つきの問い合わせを
+// database/sql が Prepare → 実行で流し直す、本物の MySQL のドライバーと同じ道を通す）。
 type fakeConnector struct {
-	delay time.Duration
-	err   error
+	delay        time.Duration // 問い合わせ 1 回の時間
+	prepareDelay time.Duration
+	err          error // 問い合わせのエラー
+	prepareErr   error
+	connectErr   error
+	skip         bool
+	rows         int           // Query が返す行の数（0 なら 1 行）
+	rowDelay     time.Duration // 1 行を読む時間
+	badConn      atomic.Int32  // この回数だけ、次の問い合わせを driver.ErrBadConn で失敗させる
 }
 
-func (c *fakeConnector) Connect(context.Context) (driver.Conn, error) { return &fakeConn{c: c}, nil }
-func (c *fakeConnector) Driver() driver.Driver                        { return nil }
+func (c *fakeConnector) Connect(context.Context) (driver.Conn, error) {
+	if c.connectErr != nil {
+		return nil, c.connectErr
+	}
+	return &fakeConn{c: c}, nil
+}
+func (c *fakeConnector) Driver() driver.Driver { return nil }
 
 type fakeConn struct{ c *fakeConnector }
 
-func (c *fakeConn) Prepare(string) (driver.Stmt, error) { return nil, errors.New("not supported") }
-func (c *fakeConn) Close() error                        { return nil }
-func (c *fakeConn) Begin() (driver.Tx, error)           { return nil, errors.New("not supported") }
+func (c *fakeConn) Prepare(string) (driver.Stmt, error) {
+	time.Sleep(c.c.prepareDelay)
+	if c.c.prepareErr != nil {
+		return nil, c.c.prepareErr
+	}
+	return &fakeStmt{c: c.c}, nil
+}
+func (c *fakeConn) Close() error              { return nil }
+func (c *fakeConn) Begin() (driver.Tx, error) { return fakeTx{}, nil }
 func (c *fakeConn) ExecContext(ctx context.Context, q string, args []driver.NamedValue) (driver.Result, error) {
-	time.Sleep(c.c.delay)
-	if c.c.err != nil {
-		return nil, c.c.err
+	if c.c.skip {
+		return nil, driver.ErrSkip
+	}
+	return c.c.exec()
+}
+func (c *fakeConn) QueryContext(ctx context.Context, q string, args []driver.NamedValue) (driver.Rows, error) {
+	if c.c.skip {
+		return nil, driver.ErrSkip
+	}
+	return c.c.query()
+}
+
+func (c *fakeConnector) exec() (driver.Result, error) {
+	time.Sleep(c.delay)
+	if c.takeBadConn() {
+		return nil, driver.ErrBadConn
+	}
+	if c.err != nil {
+		return nil, c.err
 	}
 	return driver.RowsAffected(1), nil
 }
 
+func (c *fakeConnector) query() (driver.Rows, error) {
+	time.Sleep(c.delay)
+	if c.takeBadConn() {
+		return nil, driver.ErrBadConn
+	}
+	if c.err != nil {
+		return nil, c.err
+	}
+	return &fakeRows{n: max(c.rows, 1), delay: c.rowDelay}, nil
+}
+
+func (c *fakeConnector) takeBadConn() bool {
+	for {
+		n := c.badConn.Load()
+		if n <= 0 {
+			return false
+		}
+		if c.badConn.CompareAndSwap(n, n-1) {
+			return true
+		}
+	}
+}
+
+type fakeStmt struct{ c *fakeConnector }
+
+func (s *fakeStmt) Close() error                               { return nil }
+func (s *fakeStmt) NumInput() int                              { return -1 }
+func (s *fakeStmt) Exec([]driver.Value) (driver.Result, error) { return s.c.exec() }
+func (s *fakeStmt) Query([]driver.Value) (driver.Rows, error)  { return s.c.query() }
+
+type fakeTx struct{}
+
+func (fakeTx) Commit() error   { return nil }
+func (fakeTx) Rollback() error { return nil }
+
+// fakeRows は 1 列 n 行（値 1）を返す。1 行ごとに delay だけかかる。拡張のインターフェースは持たない。
+type fakeRows struct {
+	n, i   int
+	delay  time.Duration
+	closed bool
+}
+
+func (r *fakeRows) Columns() []string { return []string{"n"} }
+func (r *fakeRows) Close() error      { r.closed = true; return nil }
+func (r *fakeRows) Next(dest []driver.Value) error {
+	if r.i >= r.n {
+		return io.EOF
+	}
+	time.Sleep(r.delay)
+	r.i++
+	dest[0] = int64(1)
+	return nil
+}
+
+// 遅い問い合わせとエラーは、これまでどおり ctx の span（根の span）のイベントにする。
+// 問い合わせごとの span もでき、エラーの span は状態が Error で、error.type に番号だけが載る。
 func TestDBEvents(t *testing.T) {
 	m := setupInMemory(t)
 	old := slowQuery
@@ -724,11 +914,13 @@ func TestDBEvents(t *testing.T) {
 	End(span, nil)
 
 	spans := m.flush(t)
-	if len(spans) != 1 {
-		t.Fatalf("問い合わせごとに span を作った: %d", len(spans))
+	// 根の span と、db.connect、問い合わせ 3 回
+	if len(spans) != 5 {
+		t.Fatalf("span の数 %d", len(spans))
 	}
-	evs := spans[0].Events
-	if len(evs) != 2 || evs[0].Name != "db.slow_query" || evs[1].Name != "db.error" {
+	root := spans[len(spans)-1]
+	evs := root.Events
+	if root.Name != "req" || len(evs) != 2 || evs[0].Name != "db.slow_query" || evs[1].Name != "db.error" {
 		t.Fatalf("イベント: %+v", evs)
 	}
 	if attr(evs[1].Attributes, "error.type") != "mysql_1062" || attr(evs[0].Attributes, "db.operation.name") != "INSERT" {
@@ -740,6 +932,20 @@ func TestDBEvents(t *testing.T) {
 				t.Errorf("SQL の本文か値が入っている: %s=%s", kv.Key, v)
 			}
 		}
+	}
+	if spans[0].Name != "db.connect" {
+		t.Errorf("最初の span %q", spans[0].Name)
+	}
+	for i, s := range spans[1:4] {
+		if s.Name != "INSERT users" || s.Parent.SpanID() != root.SpanContext.SpanID() {
+			t.Errorf("%d: %q（親 %v）", i, s.Name, s.Parent.SpanID())
+		}
+	}
+	if s := spans[3]; s.Status.Code.String() != "Error" || attr(s.Attributes, "error.type") != "mysql_1062" || s.Status.Description != "" {
+		t.Errorf("エラーの span: %v %v", s.Status, s.Attributes)
+	}
+	if spans[1].Status.Code.String() == "Error" || attr(spans[1].Attributes, "error.type") != "" {
+		t.Errorf("成功の span: %v %v", spans[1].Status, spans[1].Attributes)
 	}
 }
 
@@ -1047,7 +1253,9 @@ func TestRequestsNotDelayedWhenCollectorUnreachable(t *testing.T) {
 				resp.Body.Close()
 				worst = max(worst, time.Since(start))
 			}
-			if worst > 300*time.Millisecond {
+			// 送信に待たされるなら、接続の上限（5 秒）か送信の上限（exportTimeout の 10 秒）まで待つ。
+			// 全モジュールを並べて流すと負荷で数百ミリ秒かかることがあるので、しきい値は 1 秒にする
+			if worst > time.Second {
 				t.Errorf("要求が待たされた: 最大 %v", worst)
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)

@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"embed"
 	"encoding/hex"
@@ -14,7 +15,10 @@ import (
 	"strings"
 	"time"
 
+	"go.opentelemetry.io/otel/attribute"
+
 	"github.com/koukichi-net/netbox-as-a-service/services/auth/internal/store"
+	"github.com/koukichi-net/netbox-as-a-service/services/auth/internal/telemetry"
 )
 
 //go:embed assets/static assets/templates/*.html
@@ -198,14 +202,16 @@ type Page struct {
 	Client *Client
 	// Homes はログイン中の人に出す、サービスの入口へのリンク
 	Homes []Link
-	Form   *Form
-	Data   any
+	Form  *Form
+	Data  any
 	// formAction は CSP の form-action に足すオリジン（'self' のほか）。認可要求やログアウトの戻り先など、
 	// この画面のフォームを送ったあとに転送される先のオリジンだけを入れる
 	formAction []string
 }
 
-func (u *ui) render(w http.ResponseWriter, status int, name string, p *Page) error {
+// render は画面 name を描画して書き出す。テンプレートの実行を span（template.render）にする
+// （属性は画面の名前だけ。name はコードに書いた固定の名前）。
+func (u *ui) render(ctx context.Context, w http.ResponseWriter, status int, name string, p *Page) error {
 	t, ok := u.pages[name]
 	if !ok {
 		return fmt.Errorf("template %s が見つかりません", name)
@@ -215,7 +221,10 @@ func (u *ui) render(w http.ResponseWriter, status int, name string, p *Page) err
 		p.Form = NewForm()
 	}
 	var buf bytes.Buffer
-	if err := t.ExecuteTemplate(&buf, "layout", p); err != nil {
+	_, span := telemetry.StartSpan(ctx, "template.render", attribute.String("template.name", name))
+	err := t.ExecuteTemplate(&buf, "layout", p)
+	telemetry.End(span, err)
+	if err != nil {
 		return fmt.Errorf("template %s: %w", name, err)
 	}
 	h := w.Header()

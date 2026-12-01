@@ -84,8 +84,9 @@ func Open(dsn string) (*sql.DB, error) {
 	if err != nil {
 		return nil, err
 	}
-	// 遅い問い合わせとエラーを span のイベントにする（OpenTelemetry が無効なら connector のまま）
-	db := sql.OpenDB(telemetry.WrapConnector(connector))
+	// 問い合わせごとに client span（「操作 表」、db.namespace は DB 名）を作り、遅い問い合わせとエラーは親の span の
+	// イベントにもする（記録中の span の下だけ。docs/otel-design.md 3.2。OpenTelemetry が無効なら connector のまま）
+	db := sql.OpenDB(telemetry.WrapConnectorNamespace(connector, cfg.DBName))
 	db.SetMaxOpenConns(20)
 	db.SetMaxIdleConns(10)
 	db.SetConnMaxLifetime(30 * time.Minute)

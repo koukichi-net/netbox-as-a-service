@@ -131,9 +131,10 @@ processors:
             - 'span.kind == SPAN_KIND_SERVER and span.status.code == STATUS_CODE_ERROR'
             - 'span.kind == SPAN_KIND_SERVER and span.attributes["http.response.status_code"] >= 500'
             - 'span.attributes["job.kind"] != nil and span.status.code == STATUS_CODE_ERROR'
+      # 遅いトレース（最初の span の開始から最後の span の終了まで 500ms 超）。ボトルネックを見るためのしきい値
       - name: slow
         type: latency
-        latency: { threshold_ms: 2000 }
+        latency: { threshold_ms: 500 }
       # 構築ジョブ。判定は最初の span が届いてから 10 秒後なので、job.kind はジョブの全部の span に付ける（docs/otel-design.md 3.2）
       - name: jobs
         type: ottl_condition

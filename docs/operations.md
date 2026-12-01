@@ -468,7 +468,7 @@ NaaS と HaaS の Go のサービス 10 個のトレース、メトリクス、�
 | Traefik | `platform/compose.otel.yaml` を重ねたときだけ、60 秒ごとに送る。Collector で残すのは、入口ごとの要求数（状態コードは 2xx〜5xx の組。`0xx` は応答を返す前に切れた接続）、入口ごとの処理時間、開いている接続の数、設定の再読み込み、証明書の期限だけ（ヘルスチェック用の入口 `ping` は除く） |
 | ホスト | `/proc` のうち使うファイルだけを読み取り専用で Collector に見せる。CPU（user、system、idle、wait、steal）、メモリ（used、free、cached、buffered）、ロードアベレージ、`/` の使用量、実機のディスクの入出力と回数と使用時間、実機のネットワークの入出力とエラー。docker.sock は渡さない |
 | 設定の反映 | `deploy/otel/*.yaml` はバインドマウントで、Collector は起動のときにだけ読む。Makefile が設定の cksum を Collector のラベル（`io.naas.otel-config`）に入れるので、設定が変わると `make prod-up` / `make dev-up` で Collector だけが作り直される（変わらなければ作り直さない） |
-| 設定の項目 | `prod.env` の `OTEL_ENABLED`（既定 false）、`OTEL_TRACE_SAMPLE_PERCENT`（エラー・2 秒より遅い・構築ジョブのどれでもないトレースを残す割合。既定 5） |
+| 設定の項目 | `prod.env` の `OTEL_ENABLED`（既定 false）、`OTEL_TRACE_SAMPLE_PERCENT`（エラー・500ms より遅い・構築ジョブのどれでもないトレースを残す割合。既定 5） |
 
 - Collector が止まっていても、サービスの動作には影響しない（送信は非同期）
 - ファイアウォール（`deploy/firewall.sh`）は変えていない。`otel-egress` は 198.18.0.0/15 の中なので、いまの規則でテナントからは届かない。有効にするときに `firewall.sh` の入れ直しは要らない
@@ -575,7 +575,7 @@ deploy/otel/measure.sh estimate <1 の 10 分のバイト> <2 のバイト> <1 �
 |---|---|---|
 | メトリクス（何もしなくても出るもの） | 2.39GB | 系列 163。1 分ごとに送る |
 | メトリクス（利用で増えるもの） | 0.23GB | 要求のあったルートと状態コードの組だけが増える（E2E 中は系列 455） |
-| トレース | 0.19GB | 1 回の E2E で 99〜104 本残った（エラー、2 秒より遅い、構築ジョブ、残りの 5%） |
+| トレース | 0.19GB | 1 回の E2E で 99〜104 本残った（エラー、2 秒より遅い、構築ジョブ、残りの 5%。測ったときは遅いとみなすしきい値が 2 秒で、DB の問い合わせの span も無かった。いまの見込みは設計の 8 章） |
 | ログ（WARN 以上） | 0.01GB 未満 | 1 回の E2E で 6〜8 件 |
 
 サービスごとの内訳：
@@ -614,6 +614,7 @@ Alert policy「NaaS / HaaS 本番」に、次の条件を作ってある。通�
 | 失敗の状態のインスタンスがある（NaaS、HaaS で 1 つずつ） | 1 つ以上が 5 分続く | |
 | ディスクの使用率が高い（`/`） | 85% を超えて 15 分 | 75% を超えて 15 分 |
 | 証明書の期限が近い | 残り 14 日未満 | |
+| 承認待ちの申請がある（NaaS、HaaS で 1 つずつ） | 承認待ちが 1 件以上。承認か却下をすると閉じる | |
 
 - 取り込み量の条件は `FROM NrMTDConsumption SELECT latest(GigabytesIngested) WHERE productLine = 'DataPlatform'`。この値は 1 時間に 1 回しか更新されないので、集計の方法は「Event timer」にしてある。無料枠は月 100GB。
 - サービスを足したり減らしたりしたら、「サービスからデータが届かない」のしきい値（12）を直す。

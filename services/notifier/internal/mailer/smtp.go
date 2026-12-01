@@ -49,7 +49,10 @@ func Send(ctx context.Context, cfg SMTPConfig, from, to string, msg []byte) (err
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	d := net.Dialer{}
+	// 名前の解決と TCP の接続を span にする（宛先のホスト名やアドレスは載せない）
+	_, dspan := telemetry.StartSpan(ctx, "smtp.connect")
 	conn, err := d.DialContext(ctx, "tcp", addr)
+	telemetry.End(dspan, err)
 	if err != nil {
 		return fmt.Errorf("SMTP に接続できません: %w", err)
 	}
@@ -75,7 +78,11 @@ func Send(ctx context.Context, cfg SMTPConfig, from, to string, msg []byte) (err
 				// 内部網の中継先は自己署名の証明書が普通なので、Postfix の "may" と同じく検証しない
 				tc.InsecureSkipVerify = true
 			}
-			if err := c.StartTLS(tc); err != nil {
+			// TLS の握手（鍵の交換と、verify なら証明書の検証）を span にする
+			_, tspan := telemetry.StartSpan(ctx, "smtp.starttls", attribute.String("smtp.tls_mode", cfg.TLS))
+			err := c.StartTLS(tc)
+			telemetry.End(tspan, err)
+			if err != nil {
 				return classify("STARTTLS", err)
 			}
 		} else if cfg.TLS == "verify" {

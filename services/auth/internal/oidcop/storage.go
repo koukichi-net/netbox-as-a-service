@@ -18,6 +18,7 @@ import (
 
 	"github.com/koukichi-net/netbox-as-a-service/services/auth/internal/clients"
 	"github.com/koukichi-net/netbox-as-a-service/services/auth/internal/store"
+	"github.com/koukichi-net/netbox-as-a-service/services/auth/internal/telemetry"
 )
 
 const (
@@ -156,7 +157,16 @@ func (s *Storage) AuthRequestByID(ctx context.Context, id string) (op.AuthReques
 
 func codeHash(code string) [32]byte { return sha256.Sum256([]byte(code)) }
 
-func (s *Storage) AuthRequestByCode(ctx context.Context, code string) (op.AuthRequest, error) {
+// AuthRequestByCode はトークンの交換で、認可コードを使い済みにして認可リクエストを取り出す（span は oidc.code.exchange）。
+func (s *Storage) AuthRequestByCode(ctx context.Context, code string) (_ op.AuthRequest, err error) {
+	ctx, span := telemetry.StartSpan(ctx, "oidc.code.exchange")
+	defer func() {
+		if errors.Is(err, store.ErrNotFound) {
+			telemetry.End(span, nil) // 使えないコード（期限切れ、使用済み）は呼び出し元が扱う結果
+			return
+		}
+		telemetry.End(span, err)
+	}()
 	a, err := s.st.ConsumeAuthCode(ctx, codeHash(code), s.nowUTC())
 	if err != nil {
 		return nil, err
@@ -174,7 +184,18 @@ func (s *Storage) DeleteAuthRequest(ctx context.Context, id string) error {
 
 // ---- トークン ----
 
-func (s *Storage) CreateAccessToken(ctx context.Context, req op.TokenRequest) (string, time.Time, error) {
+// CreateAccessToken はアクセストークンの行を作る（span は oidc.access_token.create）。
+// 利用側に返す OIDC のエラー（交換までの間にログアウトされた、未登録のクライアントなど）は span のエラーにしない。
+func (s *Storage) CreateAccessToken(ctx context.Context, req op.TokenRequest) (_ string, _ time.Time, err error) {
+	ctx, span := telemetry.StartSpan(ctx, "oidc.access_token.create")
+	defer func() {
+		var oe *oidc.Error
+		if errors.As(err, &oe) {
+			telemetry.End(span, nil)
+			return
+		}
+		telemetry.End(span, err)
+	}()
 	ar, ok := req.(*AuthRequest)
 	if !ok {
 		return "", time.Time{}, oidc.ErrUnsupportedGrantType()
@@ -231,7 +252,15 @@ func (s *Storage) GetRefreshTokenInfo(context.Context, string, string) (string, 
 
 // ---- 鍵 ----
 
-func (s *Storage) SigningKey(context.Context) (op.SigningKey, error) { return s.keys.Signing(), nil }
+// SigningKey は署名に使う鍵を返す。計装が有効なときは、署名の計算を ctx の span の子（token.sign）にする鍵を返す
+// （ライブラリは ID トークンを作るたびにこれを呼ぶ）。無効のときは鍵をそのまま返す。
+func (s *Storage) SigningKey(ctx context.Context) (op.SigningKey, error) {
+	k := s.keys.Signing()
+	if !telemetry.Enabled() {
+		return k, nil
+	}
+	return tracedSigningKey(ctx, k), nil
+}
 func (s *Storage) SignatureAlgorithms(context.Context) ([]jose.SignatureAlgorithm, error) {
 	return []jose.SignatureAlgorithm{jose.RS256}, nil
 }
@@ -287,7 +316,10 @@ func (s *Storage) SetUserinfoFromScopes(context.Context, *oidc.UserInfo, string,
 	return nil
 }
 
-func (s *Storage) SetUserinfoFromRequest(ctx context.Context, info *oidc.UserInfo, req op.IDTokenRequest, scopes []string) error {
+// SetUserinfoFromRequest は ID トークンに入れるクレームを詰める（span は oidc.claims）。
+func (s *Storage) SetUserinfoFromRequest(ctx context.Context, info *oidc.UserInfo, req op.IDTokenRequest, scopes []string) (err error) {
+	ctx, span := telemetry.StartSpan(ctx, "oidc.claims")
+	defer func() { telemetry.End(span, err) }()
 	u, err := s.st.GetUserDetail(ctx, req.GetSubject())
 	if err != nil {
 		return err
@@ -300,7 +332,19 @@ func (s *Storage) SetUserinfoFromRequest(ctx context.Context, info *oidc.UserInf
 var ErrTokenInactive = errors.New("access token is not active")
 
 // ActiveToken はアクセストークンが使えるかを確かめ、持ち主（グループ付き）を返す。DB への問い合わせは 2 回。
+// span は oidc.access_token.verify。失効・期限切れ（ErrTokenInactive）は呼び出し元が扱う結果なのでエラーにしない。
 func (s *Storage) ActiveToken(ctx context.Context, tokenID, subject string) (store.AccessToken, store.User, error) {
+	ctx, span := telemetry.StartSpan(ctx, "oidc.access_token.verify")
+	t, u, err := s.activeToken(ctx, tokenID, subject)
+	if errors.Is(err, ErrTokenInactive) {
+		telemetry.End(span, nil)
+	} else {
+		telemetry.End(span, err)
+	}
+	return t, u, err
+}
+
+func (s *Storage) activeToken(ctx context.Context, tokenID, subject string) (store.AccessToken, store.User, error) {
 	t, u, err := s.st.GetActiveAccessToken(ctx, tokenID, subject, s.nowUTC())
 	if errors.Is(err, store.ErrNotFound) {
 		return t, u, ErrTokenInactive

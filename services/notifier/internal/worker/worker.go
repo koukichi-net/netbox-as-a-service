@@ -106,7 +106,7 @@ func (w *Worker) ProcessOne(ctx context.Context) (bool, error) {
 	}()
 	log := w.Log.With("id", m.ID, "template", m.Template, "attempt", m.Attempts)
 
-	raw, buildErr := w.build(m)
+	raw, buildErr := w.build(ctx, m)
 	var sendErr error
 	if buildErr != nil {
 		sendErr = &mailer.PermanentError{Err: buildErr}
@@ -150,11 +150,14 @@ func (w *Worker) ProcessOne(ctx context.Context) (bool, error) {
 	return true, err
 }
 
-func (w *Worker) build(m *store.Message) ([]byte, error) {
+func (w *Worker) build(ctx context.Context, m *store.Message) ([]byte, error) {
 	if m.Data == nil {
 		return nil, errors.New("data がありません")
 	}
+	// 件名と本文（テキストと HTML）の描画を span にする（属性はテンプレートの名前だけ）
+	_, span := telemetry.StartSpan(ctx, "template.render", attribute.String("template.name", m.Template))
 	r, err := w.Renderer.Render(m.Template, m.Data)
+	telemetry.End(span, err)
 	if err != nil {
 		return nil, err
 	}

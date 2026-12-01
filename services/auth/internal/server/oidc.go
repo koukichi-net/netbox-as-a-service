@@ -13,6 +13,7 @@ import (
 
 	"github.com/koukichi-net/netbox-as-a-service/services/auth/internal/oidcop"
 	"github.com/koukichi-net/netbox-as-a-service/services/auth/internal/store"
+	"github.com/koukichi-net/netbox-as-a-service/services/auth/internal/telemetry"
 )
 
 // bufferedWriter はライブラリの応答をいったん受け止める。エラーの応答を画面に差し替えるために使う。
@@ -110,7 +111,10 @@ func (s *Server) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	bw := newBufferedWriter()
-	s.provider.ServeHTTP(bw, r)
+	// ライブラリの処理（要求の検証と、認可リクエストの保存）を span にする。ライブラリは no_otel で span を作らない
+	ctx, span := telemetry.StartSpan(r.Context(), "oidc.authorize")
+	s.provider.ServeHTTP(bw, withContext(r, ctx))
+	span.End() // 要求の誤り（4xx）は利用側の誤りなので、span はエラーにしない
 	if bw.status >= 400 && !bw.isRedirect() {
 		s.renderOIDCError(w, r, http.StatusBadRequest, "ログインを始められませんでした",
 			"リンク元のサービスからの要求に誤りがあります。サービスの管理者にお知らせください。", "invalid_request",
@@ -146,7 +150,10 @@ func (s *Server) handleAuthorizeCallback(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	bw := newBufferedWriter()
-	op.AuthorizeCallback(bw, r.WithContext(op.ContextWithIssuer(r.Context(), s.opts.Issuer)), s.provider)
+	// ライブラリの処理（認可コードの発行と保存）を span にする
+	ctx, span := telemetry.StartSpan(r.Context(), "oidc.authorize.callback")
+	op.AuthorizeCallback(bw, r.WithContext(op.ContextWithIssuer(ctx, s.opts.Issuer)), s.provider)
+	span.End()
 	if bw.status >= 400 && !bw.isRedirect() {
 		s.renderOIDCError(w, r, http.StatusBadRequest, "ログインを続けられませんでした",
 			"利用していたサービスの画面から、もう一度ログインしてください。", "callback_failed", strings.TrimSpace(bw.body.String()))

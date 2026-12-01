@@ -491,7 +491,7 @@ func (a *API) importSettings(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &b) {
 		return
 	}
-	res, err := a.svc.ImportSettings(b.ConfigYAML, b.HeadscaleID)
+	res, err := a.svc.ImportSettings(r.Context(), b.ConfigYAML, b.HeadscaleID)
 	if err != nil {
 		a.respondError(w, r, err)
 		return

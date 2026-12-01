@@ -233,11 +233,15 @@ func (w *Worker) retry(ctx context.Context, f func(context.Context) error) error
 		if err = f(ctx); err == nil || errors.Is(err, clients.ErrLockLost) {
 			return err
 		}
+		// やり直す前の待ちを span にする（一時的な失敗のときだけ通る）
+		_, span := telemetry.StartSpan(ctx, "retry.wait", attribute.Int("retry.attempt", i+1))
 		select {
 		case <-ctx.Done():
+			telemetry.End(span, ctx.Err())
 			return errors.Join(err, ctx.Err())
 		case <-time.After(time.Duration(i+1) * time.Second):
 		}
+		span.End()
 	}
 	return err
 }
@@ -273,8 +277,17 @@ func (w *Worker) lockID(ctx context.Context, id string) (func(), error) {
 	select {
 	case l.ch <- struct{}{}:
 		return func() { <-l.ch; done() }, nil
+	default:
+	}
+	// 同じインスタンスのほかのジョブが終わるのを待つときだけ、待ちを span（instance.lock_wait）にする
+	_, span := telemetry.StartSpan(ctx, "instance.lock_wait")
+	select {
+	case l.ch <- struct{}{}:
+		span.End()
+		return func() { <-l.ch; done() }, nil
 	case <-ctx.Done():
 		done()
+		telemetry.End(span, ctx.Err())
 		return nil, fmt.Errorf("waiting for another job on %s: %w", id, context.Cause(ctx))
 	}
 }

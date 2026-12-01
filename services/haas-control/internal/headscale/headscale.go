@@ -16,6 +16,8 @@ import (
 	"strings"
 	"time"
 
+	"go.opentelemetry.io/otel/attribute"
+
 	"github.com/koukichi-net/netbox-as-a-service/services/haas-control/internal/telemetry"
 )
 
@@ -84,8 +86,15 @@ func New(timeout time.Duration) *Client {
 
 // do は /api/v1/<segs...> を呼ぶ。segs はそれぞれパスの 1 区切りとしてエスケープする（/ や .. は区切りにならない）。
 func (c *Client) do(ctx context.Context, t Target, method string, segs []string, q url.Values, in, out any) (err error) {
+	// 呼び出し 1 回（本文の組み立て、HTTP の往復、応答の読み取りと解釈）を span にする。HTTP の往復は
+	// その子の client span（Transport）になる。応答の本文はヘッダーのあとに読むので、往復の span には入らない
+	ctx, span := telemetry.StartSpan(ctx, "headscale.api",
+		attribute.String("http.request.method", method), attribute.String("headscale.resource", resourceOf(segs)))
 	// 中継の結果を数える（docs/otel-design.md 3.3）
-	defer func() { countRelay(ctx, method, err) }()
+	defer func() {
+		countRelay(ctx, method, err)
+		endRelaySpan(span, err)
+	}()
 	if t.BaseURL == nil {
 		return fmt.Errorf("%w: 宛先がありません", ErrUnavailable)
 	}

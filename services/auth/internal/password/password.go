@@ -11,7 +11,10 @@ import (
 	"runtime"
 	"strings"
 
+	"go.opentelemetry.io/otel/attribute"
 	"golang.org/x/crypto/argon2"
+
+	"github.com/koukichi-net/netbox-as-a-service/services/auth/internal/telemetry"
 )
 
 // Params は argon2id のパラメータ。
@@ -56,19 +59,35 @@ func NewHasher(p Params, concurrency int) *Hasher {
 	return h
 }
 
+// acquire は計算の枠が空くのを待つ。すぐに空かないときだけ、待った時間を span（password.wait）にする。
 func (h *Hasher) acquire(ctx context.Context) error {
 	select {
 	case h.sem <- struct{}{}:
 		return nil
+	default:
+	}
+	_, span := telemetry.StartSpan(ctx, "password.wait")
+	select {
+	case h.sem <- struct{}{}:
+		span.End()
+		return nil
 	case <-ctx.Done():
+		telemetry.End(span, ctx.Err())
 		return ctx.Err()
 	}
 }
 
 func (h *Hasher) release() { <-h.sem }
 
+// attrAlgorithm は password.hash と password.verify の属性。キーに password を入れない
+// （Collector はキーに password、token、secret などを含む属性を消す。deploy/otel/config.yaml）。
+var attrAlgorithm = attribute.String("hash.algorithm", "argon2id")
+
 // Hash はパスワードをハッシュし、PHC 形式の文字列を返す。
-func (h *Hasher) Hash(ctx context.Context, password string) (string, error) {
+// 枠の待ちと計算を span（password.hash）にする。
+func (h *Hasher) Hash(ctx context.Context, password string) (_ string, err error) {
+	ctx, span := telemetry.StartSpan(ctx, "password.hash", attrAlgorithm)
+	defer func() { telemetry.End(span, err) }()
 	salt := make([]byte, h.params.SaltLen)
 	if _, err := rand.Read(salt); err != nil {
 		return "", err
@@ -82,7 +101,11 @@ func (h *Hasher) Hash(ctx context.Context, password string) (string, error) {
 }
 
 // Verify はパスワードがハッシュと一致するかを確かめる。
-func (h *Hasher) Verify(ctx context.Context, password, encoded string) (bool, error) {
+// 枠の待ちと計算を span（password.verify）にする。一致しないことはエラーにしない（結果も属性に載せない）。
+// 存在しないユーザーの照合（VerifyDummy）も同じ名前と属性にし、トレースから見分けられないようにする。
+func (h *Hasher) Verify(ctx context.Context, password, encoded string) (_ bool, err error) {
+	ctx, span := telemetry.StartSpan(ctx, "password.verify", attrAlgorithm)
+	defer func() { telemetry.End(span, err) }()
 	p, salt, want, err := decode(encoded)
 	if err != nil {
 		return false, err

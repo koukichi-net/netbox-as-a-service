@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -12,9 +13,45 @@ import (
 
 	"github.com/go-webauthn/webauthn/protocol"
 	"github.com/go-webauthn/webauthn/webauthn"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/koukichi-net/netbox-as-a-service/services/auth/internal/store"
+	"github.com/koukichi-net/netbox-as-a-service/services/auth/internal/telemetry"
 )
+
+// startPasskeyVerify は、ブラウザーから届いたパスキーの応答の検証（署名の検証、登録の内容の確かめ）を
+// span（passkey.verify）にする。ceremony は login、register、reauth のどれか。
+// 返す要求は、その span を ctx に持つ（検証の中で読む DB の問い合わせを、この span の子にする）。
+func startPasskeyVerify(r *http.Request, ceremony string) (*http.Request, trace.Span) {
+	ctx, span := telemetry.StartSpan(r.Context(), "passkey.verify", attribute.String("passkey.ceremony", ceremony))
+	return withContext(r, ctx), span
+}
+
+// endPasskeyVerify は passkey.verify を閉じ、結果を passkey.outcome にする。
+//   - ok：検証できた
+//   - rejected：検証の失敗（キャンセル、別の認証器、署名や challenge の不一致、登録の無いパスキーなど）。
+//     利用者側の結果なので span のエラーにしない
+//   - error：サーバー側の障害（DB を読めない、保存したパスキーの記録を読めないなど）。serverErr を span のエラーにする
+func endPasskeyVerify(span trace.Span, verifyErr, serverErr error) {
+	outcome := "ok"
+	switch {
+	case serverErr != nil:
+		outcome = "error"
+	case verifyErr != nil:
+		outcome = "rejected"
+	}
+	span.SetAttributes(attribute.String("passkey.outcome", outcome))
+	telemetry.End(span, serverErr)
+}
+
+// withContext は r の ctx を差し替える。同じ ctx（計装が無効で span を作らなかったとき）なら写さない。
+func withContext(r *http.Request, ctx context.Context) *http.Request {
+	if ctx == r.Context() {
+		return r
+	}
+	return r.WithContext(ctx)
+}
 
 // waUser は store.User を webauthn.User に合わせる。user handle は利用者の ID（ULID、個人情報を含まない）。
 type waUser struct {
@@ -155,26 +192,37 @@ func (s *Server) handlePasskeyLoginFinish(w http.ResponseWriter, r *http.Request
 		return
 	}
 	var found *waUser
+	// lookupErr はパスキーと利用者を読むときのサーバー側の障害（登録の無いパスキー＝ErrNotFound は利用者側の結果なので含めない）
+	var lookupErr error
+	vr, span := startPasskeyVerify(r, "login")
 	handler := func(rawID, userHandle []byte) (webauthn.User, error) {
-		p, err := s.st.GetPasskeyByCredentialID(r.Context(), rawID)
+		p, err := s.st.GetPasskeyByCredentialID(vr.Context(), rawID)
 		if err != nil {
+			if !errors.Is(err, store.ErrNotFound) {
+				lookupErr = err
+			}
 			return nil, err
 		}
 		if p.UserID != string(userHandle) {
 			return nil, errors.New("user handle does not match the credential")
 		}
-		u, err := s.st.GetUserByID(r.Context(), p.UserID)
+		u, err := s.st.GetUserByID(vr.Context(), p.UserID)
 		if err != nil {
+			if !errors.Is(err, store.ErrNotFound) {
+				lookupErr = err
+			}
 			return nil, err
 		}
-		wu, err := s.loadWAUser(r, u)
+		wu, err := s.loadWAUser(vr, u)
 		if err != nil {
+			lookupErr = err
 			return nil, err
 		}
 		found = wu
 		return wu, nil
 	}
-	_, cred, err := s.wa.FinishPasskeyLogin(handler, sd, r)
+	_, cred, err := s.wa.FinishPasskeyLogin(handler, sd, vr)
+	endPasskeyVerify(span, err, lookupErr)
 	if err != nil {
 		countLogin(r.Context(), "passkey", "failure")
 		s.log.InfoContext(r.Context(), "パスキーでのログインに失敗しました", "detail", webauthnDetail(err))
@@ -312,7 +360,9 @@ func (s *Server) handlePasskeyRegisterFinish(w http.ResponseWriter, r *http.Requ
 		s.jsonInternalError(w, r, err)
 		return
 	}
-	cred, err := s.wa.FinishRegistration(wu, sd, r)
+	vr, span := startPasskeyVerify(r, "register")
+	cred, err := s.wa.FinishRegistration(wu, sd, vr)
+	endPasskeyVerify(span, err, nil) // 検証の中で DB は読まない（失敗は利用者側の結果）
 	if err != nil {
 		s.log.Info("パスキーの登録に失敗しました", "user_id", u.ID, "detail", webauthnDetail(err))
 		writeError(w, http.StatusBadRequest, "passkey_rejected", "パスキーを登録できませんでした。もう一度お試しください。", nil)
@@ -401,7 +451,9 @@ func (s *Server) handlePasskeyReauthFinish(w http.ResponseWriter, r *http.Reques
 		s.jsonInternalError(w, r, err)
 		return
 	}
-	cred, err := s.wa.FinishLogin(wu, sd, r)
+	vr, span := startPasskeyVerify(r, "reauth")
+	cred, err := s.wa.FinishLogin(wu, sd, vr)
+	endPasskeyVerify(span, err, nil) // 検証の中で DB は読まない（失敗は利用者側の結果）
 	if err != nil {
 		s.log.Info("パスキーでの本人確認に失敗しました", "user_id", u.ID, "detail", webauthnDetail(err))
 		writeError(w, http.StatusUnauthorized, "passkey_invalid", "このパスキーでは確認できませんでした。", nil)

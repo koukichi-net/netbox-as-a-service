@@ -13,11 +13,13 @@ import (
 	"time"
 
 	"github.com/go-sql-driver/mysql"
+	"go.opentelemetry.io/otel/attribute"
 
 	"github.com/koukichi-net/netbox-as-a-service/services/haas-tenant/internal/outbox"
 	"github.com/koukichi-net/netbox-as-a-service/services/haas-tenant/internal/secretbox"
 	"github.com/koukichi-net/netbox-as-a-service/services/haas-tenant/internal/settings"
 	"github.com/koukichi-net/netbox-as-a-service/services/haas-tenant/internal/state"
+	"github.com/koukichi-net/netbox-as-a-service/services/haas-tenant/internal/telemetry"
 )
 
 type Config struct {
@@ -166,11 +168,15 @@ func (s *Service) inTx(ctx context.Context, fn func(tx *sql.Tx) error) error {
 			return err
 		}
 		s.log.WarnContext(ctx, "トランザクションをやり直します", "attempt", attempt+1, "err", err)
+		// やり直す前の待ちを span にする（デッドロックとロック待ちの時間切れのときだけ通る）
+		_, span := telemetry.StartSpan(ctx, "tx.retry_wait", attribute.Int("tx.attempt", attempt+1))
 		select {
 		case <-ctx.Done():
+			telemetry.End(span, ctx.Err())
 			return ctx.Err()
 		case <-time.After(time.Duration(attempt+1) * 20 * time.Millisecond):
 		}
+		span.End()
 	}
 	return err
 }

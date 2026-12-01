@@ -20,6 +20,8 @@ import (
 
 	"github.com/coreos/go-oidc/v3/oidc"
 	"golang.org/x/oauth2"
+
+	"github.com/koukichi-net/netbox-as-a-service/services/portal/internal/telemetry"
 )
 
 // Scopes はログインで求めるスコープ。
@@ -124,6 +126,20 @@ func (c *Client) internalize(u string) string {
 // auth より先に起動しても動けるよう、最初に要るときに読む。通信はロックの外で行い、同時の取得は 1 本にまとめる。
 // 失敗したら retryDelay のあいだは取り直さずに同じ失敗を返す。
 func (c *Client) setup(ctx context.Context) (*discovered, error) {
+	c.mu.Lock()
+	d := c.d
+	c.mu.Unlock()
+	if d != nil {
+		return d, nil
+	}
+	// まだ読めていないときだけ、取得（またはほかの要求の取得の待ち）を span（oidc.discovery）にする
+	ctx, span := telemetry.StartSpan(ctx, "oidc.discovery")
+	d, err := c.setupSlow(ctx)
+	telemetry.End(span, err)
+	return d, err
+}
+
+func (c *Client) setupSlow(ctx context.Context) (*discovered, error) {
 	for {
 		c.mu.Lock()
 		if c.d != nil {
@@ -238,7 +254,11 @@ func (c *Client) Exchange(ctx context.Context, code, verifier, nonce string) (*T
 	if raw == "" {
 		return nil, errors.New("token: id_token がありません")
 	}
-	idt, err := d.verifier.Verify(oidc.ClientContext(ctx, c.hc), raw)
+	// 署名の検証（鍵が手元になければ JWKS の取得を待つ）を span にする。JWKS の取得そのものは
+	// go-oidc が長く生きる ctx で行うので、呼び出しの span は付かない
+	vctx, span := telemetry.StartSpan(ctx, "oidc.id_token.verify")
+	idt, err := d.verifier.Verify(oidc.ClientContext(vctx, c.hc), raw)
+	telemetry.End(span, err)
 	if err != nil {
 		return nil, fmt.Errorf("id_token: %w", err)
 	}

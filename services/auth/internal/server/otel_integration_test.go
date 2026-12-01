@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -19,8 +20,12 @@ import (
 	"github.com/koukichi-net/netbox-as-a-service/services/auth/internal/telemetry"
 )
 
+// ownSpanName は自前の内部の span の名前（password.verify、oidc.code.exchange など。docs/otel-design.md 3.2）。
+var ownSpanName = regexp.MustCompile(`^[a-z_]+(\.[a-z_]+)+$`)
+
 // no_otel で組むと zitadel/oidc は span を作らないので、ライブラリの中で起きた DB のエラーのイベントは、
-// 自前の受け口の span（POST /oauth/token）に付く。OIDC の入口の本文は 64KiB を超えたら 413。
+// 自前の受け口の span（POST /oauth/token）のトレースの中（Storage で作る oidc.code.exchange など）に付く。
+// 内部の span は自前のもの（「領域.動作」の小文字の名前）だけ。OIDC の入口の本文は 64KiB を超えたら 413。
 // t.Setenv を使うので、t.Parallel は呼ばない（newEnv ではなく newEnvOn を使う）。
 func TestOTelDBEventsOnServerSpan(t *testing.T) {
 	var mu sync.Mutex
@@ -93,7 +98,8 @@ func TestOTelDBEventsOnServerSpan(t *testing.T) {
 	defer mu.Unlock()
 	var token *tracepb.Span
 	for _, s := range spans {
-		if !strings.HasPrefix(s.Name, "GET ") && !strings.HasPrefix(s.Name, "POST ") && s.Kind == tracepb.Span_SPAN_KIND_INTERNAL {
+		// zitadel の span の名前は CamelCase（CodeExchange、LegacyServer.Keys など）。自前の内部の span は小文字の「領域.動作」
+		if s.Kind == tracepb.Span_SPAN_KIND_INTERNAL && !ownSpanName.MatchString(s.Name) {
 			t.Errorf("zitadel の span が作られている: %q", s.Name)
 		}
 		if s.Name == "POST /oauth/token" && token == nil {
@@ -104,14 +110,21 @@ func TestOTelDBEventsOnServerSpan(t *testing.T) {
 		t.Fatalf("POST /oauth/token の span がない（%d 本）", len(spans))
 	}
 	found := false
-	for _, ev := range token.Events {
-		for _, kv := range ev.Attributes {
-			if ev.Name == "db.error" && kv.Key == "error.type" && kv.Value.GetStringValue() == "mysql_1146" {
-				found = true
+	var events []string
+	for _, s := range spans {
+		if string(s.TraceId) != string(token.TraceId) {
+			continue
+		}
+		for _, ev := range s.Events {
+			events = append(events, s.Name+":"+ev.Name)
+			for _, kv := range ev.Attributes {
+				if ev.Name == "db.error" && kv.Key == "error.type" && kv.Value.GetStringValue() == "mysql_1146" {
+					found = true
+				}
 			}
 		}
 	}
 	if !found {
-		t.Errorf("DB のエラーのイベントが受け口の span にない: %v", token.Events)
+		t.Errorf("DB のエラーのイベントが受け口のトレースにない: %v", events)
 	}
 }

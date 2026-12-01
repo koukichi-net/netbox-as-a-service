@@ -10,7 +10,10 @@ import (
 	"sync"
 	"time"
 
+	"go.opentelemetry.io/otel/attribute"
+
 	"github.com/koukichi-net/netbox-as-a-service/services/portal/internal/api"
+	"github.com/koukichi-net/netbox-as-a-service/services/portal/internal/telemetry"
 	"github.com/koukichi-net/netbox-as-a-service/services/portal/internal/web"
 )
 
@@ -226,12 +229,18 @@ const (
 // latestJobs はインスタンスごとの最新のジョブ（順番待ちの画面からログの画面へのリンクに使う）。読めなかったものは入れない。
 // 要求が取り消されたら（画面を閉じた、など）、それ以上は呼ばず、取り消しによる失敗は記録しない。
 func (a *App) latestJobs(r *http.Request, src jobSource, items []api.Instance) map[string]*api.Job {
-	ctx := r.Context()
 	out := map[string]*api.Job{}
+	n := min(len(items), latestJobsMax)
+	if n == 0 {
+		return out
+	}
+	// 並べて呼ぶ全体を 1 つの span にする（1 件ごとの呼び出しは、その子の client span になる）
+	ctx, span := telemetry.StartSpan(r.Context(), "jobs.fetch_latest", attribute.Int("instance.count", n))
+	defer span.End()
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, latestJobsParallel)
-	for _, it := range items[:min(len(items), latestJobsMax)] {
+	for _, it := range items[:n] {
 		select {
 		case sem <- struct{}{}:
 		case <-ctx.Done():

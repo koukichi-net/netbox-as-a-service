@@ -5,6 +5,10 @@ import (
 	"errors"
 	"sync"
 	"time"
+
+	"go.opentelemetry.io/otel/attribute"
+
+	"github.com/koukichi-net/netbox-as-a-service/services/haas-control/internal/telemetry"
 )
 
 // errBusy は、Headscale を同時に呼ぶ数の枠が待ちの時間内に空かなかったこと。
@@ -55,27 +59,18 @@ func (g *gate) acquire(ctx context.Context, inst string, wait time.Duration) (fu
 		g.mu.Unlock()
 	}
 
-	timer := time.NewTimer(wait)
-	defer timer.Stop()
-	select {
-	case s.ch <- struct{}{}:
-	case <-timer.C:
-		unref()
-		return nil, errBusy
-	case <-ctx.Done():
-		unref()
-		return nil, ctx.Err()
-	}
-	select {
-	case g.global <- struct{}{}:
-	case <-timer.C:
-		<-s.ch
-		unref()
-		return nil, errBusy
-	case <-ctx.Done():
-		<-s.ch
-		unref()
-		return nil, ctx.Err()
+	// 両方の枠がすぐに取れれば待たない。取れないときだけ、待ちを span（headscale.queue_wait）にする
+	if !g.tryTake(s) {
+		_, span := telemetry.StartSpan(ctx, "headscale.queue_wait")
+		err := g.waitTake(ctx, s, wait)
+		if errors.Is(err, errBusy) {
+			span.SetAttributes(attribute.Bool("queue.timed_out", true))
+		}
+		telemetry.End(span, err)
+		if err != nil {
+			unref()
+			return nil, err
+		}
 	}
 	var once sync.Once
 	return func() {
@@ -85,4 +80,43 @@ func (g *gate) acquire(ctx context.Context, inst string, wait time.Duration) (fu
 			unref()
 		})
 	}, nil
+}
+
+// tryTake は、インスタンスの枠と全体の枠を待たずに取る。どちらかが取れなければ何も持たずに false を返す。
+func (g *gate) tryTake(s *instSlot) bool {
+	select {
+	case s.ch <- struct{}{}:
+	default:
+		return false
+	}
+	select {
+	case g.global <- struct{}{}:
+		return true
+	default:
+		<-s.ch
+		return false
+	}
+}
+
+// waitTake は、インスタンスの枠、全体の枠の順に、wait のうちに取る。取れなければ何も持たずにエラーを返す。
+func (g *gate) waitTake(ctx context.Context, s *instSlot, wait time.Duration) error {
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case s.ch <- struct{}{}:
+	case <-timer.C:
+		return errBusy
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	select {
+	case g.global <- struct{}{}:
+	case <-timer.C:
+		<-s.ch
+		return errBusy
+	case <-ctx.Done():
+		<-s.ch
+		return ctx.Err()
+	}
+	return nil
 }

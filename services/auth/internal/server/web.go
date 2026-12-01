@@ -239,7 +239,7 @@ func (s *Server) newPage(w http.ResponseWriter, r *http.Request, title, nav stri
 }
 
 func (s *Server) render(w http.ResponseWriter, r *http.Request, status int, name string, p *Page) {
-	if err := s.ui.render(w, status, name, p); err != nil {
+	if err := s.ui.render(r.Context(), w, status, name, p); err != nil {
 		s.log.Error("画面を描画できません", "name", name, "err", err)
 		http.Error(w, "internal error", http.StatusInternalServerError)
 	}

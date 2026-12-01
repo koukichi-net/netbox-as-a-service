@@ -20,8 +20,11 @@ import (
 	"strings"
 	"time"
 
+	"go.opentelemetry.io/otel/attribute"
+
 	"github.com/koukichi-net/netbox-as-a-service/services/portal/internal/api"
 	"github.com/koukichi-net/netbox-as-a-service/services/portal/internal/oidcrp"
+	"github.com/koukichi-net/netbox-as-a-service/services/portal/internal/telemetry"
 )
 
 //go:embed assets/static assets/templates/*/*.html
@@ -323,7 +326,11 @@ func (s *Server) Render(w http.ResponseWriter, r *http.Request, status int, name
 		p.Form.foldHidden()
 	}
 	var buf bytes.Buffer
-	if err := t.ExecuteTemplate(&buf, "layout", p); err != nil {
+	// テンプレートの実行を span にする（属性は画面の名前だけ。name はコードに書いた固定の名前で、pages にあるものに限る）
+	_, span := telemetry.StartSpan(r.Context(), "template.render", attribute.String("template.name", name))
+	err := t.ExecuteTemplate(&buf, "layout", p)
+	telemetry.End(span, err)
+	if err != nil {
 		s.Logger.Error("template execute", "name", name, "err", err)
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return

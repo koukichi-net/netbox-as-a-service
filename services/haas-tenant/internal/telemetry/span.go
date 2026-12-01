@@ -47,13 +47,15 @@ var noopSpan = trace.SpanFromContext(context.Background())
 
 // StartSpan は ctx の span の子として内部の処理の span を作る（Docker の操作、SMTP など）。
 // ctx に span がなければ作らない（要求の外のポーリングで根の span を増やさない）。
+// 返す ctx には、この span の下に作る DB の span の数を数えるものを載せる（WrapConnector の上限。親 1 つにつき 200 個）。
 // 属性に秘密、メールアドレス、利用者が入力した文章を入れない（docs/otel-design.md 3.5）。
 func StartSpan(ctx context.Context, name string, attrs ...attribute.KeyValue) (context.Context, trace.Span) {
 	st := current.Load()
 	if st == nil || !trace.SpanContextFromContext(ctx).IsValid() {
 		return ctx, noopSpan
 	}
-	return st.tracer.Start(ctx, name, trace.WithSpanKind(trace.SpanKindInternal), trace.WithAttributes(attrs...))
+	ctx, span := st.tracer.Start(ctx, name, trace.WithSpanKind(trace.SpanKindInternal), trace.WithAttributes(attrs...))
+	return withDBBudget(ctx, span), span
 }
 
 // StartClientSpan は StartSpan と同じだが、外への呼び出し（SMTP、Docker のコマンドなど HTTP 以外）の span にする。
@@ -62,7 +64,8 @@ func StartClientSpan(ctx context.Context, name string, attrs ...attribute.KeyVal
 	if st == nil || !trace.SpanContextFromContext(ctx).IsValid() {
 		return ctx, noopSpan
 	}
-	return st.tracer.Start(ctx, name, trace.WithSpanKind(trace.SpanKindClient), trace.WithAttributes(attrs...))
+	ctx, span := st.tracer.Start(ctx, name, trace.WithSpanKind(trace.SpanKindClient), trace.WithAttributes(attrs...))
+	return withDBBudget(ctx, span), span
 }
 
 // StartRoot は新しいトレースの根の span を作る（構築ジョブ 1 件、メール 1 通の送信など、要求の外で始まる処理）。
@@ -71,7 +74,8 @@ func StartRoot(ctx context.Context, name string, attrs ...attribute.KeyValue) (c
 	if st == nil {
 		return ctx, noopSpan
 	}
-	return st.tracer.Start(ctx, name, trace.WithNewRoot(), trace.WithSpanKind(trace.SpanKindInternal), trace.WithAttributes(attrs...))
+	ctx, span := st.tracer.Start(ctx, name, trace.WithNewRoot(), trace.WithSpanKind(trace.SpanKindInternal), trace.WithAttributes(attrs...))
+	return withDBBudget(ctx, span), span
 }
 
 // End は span を閉じる。err があれば状態をエラーにし、error.type を付ける。

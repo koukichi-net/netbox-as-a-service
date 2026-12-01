@@ -76,6 +76,7 @@ func httpHandler(mux *http.ServeMux, next http.Handler, skip func(pattern string
 				opts = append(opts, trace.WithNewRoot())
 			}
 			ctx, span = st.tracer.Start(ctx, spanName(method, route), opts...)
+			ctx = withDBBudget(ctx, span)
 		}
 
 		status := 0

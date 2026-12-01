@@ -69,7 +69,9 @@ func TestJobTraceAttributes(t *testing.T) {
 			}
 		}
 	}
-	for _, want := range []string{"job provision", "stage image", "stage up", "stage wait_healthy", "stage verify_plugins", "stage admin", "stage route", "stage notify"} {
+	for _, want := range []string{"job provision", "stage image", "stage up", "stage wait_healthy", "stage verify_plugins", "stage admin", "stage route", "stage notify",
+		// 段階の中の処理（docs/otel-design.md 3.2「サービスの中の span」）
+		"secrets.ensure", "subnet.allocate", "compose.render", "state.write", "traefik.render"} {
 		if !names[want] {
 			t.Errorf("span %q がない（あるもの: %v）", want, names)
 		}

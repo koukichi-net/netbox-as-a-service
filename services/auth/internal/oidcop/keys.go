@@ -2,8 +2,10 @@ package oidcop
 
 import (
 	"context"
+	"crypto"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha256"
 	"crypto/x509"
 	"errors"
 	"fmt"
@@ -11,10 +13,12 @@ import (
 
 	jose "github.com/go-jose/go-jose/v4"
 	"github.com/zitadel/oidc/v3/pkg/op"
+	"go.opentelemetry.io/otel/attribute"
 	"golang.org/x/text/language"
 
 	"github.com/koukichi-net/netbox-as-a-service/services/auth/internal/crypt"
 	"github.com/koukichi-net/netbox-as-a-service/services/auth/internal/store"
+	"github.com/koukichi-net/netbox-as-a-service/services/auth/internal/telemetry"
 )
 
 const (
@@ -30,6 +34,44 @@ type signingKey struct {
 func (k *signingKey) SignatureAlgorithm() jose.SignatureAlgorithm { return jose.RS256 }
 func (k *signingKey) Key() any                                    { return k.key }
 func (k *signingKey) ID() string                                  { return k.id }
+
+// tracedKey は署名の計算を ctx の span の子（token.sign）にする鍵（計装が有効なときだけ使う）。
+// ライブラリ（zitadel/oidc）は鍵を go-jose の Signer に渡すので、go-jose の OpaqueSigner として署名する。
+// 署名は *rsa.PrivateKey を直接渡したときと同じ（RS256 = RSASSA-PKCS1-v1_5 と SHA-256。kid も同じ）。
+type tracedKey struct {
+	*signingKey
+	ctx context.Context
+}
+
+func tracedSigningKey(ctx context.Context, k op.SigningKey) op.SigningKey {
+	sk, ok := k.(*signingKey)
+	if !ok {
+		return k
+	}
+	return &tracedKey{signingKey: sk, ctx: ctx}
+}
+
+func (k *tracedKey) Key() any { return k }
+
+// Public、Algs、SignPayload は jose.OpaqueSigner。
+func (k *tracedKey) Public() *jose.JSONWebKey {
+	return &jose.JSONWebKey{Key: &k.key.PublicKey, KeyID: k.id, Algorithm: string(jose.RS256), Use: "sig"}
+}
+
+func (k *tracedKey) Algs() []jose.SignatureAlgorithm { return []jose.SignatureAlgorithm{jose.RS256} }
+
+func (k *tracedKey) SignPayload(payload []byte, alg jose.SignatureAlgorithm) (_ []byte, err error) {
+	if alg != jose.RS256 {
+		return nil, jose.ErrUnsupportedAlgorithm
+	}
+	// 属性のキーに token を入れない（Collector はキーに token、secret などを含む属性を消す。deploy/otel/config.yaml）
+	_, span := telemetry.StartSpan(k.ctx, "token.sign", attribute.String("signature.algorithm", string(alg)))
+	defer func() { telemetry.End(span, err) }()
+	h := sha256.Sum256(payload)
+	return rsa.SignPKCS1v15(rand.Reader, k.key, crypto.SHA256, h[:])
+}
+
+var _ jose.OpaqueSigner = (*tracedKey)(nil)
 
 type publicKey struct{ *signingKey }
 

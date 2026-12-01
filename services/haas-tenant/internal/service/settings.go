@@ -15,6 +15,7 @@ import (
 	"github.com/koukichi-net/netbox-as-a-service/services/haas-tenant/internal/headscaleid"
 	"github.com/koukichi-net/netbox-as-a-service/services/haas-tenant/internal/settings"
 	"github.com/koukichi-net/netbox-as-a-service/services/haas-tenant/internal/state"
+	"github.com/koukichi-net/netbox-as-a-service/services/haas-tenant/internal/telemetry"
 )
 
 // メールのテンプレート（haas-design.md 5.3。HaaS のものは haas_ で始める）
@@ -237,7 +238,10 @@ func (s *Service) Repair(ctx context.Context, id string, actor Actor) (*Instance
 
 // ImportSettings は貼られた config.yaml から settings の下書きを作る（POST /v1/settings/import。保存しない）。
 // headscaleID（省略可）があれば、base_domain の既定値と Headscale の URL との比較に使う。
-func (s *Service) ImportSettings(configYAML, headscaleID string) (*settings.ImportResult, error) {
+// YAML の読み取りと検査を span（settings.import）にする（属性は付けない。貼られた YAML は利用者の入力なので、中身も大きさも載せない）。
+func (s *Service) ImportSettings(ctx context.Context, configYAML, headscaleID string) (*settings.ImportResult, error) {
+	_, span := telemetry.StartSpan(ctx, "settings.import")
+	defer span.End() // 貼られた YAML の誤りは利用者への応答なので、span はエラーにしない
 	opts := settings.ValidateOptions{AllowHTTPIssuer: s.cfg.AllowHTTPIssuer}
 	if headscaleID = headscaleid.Normalize(headscaleID); headscaleID != "" {
 		if r := headscaleid.Check(headscaleID); r != "" && r != headscaleid.ReasonReserved {
