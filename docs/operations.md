@@ -486,7 +486,7 @@ chmod 644 secrets/newrelic_license_key   # Collector（コンテナの中の uid
 wc -c < secrets/newrelic_license_key     # 40（New Relic のライセンスキーは 40 文字。値は表示しない）
 ```
 
-- `printf '%s'` で書くので、末尾に改行は付かない（付いていても Collector は読み飛ばす）
+- `printf '%s'` で書くので、末尾に改行は付かない。改行が入っていると、Collector はキーをヘッダーの値として送れず、送信がすべて失敗する（`invalid header field value for "Api-Key"`）。`wc -c` が 41 なら改行が入っている。`make prod-up` は、改行が入っているとき何も変えずに止まる
 - `cat` などで中身を表示しない。チャットやシェルの履歴にキーを残さない
 - `make prod-up` は、`OTEL_ENABLED=true` なのにこのファイルが無いか空のとき、またはほかの利用者が読めない（0644 でない）ときに、何も変えずに止まる
 - キーを替えるときは、同じ手順でファイルを書き換えてから `docker restart naas-otel-collector-1`（Collector はキーを起動のときに読む）

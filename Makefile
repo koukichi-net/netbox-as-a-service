@@ -174,6 +174,8 @@ guard-otel-prod:
 	  test -s secrets/newrelic_license_key || { echo "エラー: OTEL_ENABLED=true ですが secrets/newrelic_license_key がありません（docs/operations.md 8.1）" >&2; exit 1; }; \
 	  [ -n "$$(find secrets/newrelic_license_key -perm -004)" ] || { \
 	    echo "エラー: secrets/newrelic_license_key を Collector が読めません。chmod 644 secrets/newrelic_license_key（docs/operations.md 8.1）" >&2; exit 1; }; \
+	  [ "$$(tr -d '\r\n' < secrets/newrelic_license_key | wc -c)" -eq "$$(wc -c < secrets/newrelic_license_key)" ] || { \
+	    echo "エラー: secrets/newrelic_license_key に改行が入っています。Collector はヘッダーの値として送れず、送信がすべて失敗します。改行なしで置き直す（docs/operations.md 8.1）" >&2; exit 1; }; \
 	  test -n "$(OTEL_IMAGE)" || { echo "エラー: compose.yaml から Collector のイメージ名を読めません" >&2; exit 1; }; \
 	  $(otel_validate_prod) || { echo "エラー: 本番用の Collector の設定（deploy/otel/config.yaml、exporters.prod.yaml）が通りません。上の表示を見て直す" >&2; exit 1; }; \
 	fi
