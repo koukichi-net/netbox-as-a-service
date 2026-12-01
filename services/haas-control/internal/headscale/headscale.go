@@ -15,6 +15,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/koukichi-net/netbox-as-a-service/services/haas-control/internal/telemetry"
 )
 
 // gRPC の状態コード（grpc-gateway が本文の code に入れる）
@@ -71,8 +73,9 @@ func New(timeout time.Duration) *Client {
 	tr.MaxIdleConnsPerHost = 4
 	tr.IdleConnTimeout = 30 * time.Second
 	return &Client{http: &http.Client{
-		Timeout:   timeout,
-		Transport: tr,
+		Timeout: timeout,
+		// テナントのコンテナ（Headscale）には traceparent を送らない（client の span は作る）
+		Transport: telemetry.Transport("headscale", tr, telemetry.WithoutPropagation()),
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
@@ -80,7 +83,9 @@ func New(timeout time.Duration) *Client {
 }
 
 // do は /api/v1/<segs...> を呼ぶ。segs はそれぞれパスの 1 区切りとしてエスケープする（/ や .. は区切りにならない）。
-func (c *Client) do(ctx context.Context, t Target, method string, segs []string, q url.Values, in, out any) error {
+func (c *Client) do(ctx context.Context, t Target, method string, segs []string, q url.Values, in, out any) (err error) {
+	// 中継の結果を数える（docs/otel-design.md 3.3）
+	defer func() { countRelay(ctx, method, err) }()
 	if t.BaseURL == nil {
 		return fmt.Errorf("%w: 宛先がありません", ErrUnavailable)
 	}

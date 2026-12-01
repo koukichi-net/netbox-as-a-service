@@ -12,6 +12,7 @@
 #   naas-tenant-edge は provisioner がテナントの NetBox だけをつなぐ。NaaS のサービスはどれもつながない
 #   haas-tenant-edge 外部（platform）。198.18.20.0/24。Traefik（.2）と haas-control（.3）→ テナントの Headscale。
 #             haas-provisioner がテナントの Headscale をつなぐ（.128 以降の自動割り当て）
+#   otel-egress 198.18.21.0/24 と fd00:198:18:21::/64。otel-collector だけが外（New Relic）へ出る網（プロファイル otel。docs/otel-design.md）
 # internal の固定アドレスは、NaaS が .3（auth）を使う。HaaS で固定アドレスが要るものは .20 以降にする
 name: naas
 
@@ -34,6 +35,17 @@ x-healthcheck: &healthcheck
   timeout: 5s
   retries: 3
   start_period: 30s
+
+# OpenTelemetry（docs/otel-design.md 3.1）。Go のサービスの environment に <<: で入れ、OTEL_SERVICE_NAME を足す。
+# 送り先は Makefile が OTEL_COLLECTOR_URL に入れる（OTEL_ENABLED=true のときだけ。空ならサービスは何も送らない）。
+# 環境の名前は env ファイルの OTEL_DEPLOYMENT_ENVIRONMENT（開発は dev。書かなければ prod）。
+# service.version は入れない（コミットごとに値が変わると、更新のたびに 10 個のサービスがどれも作り直され、構築中のジョブが止まるため）
+x-otel-naas: &otel-naas
+  OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_COLLECTOR_URL:-}
+  OTEL_RESOURCE_ATTRIBUTES: deployment.environment.name=${OTEL_DEPLOYMENT_ENVIRONMENT:-prod},service.namespace=naas
+x-otel-haas: &otel-haas
+  OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_COLLECTOR_URL:-}
+  OTEL_RESOURCE_ATTRIBUTES: deployment.environment.name=${OTEL_DEPLOYMENT_ENVIRONMENT:-prod},service.namespace=haas
 
 services:
   mysql:
@@ -94,6 +106,8 @@ services:
     build: ./services/auth
     image: naas-auth:local
     environment:
+      <<: *otel-naas
+      OTEL_SERVICE_NAME: naas-auth
       DB_DSN_FILE: /run/secrets/db_auth_dsn
       INTERNAL_API_TOKEN_FILE: /run/secrets/internal_api_token
       # 管理 API の Bearer。admin-portal と同じ値（admin_portal_api_token）
@@ -145,6 +159,8 @@ services:
     build: ./services/tenant
     image: naas-tenant:local
     environment:
+      <<: *otel-naas
+      OTEL_SERVICE_NAME: naas-tenant
       DB_DSN_FILE: /run/secrets/db_tenant_dsn
       # 受け口のトークン（呼び出し元ごとに別の値）
       PROVISIONER_API_TOKEN_FILE: /run/secrets/provisioner_api_token
@@ -183,6 +199,8 @@ services:
     build: ./services/notifier
     image: naas-notifier:local
     environment:
+      <<: *otel-naas
+      OTEL_SERVICE_NAME: naas-notifier
       DB_DSN_FILE: /run/secrets/db_notify_dsn
       INTERNAL_API_TOKEN_FILE: /run/secrets/internal_api_token
       # 一覧だけを読めるトークン。admin-portal と同じ値（admin_portal_api_token）
@@ -220,6 +238,8 @@ services:
     build: ./services/provisioner
     image: naas-provisioner:local
     environment:
+      <<: *otel-naas
+      OTEL_SERVICE_NAME: naas-provisioner
       TENANT_URL: http://tenant:8080
       NOTIFIER_URL: http://notifier:8080
       INTERNAL_API_TOKEN_FILE: /run/secrets/internal_api_token
@@ -270,6 +290,8 @@ services:
       target: user-portal
     image: naas-user-portal:local
     environment:
+      <<: *otel-naas
+      OTEL_SERVICE_NAME: naas-user-portal
       PUBLIC_URL: ${USER_PORTAL_URL:?}
       TENANT_URL: http://tenant:8080
       TENANT_API_TOKEN_FILE: /run/secrets/user_portal_api_token
@@ -300,6 +322,8 @@ services:
       target: admin-portal
     image: naas-admin-portal:local
     environment:
+      <<: *otel-naas
+      OTEL_SERVICE_NAME: naas-admin-portal
       PUBLIC_URL: ${ADMIN_PORTAL_URL:?}
       TENANT_URL: http://tenant:8080
       TENANT_API_TOKEN_FILE: /run/secrets/admin_portal_api_token
@@ -344,6 +368,8 @@ services:
     build: ./services/haas-tenant
     image: naas-haas-tenant:local
     environment:
+      <<: *otel-haas
+      OTEL_SERVICE_NAME: haas-tenant
       DB_DSN_FILE: /run/secrets/db_haas_tenant_dsn
       # 受け口のトークン（呼び出し元ごとに別の値）
       PROVISIONER_API_TOKEN_FILE: /run/secrets/haas_provisioner_api_token
@@ -392,6 +418,8 @@ services:
     build: ./services/haas-provisioner
     image: naas-haas-provisioner:local
     environment:
+      <<: *otel-haas
+      OTEL_SERVICE_NAME: haas-provisioner
       TENANT_URL: http://haas-tenant:8080
       NOTIFIER_URL: http://notifier:8080
       INTERNAL_API_TOKEN_FILE: /run/secrets/internal_api_token
@@ -442,6 +470,8 @@ services:
     build: ./services/haas-control
     image: naas-haas-control:local
     environment:
+      <<: *otel-haas
+      OTEL_SERVICE_NAME: haas-control
       TENANT_URL: http://haas-tenant:8080
       # haas-tenant の /control を呼ぶときのトークン
       CONTROL_API_TOKEN_FILE: /run/secrets/haas_control_api_token
@@ -472,6 +502,8 @@ services:
       target: haas-user-portal
     image: naas-haas-user-portal:local
     environment:
+      <<: *otel-haas
+      OTEL_SERVICE_NAME: haas-user-portal
       PUBLIC_URL: ${HAAS_USER_PORTAL_URL:?}
       TENANT_URL: http://haas-tenant:8080
       TENANT_API_TOKEN_FILE: /run/secrets/haas_user_portal_api_token
@@ -499,6 +531,65 @@ services:
       haas-control: { condition: service_healthy }
       traefik-config: { condition: service_completed_successfully }
 
+  # ======== OpenTelemetry（docs/otel-design.md）========
+  # 各サービスと Traefik から OTLP/HTTP（4318）で受け、外（New Relic）へ出す唯一の出口。プロファイル otel に入れ、
+  # Makefile が OTEL_ENABLED=true のときだけ起動する。設定は deploy/otel/config.yaml に、送り先のファイル（/etc/otelcol/exporters.yaml。
+  # 本番は compose.prod.yaml、開発は compose.dev.yaml で渡す）を重ねる。サービスは止まっていても困らない（送信は非同期）ので、
+  # どのサービスも depends_on に入れない
+  otel-collector:
+    # Go のサービスと同じ制限（ルートを読み取り専用、cap を全部外す、プロセス数の上限 128）
+    <<: *go
+    # 版はタグと digest（multi-arch の index）で固定する。部品の名前と設定の書式は版で変わるので、上げるときは
+    # deploy/otel/config.yaml の先頭の注意を読む
+    image: otel/opentelemetry-collector-contrib:0.166.0@sha256:3e18fe04181de50bdd72e23ad4a4d6214b54351e63d496f1c58127cc4541ad7f
+    profiles: [otel]
+    # イメージの既定（10001）をはっきり書く。root では動かさない
+    user: "10001:10001"
+    # 設定のファイル（deploy/otel/*.yaml）はバインドマウントで、Collector は起動のときにだけ読む。中身が変わっても compose は
+    # 作り直さないので、Makefile が設定の cksum をこのラベルに入れ、変わったときだけ make prod-up / dev-up で作り直されるようにする
+    labels:
+      io.naas.otel-config: ${OTEL_CONFIG_HASH:-}
+    command: ["--config=file:/etc/otelcol/config.yaml", "--config=file:/etc/otelcol/exporters.yaml"]
+    environment:
+      # Go のヒープの目安。memory_limiter（170MiB）より少し下にする
+      GOMEMLIMIT: 160MiB
+      # tail_sampling で、エラー・遅い・構築ジョブのどれでもないトレースを残す割合（env ファイル。既定 5）
+      OTEL_TRACE_SAMPLE_PERCENT: ${OTEL_TRACE_SAMPLE_PERCENT:-5}
+      # ホストと Traefik のメトリクスに付ける環境の名前
+      OTEL_DEPLOYMENT_ENVIRONMENT: ${OTEL_DEPLOYMENT_ENVIRONMENT:-prod}
+    volumes:
+      - ./deploy/otel/config.yaml:/etc/otelcol/config.yaml:ro
+      - ./deploy/otel/healthcheck.yaml:/etc/otelcol/healthcheck.yaml:ro
+      # ホストのメトリクス（host_metrics）が読むファイルだけを、1 つずつ読み取り専用で見せる。/proc や / を丸ごと渡さない
+      # （ほかのプロセスのコマンドラインなどを読ませないため）。docker.sock も渡さない。
+      # ネットワークは /proc/1/net/dev（ホストの網の名前空間）を /proc/net/dev として見せる
+      - /proc/stat:/hostfs/proc/stat:ro
+      - /proc/meminfo:/hostfs/proc/meminfo:ro
+      - /proc/loadavg:/hostfs/proc/loadavg:ro
+      - /proc/uptime:/hostfs/proc/uptime:ro
+      - /proc/diskstats:/hostfs/proc/diskstats:ro
+      - /proc/filesystems:/hostfs/proc/filesystems:ro
+      - /proc/1/mountinfo:/hostfs/proc/1/mountinfo:ro
+      - /proc/1/net/dev:/hostfs/proc/net/dev:ro
+    networks:
+      # 受信：Go のサービス（internal）と Traefik（edge）から。ホストのポートは公開しない
+      internal: {}
+      edge: {}
+      # 送信：外へ出るのはこの網だけ（IPv4 と IPv6 の既定経路をここにする。edge 側から出さない）。
+      # edge は IPv6 を持つので、otel-egress にも IPv6 を持たせないと、送り先に AAAA があるとき IPv6 の通信が edge から出てしまう
+      otel-egress:
+        gw_priority: 1
+    mem_limit: 256m
+    healthcheck:
+      # イメージに wget などが無いので、Collector 自身の validate で health_check を読む（deploy/otel/healthcheck.yaml）
+      test: ["CMD", "/otelcol-contrib", "validate", "--config=file:/etc/otelcol/healthcheck.yaml"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+      # 起動の直後（start_period の間）は 2 秒ごとに確かめる。up --wait が最初の 30 秒の間隔を待たずに済む
+      start_interval: 2s
+
 networks:
   internal:
     # 外へは出られない網。NaaS のサービスどうしだけが話す
@@ -510,6 +601,19 @@ networks:
           ip_range: 198.18.17.128/25   # 固定アドレス（auth の .3 など）は前半
   edge:
     external: true
+  # otel-collector が外（New Relic）へ出るためだけの網。ほかのサービスはつながない。
+  # 198.18.0.0/15 の中なので、テナントからは deploy/firewall.sh の規則（BLOCK_DSTS）で届かない。
+  # IPv6（ULA。外へは Docker が NAT する）も持たせ、Collector の IPv6 の既定経路もこちらにする
+  otel-egress:
+    enable_ipv6: true
+    ipam:
+      config:
+        - subnet: 198.18.21.0/24
+          gateway: 198.18.21.1
+          ip_range: 198.18.21.128/25
+        - subnet: fd00:198:18:21::/64
+          gateway: fd00:198:18:21::1
+          ip_range: fd00:198:18:21:8000::/65
   mail:
     external: true
   haas-tenant-edge:

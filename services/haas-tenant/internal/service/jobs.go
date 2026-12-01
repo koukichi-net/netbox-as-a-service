@@ -157,7 +157,7 @@ func (s *Service) ClaimJob(ctx context.Context, worker string) (*Job, error) {
 			}
 			err = s.apply(ctx, tx, in, state.StartEvent(j.Type), systemActor(worker), "job_started", detail, nil)
 			if errors.Is(err, state.ErrInvalidTransition) {
-				s.log.Error("インスタンスの状態と合わないジョブを失敗にします", "job_id", j.ID, "instance_id", in.ID, "status", in.Status)
+				s.log.ErrorContext(ctx, "インスタンスの状態と合わないジョブを失敗にします", "job_id", j.ID, "instance_id", in.ID, "status", in.Status)
 				if err := s.failJobRow(ctx, tx, j.ID, "インスタンスの状態 "+string(in.Status)+" と合わないため取り消しました", now); err != nil {
 					return err
 				}
@@ -177,7 +177,7 @@ func (s *Service) ClaimJob(ctx context.Context, worker string) (*Job, error) {
 			uc, err := s.userConfig(ctx, tx, in)
 			if err != nil {
 				// 鍵の取り違えなど。ジョブを渡さず、運用者が気づけるようにエラーで返す（値はログに出さない）
-				s.log.Error("ジョブの user_config を作れません（DATA_KEY_FILE を確かめてください）", "job_id", j.ID, "instance_id", in.ID, "err", err)
+				s.log.ErrorContext(ctx, "ジョブの user_config を作れません（DATA_KEY_FILE を確かめてください）", "job_id", j.ID, "instance_id", in.ID, "err", err)
 				return err
 			}
 			j.status = "running"
@@ -204,7 +204,7 @@ func (s *Service) failJobRow(ctx context.Context, tx *sql.Tx, jobID, msg string,
 func (s *Service) giveUpExpired(ctx context.Context, tx *sql.Tx, j *Job, in *Instance, prevWorker string) error {
 	now := s.Now()
 	msg := "ワーカーの応答が途絶えたまま試行回数の上限に達しました（ロックの期限切れ）"
-	s.log.Warn("取り直しの上限に達したジョブを失敗にします", "job_id", j.ID, "instance_id", in.ID, "attempts", j.Attempts)
+	s.log.WarnContext(ctx, "取り直しの上限に達したジョブを失敗にします", "job_id", j.ID, "instance_id", in.ID, "attempts", j.Attempts)
 	if err := s.failJobRow(ctx, tx, j.ID, msg, now); err != nil {
 		return err
 	}
@@ -216,7 +216,7 @@ func (s *Service) giveUpExpired(ctx context.Context, tx *sql.Tx, j *Job, in *Ins
 	})
 	if errors.Is(err, state.ErrInvalidTransition) {
 		// インスタンスの状態がすでに食い違っている（本来は起きない）。ジョブだけを失敗にしておく
-		s.log.Error("インスタンスの状態と合わないジョブです", "job_id", j.ID, "instance_id", in.ID, "status", in.Status)
+		s.log.ErrorContext(ctx, "インスタンスの状態と合わないジョブです", "job_id", j.ID, "instance_id", in.ID, "status", in.Status)
 		return nil
 	}
 	return err
@@ -402,7 +402,7 @@ func (s *Service) sameAPIKey(ctx context.Context, tx *sql.Tx, instanceID, key st
 	}
 	cur, err := s.box.Open(enc, apiKeyAAD(instanceID))
 	if err != nil {
-		s.log.Warn("保存してある API キーを開けないため、受け取ったキーで上書きします", "instance_id", instanceID)
+		s.log.WarnContext(ctx, "保存してある API キーを開けないため、受け取ったキーで上書きします", "instance_id", instanceID)
 		return false, nil
 	}
 	return subtle.ConstantTimeCompare(cur, []byte(key)) == 1, nil

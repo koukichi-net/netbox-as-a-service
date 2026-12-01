@@ -23,6 +23,7 @@ import (
 	"github.com/koukichi-net/netbox-as-a-service/services/auth/internal/password"
 	"github.com/koukichi-net/netbox-as-a-service/services/auth/internal/server"
 	"github.com/koukichi-net/netbox-as-a-service/services/auth/internal/store"
+	"github.com/koukichi-net/netbox-as-a-service/services/auth/internal/telemetry"
 )
 
 // listenAddr は公開側（画面と OIDC）の待ち受け。管理 API は ADMIN_LISTEN_ADDR（既定 :8081）に分ける。
@@ -40,10 +41,23 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "healthcheck" {
 		os.Exit(healthcheck())
 	}
-	log := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	base := slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo})
+	// OpenTelemetry（OTEL_EXPORTER_OTLP_ENDPOINT が空なら何もしない）。DB を開く前に始める
+	tel, telErr := telemetry.Setup(context.Background(), telemetry.Options{ServiceName: "naas-auth", Logger: slog.New(base)})
+	log := slog.New(tel.LogHandler(base))
 	slog.SetDefault(log)
-	if err := run(log); err != nil {
+	if telErr != nil {
+		log.Warn("OpenTelemetry を始められません。計装なしで続けます", "err", telErr)
+	}
+	err := run(log)
+	if err != nil {
 		log.Error("終了します", "err", err)
+	}
+	// 送り残しを flush する（上限 5 秒）
+	if err := tel.Shutdown(context.Background()); err != nil {
+		log.Warn("OpenTelemetry の送り残しを送れませんでした", "err", err)
+	}
+	if err != nil {
 		os.Exit(1)
 	}
 }
@@ -172,6 +186,10 @@ func run(log *slog.Logger) error {
 		}
 	}
 	srv.Shutdown(shutdownCtx)
+	// 送り残しの flush は、HTTP の停止に使った時間の残りの中で行う（graceful shutdown の全体を延ばさない）
+	if err := telemetry.Shutdown(shutdownCtx); err != nil {
+		log.Warn("OpenTelemetry の送り残しを送れませんでした", "err", err)
+	}
 	return runErr
 }
 

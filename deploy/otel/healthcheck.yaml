@@ -1,0 +1,23 @@
+# docker のヘルスチェック用（compose.yaml の otel-collector）。Collector を起動せず、`otelcol-contrib validate` で読むだけ。
+# イメージには Collector の本体しか無く（シェルも wget も無い）、HTTP で自分を確かめる道具が無い。そこで、
+# 設定の値を HTTP で取る仕組み（http プロバイダー）に、動いている Collector の health_check（config.yaml）を読ませる。
+#   200 で "ok" が返る → 読み込めて validate が成功する（healthy）
+#   つながらない・503（起動中や停止中）→ 読み込みに失敗して validate が 0 以外で終わる（unhealthy）
+# 下のパイプラインは validate を通すためだけのもので、何も受けず何も送らない
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 127.0.0.1:0
+exporters:
+  debug: {}
+service:
+  telemetry:
+    resource:
+      attributes:
+        - name: healthcheck
+          value: ${http://127.0.0.1:13133/}
+  pipelines:
+    traces:
+      receivers: [otlp]
+      exporters: [debug]

@@ -9,6 +9,8 @@ import (
 	"io"
 	"net/http"
 	"time"
+
+	"github.com/koukichi-net/netbox-as-a-service/services/auth/internal/telemetry"
 )
 
 // Message は notifier に送る依頼。
@@ -40,7 +42,7 @@ func NewClient(baseURL, token string) *Client {
 	return &Client{
 		BaseURL:  baseURL,
 		Token:    token,
-		HTTP:     &http.Client{Timeout: 5 * time.Second},
+		HTTP:     &http.Client{Timeout: 5 * time.Second, Transport: telemetry.Transport("notifier", nil)},
 		Attempts: 3,
 		Backoff:  500 * time.Millisecond,
 	}

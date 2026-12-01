@@ -11,6 +11,10 @@ import (
 	"regexp"
 	"strconv"
 	"time"
+
+	"go.opentelemetry.io/otel/attribute"
+
+	"github.com/koukichi-net/netbox-as-a-service/services/notifier/internal/telemetry"
 )
 
 type SMTPConfig struct {
@@ -34,6 +38,9 @@ func IsPermanent(err error) bool {
 
 // Send は 1 通を 1 宛先に送る。
 func Send(ctx context.Context, cfg SMTPConfig, from, to string, msg []byte) (err error) {
+	// SMTP の送信を子の span にする（宛先や本文は載せない）
+	ctx, span := telemetry.StartClientSpan(ctx, "smtp send", attribute.String("peer.service", "smtp"))
+	defer func() { telemetry.End(span, err) }()
 	addr := net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.Port))
 	timeout := cfg.Timeout
 	if timeout <= 0 {

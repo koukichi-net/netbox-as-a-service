@@ -10,11 +10,14 @@ import (
 	"sync"
 	"time"
 
+	"go.opentelemetry.io/otel/attribute"
+
 	"github.com/koukichi-net/netbox-as-a-service/services/provisioner/internal/catalog"
 	"github.com/koukichi-net/netbox-as-a-service/services/provisioner/internal/clients"
 	"github.com/koukichi-net/netbox-as-a-service/services/provisioner/internal/config"
 	"github.com/koukichi-net/netbox-as-a-service/services/provisioner/internal/dockercli"
 	"github.com/koukichi-net/netbox-as-a-service/services/provisioner/internal/stack"
+	"github.com/koukichi-net/netbox-as-a-service/services/provisioner/internal/telemetry"
 )
 
 type TenantAPI interface {
@@ -115,9 +118,20 @@ loop:
 }
 
 func (w *Worker) handle(parent context.Context, job *clients.Job) {
+	// ジョブ 1 件を 1 本のトレースにする（docs/otel-design.md 3.2）。claim の空振りには span を作らない。
+	// job.kind と job.id は ctx に載せ、根の span だけでなく、段階、Docker、HTTP の呼び出しのすべての span に付ける
+	// （Collector の tail_sampling は根の span が届く前に判定するため）
+	kind := jobKind(job.Type)
+	parent = telemetry.WithSpanAttributes(parent, attribute.String("job.kind", kind), attribute.String("job.id", job.ID))
+	parent, span := telemetry.StartRoot(parent, "job "+kind, attribute.String("instance.id", job.Instance.NetboxID))
 	log := w.Log.With("job_id", job.ID, "job_type", job.Type, "netbox_id", job.Instance.NetboxID, "attempts", job.Attempts)
-	log.Info("job started")
+	log.InfoContext(parent, "job started")
 	started := time.Now()
+	outcome, jobErr := "failure", error(nil)
+	defer func() {
+		recordJob(parent, kind, outcome, time.Since(started))
+		telemetry.End(span, jobErr)
+	}()
 	lease := clients.Lease{JobID: job.ID, WorkerID: w.Cfg.WorkerID, LeaseID: job.LeaseID}
 
 	// ジョブ全体の期限。heartbeat が 409 を受けたら ErrLockLost を原因にして止める
@@ -128,7 +142,8 @@ func (w *Worker) handle(parent context.Context, job *clients.Job) {
 	hbDone := make(chan struct{})
 	go func() {
 		defer close(hbDone)
-		w.heartbeat(ctx, cancel, lease, log)
+		// heartbeat は数十秒おきなので span を作らない（tenant 側でも作らない）
+		w.heartbeat(telemetry.Untraced(ctx), cancel, lease, log)
 	}()
 
 	res, redact, err := w.process(ctx, job, log)
@@ -144,16 +159,20 @@ func (w *Worker) handle(parent context.Context, job *clients.Job) {
 	switch {
 	case err == nil:
 		if cerr := w.retry(finCtx, func(c context.Context) error { return w.Tenant.Complete(c, lease, res) }); cerr != nil {
-			log.Error("complete failed", "error", cerr)
+			log.ErrorContext(parent, "complete failed", "error", cerr)
+			jobErr = cerr
 			return
 		}
-		log.Info("job succeeded", "duration", took, "netbox_version", res.NetboxVersion, "netbox_image", res.NetboxImage)
+		outcome = "success"
+		log.InfoContext(parent, "job succeeded", "duration", took, "netbox_version", res.NetboxVersion, "netbox_image", res.NetboxImage)
 	case lockLost:
-		log.Warn("job abandoned: lock lost", "error", redact(err.Error()))
+		outcome, jobErr = "lock_lost", err
+		log.WarnContext(parent, "job abandoned: lock lost", "error", redact(err.Error()))
 	case parent.Err() != nil:
-		log.Warn("job interrupted by shutdown; releasing", "error", redact(err.Error()))
+		outcome, jobErr = "interrupted", err
+		log.WarnContext(parent, "job interrupted by shutdown; releasing", "error", redact(err.Error()))
 		if rerr := w.retry(finCtx, func(c context.Context) error { return w.Tenant.Release(c, lease) }); rerr != nil {
-			log.Error("release failed", "error", rerr)
+			log.ErrorContext(parent, "release failed", "error", rerr)
 		}
 	default:
 		var pe permanentError
@@ -163,9 +182,11 @@ func (w *Worker) handle(parent context.Context, job *clients.Job) {
 			Retryable:  !errors.As(err, &pe),
 			RolledBack: errors.As(err, &rb),
 		}
-		log.Error("job failed", "error", f.Error, "retryable", f.Retryable, "rolled_back", f.RolledBack, "duration", took)
+		jobErr = err
+		span.SetAttributes(attribute.Bool("job.retryable", f.Retryable), attribute.Bool("job.rolled_back", f.RolledBack))
+		log.ErrorContext(parent, "job failed", "error", f.Error, "retryable", f.Retryable, "rolled_back", f.RolledBack, "duration", took)
 		if ferr := w.retry(finCtx, func(c context.Context) error { return w.Tenant.Fail(c, lease, f) }); ferr != nil {
-			log.Error("fail report failed", "error", ferr)
+			log.ErrorContext(parent, "fail report failed", "error", ferr)
 		}
 	}
 }

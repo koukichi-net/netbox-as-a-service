@@ -50,7 +50,7 @@ func writeErrorRedirect(w http.ResponseWriter, status int, code, msg, redirect s
 
 // jsonInternalError は JSON の API（管理 API、画面から呼ぶ API）の内部エラー。
 func (s *Server) jsonInternalError(w http.ResponseWriter, r *http.Request, err error) {
-	s.log.Error("内部エラー", "method", r.Method, "pattern", r.Pattern, "err", err)
+	s.log.ErrorContext(r.Context(), "内部エラー", "method", r.Method, "pattern", r.Pattern, "err", err)
 	writeError(w, http.StatusInternalServerError, "internal_error", internalErrorMessage, nil)
 }
 

@@ -2,6 +2,7 @@
 
 本番のサーバーでの配備、更新、バックアップ、サービスの追加、障害の見方をまとめる。構成の正本は `docs/design.md` の 13 章。
 2 つ目の製品 HaaS（Headscale as a Service。設計は `docs/haas-design.md`）の配備と運用は 7 章で扱う。
+New Relic へのトレース、メトリクス、ログの送信（OpenTelemetry。設計は `docs/otel-design.md`）は 8 章で扱う。既定では無効。
 
 - compose プロジェクトは 2 つ：`platform`（`platform/`。Traefik と mailserver）と `naas`（直下。NaaS 本体と HaaS のサービス）
 - 操作は `make`（リポジトリの直下で実行）。`make help` で一覧が出る
@@ -448,3 +449,166 @@ DB `haas_tenant`、`secrets/` の HaaS の秘密、ボリューム `naas_haas-pr
 | `make prod-up` が「設定が足りません」で止まる | 直前に出る `required variable ... is missing a value` の変数を `prod.env` に足す（`diff deploy/env/prod.env.example deploy/env/prod.env`）。このときはまだ何も変わっていない |
 | ポータルに「接続を直す」が出る（haas-control の 502 `operator_key_rejected`） | Headscale が運営用の API キーを受け付けない。利用者が自分の API キーで Headscale を直接呼び、運営用のキーを失効させたか消したときに起きる（防げない）。利用者か管理者が「接続を直す」を押すと、haas-tenant が設定を変えない作り直し（reconfigure）を積み、haas-provisioner が運営用のキーを作り直すと、ポータルから操作できる状態に戻る。データ（ユーザー、端末、設定）は消えない。続けて起きるなら、利用者に運営用のキーを消さないよう伝える |
 | `secrets/haas_data_key` を失った・変えてしまった | haas-tenant が DB に保存した運営用の API キーと、利用者が設定した OIDC のクライアントシークレットを読めなくなる。バックアップ（3 章）から戻す。戻せないときは、運営用のキーはインスタンスごとに「接続を直す」で作り直し、OIDC のシークレットは利用者に入れ直してもらう。`haas_data_key` を作り直さない（`deploy/gen-secrets.sh` は既存のファイルを上書きしない） |
+
+## 8. OpenTelemetry（New Relic へ送る）
+
+NaaS と HaaS の Go のサービス 10 個のトレース、メトリクス、ログ（WARN 以上）と、Traefik とホストのメトリクスを、New Relic（US リージョン）へ送る。
+設計の基準は `docs/otel-design.md`。既定では無効で、`prod.env` の `OTEL_ENABLED=true` と、ライセンスキーのファイル（8.1）がそろったときだけ動く。
+
+| もの | 名前・値 |
+|---|---|
+| Collector | compose のサービス `otel-collector`（プロジェクト `naas`、プロファイル `otel`）。コンテナ `naas-otel-collector-1`。イメージ `otel/opentelemetry-collector-contrib`（版と digest は `compose.yaml`） |
+| 設定 | `deploy/otel/config.yaml`（受け口、間引き、属性の削除、ホストのメトリクス）に、本番は `deploy/otel/exporters.prod.yaml`（New Relic）、開発は `deploy/otel/exporters.dev.yaml`（標準出力とファイル）を重ねる |
+| 送り先 | `https://otlp.nr-data.net`（OTLP/HTTP、gzip、ヘッダー `api-key`） |
+| ライセンスキー | `secrets/newrelic_license_key`（運営者が置く。`deploy/gen-secrets.sh` は作らない）。コンテナには `/run/secrets/newrelic_license_key` として渡り、Collector が設定の `${file:...}` で読む |
+| 網 | 受信は `internal`（Go のサービス）と `edge`（Traefik）の 4318 番。ホストのポートは公開しない。外へ出るのは `otel-egress`（198.18.21.0/24 と fd00:198:18:21::/64）だけで、ほかのサービスはつながない。Collector の IPv4 と IPv6 の既定経路はどちらも `otel-egress`（`edge` も IPv6 を持つので、`otel-egress` に IPv6 が無いと、送り先に AAAA があるとき IPv6 の通信が `edge` から出てしまう） |
+| Traefik | `platform/compose.otel.yaml` を重ねたときだけ、60 秒ごとに送る。Collector で残すのは、入口ごとの要求数（状態コードは 2xx〜5xx の組。`0xx` は応答を返す前に切れた接続）、入口ごとの処理時間、開いている接続の数、設定の再読み込み、証明書の期限だけ（ヘルスチェック用の入口 `ping` は除く） |
+| ホスト | `/proc` のうち使うファイルだけを読み取り専用で Collector に見せる。CPU（user、system、idle、wait、steal）、メモリ（used、free、cached、buffered）、ロードアベレージ、`/` の使用量、実機のディスクの入出力と回数と使用時間、実機のネットワークの入出力とエラー。docker.sock は渡さない |
+| 設定の反映 | `deploy/otel/*.yaml` はバインドマウントで、Collector は起動のときにだけ読む。Makefile が設定の cksum を Collector のラベル（`io.naas.otel-config`）に入れるので、設定が変わると `make prod-up` / `make dev-up` で Collector だけが作り直される（変わらなければ作り直さない） |
+| 設定の項目 | `prod.env` の `OTEL_ENABLED`（既定 false）、`OTEL_TRACE_SAMPLE_PERCENT`（エラー・2 秒より遅い・構築ジョブのどれでもないトレースを残す割合。既定 5） |
+
+- Collector が止まっていても、サービスの動作には影響しない（送信は非同期）
+- ファイアウォール（`deploy/firewall.sh`）は変えていない。`otel-egress` は 198.18.0.0/15 の中なので、いまの規則でテナントからは届かない。有効にするときに `firewall.sh` の入れ直しは要らない
+- `/` の使用量は Collector のコンテナの中の `/hostfs` の statfs で取る。値は Docker のデータ（`/var/lib/docker`）を置いたファイルシステムのもの。
+  本番は `/` と `/var/lib/docker` が同じファイルシステムなので（確かめた）、`/` の値になる。あとで `/var/lib/docker` を別のディスクに移したときは、そのディスクの値に変わる
+- Collector の既定経路を `otel-egress` にする設定（compose の `gw_priority`）には、Docker Engine 28 以上と Compose 2.33.1 以上が要る（本番は Engine 29.10.1、Compose 5.8.1 で満たしている）
+
+### 8.1 ライセンスキーを置く
+
+New Relic の「API keys」で、US リージョンのアカウントの `INGEST - LICENSE` のキーを作る（またはアカウントの既存のライセンスキーを使う）。
+サーバーで、値を画面と履歴に残さずに置く（`read -s` は入力を表示せず、値はシェルの履歴に入らない）。
+`read -rs -p` は bash の書き方（本番サーバーのシェルは bash。sh や dash では `-p` と `-s` が使えない）：
+
+```sh
+cd <置き場所>
+( umask 077; read -rs -p 'license key: ' k; printf '%s' "$k" > secrets/newrelic_license_key ); echo
+chmod 644 secrets/newrelic_license_key   # Collector（コンテナの中の uid 10001）が読めるように。保護は secrets/ の 0700 で行う
+wc -c < secrets/newrelic_license_key     # 40（New Relic のライセンスキーは 40 文字。値は表示しない）
+```
+
+- `printf '%s'` で書くので、末尾に改行は付かない（付いていても Collector は読み飛ばす）
+- `cat` などで中身を表示しない。チャットやシェルの履歴にキーを残さない
+- `make prod-up` は、`OTEL_ENABLED=true` なのにこのファイルが無いか空のとき、またはほかの利用者が読めない（0644 でない）ときに、何も変えずに止まる
+- キーを替えるときは、同じ手順でファイルを書き換えてから `docker restart naas-otel-collector-1`（Collector はキーを起動のときに読む）
+
+### 8.2 有効にする
+
+影響：`make prod-up` で、Traefik（環境変数が増える）と Go のサービス 10 個（`OTEL_EXPORTER_OTLP_ENDPOINT` が変わる）が作り直される。80/443/8443 とログイン、管理者ポータルが数秒〜数十秒つながらない。テナントは止まらない。
+provisioner と haas-provisioner も作り直されるので、構築中のジョブは中断される。構築中のジョブが無いとき（管理者ポータルの NaaS と HaaS のジョブの一覧で、実行中のものが無いこと）に行う。
+
+1. 8.1 でキーを置く
+2. `prod.env` に `OTEL_ENABLED=true` を書く（`diff deploy/env/prod.env.example deploy/env/prod.env` で項目を確かめる）
+3. `make prod-up`（`otel-collector` も起動し、healthy になるまで待つ）
+4. 確かめる：
+   - `docker ps --filter name=naas-otel-collector-1` が healthy
+   - `docker logs --since 10m naas-otel-collector-1 2>&1 | grep -E '"level":"(warn|error)"'` に何も出ない。`401` や `403` が出たらキーが違う（8.1 で置き直す）
+   - Collector の既定経路が IPv4、IPv6 とも `otel-egress`（198.18.21.1 と fd00:198:18:21::1）で、どちらでも外へ出られる：
+     `docker run --rm --network container:naas-otel-collector-1 alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf sh -c 'ip route | grep default; ip -6 route | grep default; nc -z -w 5 1.1.1.1 443 && echo v4 ok; nc -z -w 5 2606:4700:4700::1111 443 && echo v6 ok'`。
+     IPv6 で出られなくても、送信は IPv4 に切り替わって届く（開発環境の Docker Desktop は IPv6 で外へ出られないので、ここでしか確かめられない）
+   - 数分後、New Relic の NRQL で、ホスト（`host.name` が `naas-prod`）、Traefik（`service.name` が `traefik`）、Collector 自身（`otel-collector`）、
+     Go のサービス（`naas-auth` など。サービス側の計装が入った版から）が出る：
+     `FROM Metric SELECT count(*) WHERE deployment.environment.name = 'prod' FACET service.name, host.name SINCE 30 minutes ago`
+
+Traefik は platform（naas より先）で起動するので、Collector が起動するまでの 1 回目の送信は失敗し、Traefik のログに出る。次の送信（60 秒後）からは届く。
+
+### 8.3 送っている量を見る
+
+New Relic の無料枠は月 100GB。目安は月 10GB 以下（設計の 1 章）。
+
+- New Relic の画面：「Administration」→「Data management」→「Data ingestion」（日ごと、種類ごとの GB）
+- NRQL（日ごと、種類ごと）：`FROM NrConsumption SELECT sum(GigabytesIngested) WHERE productLine = 'DataPlatform' SINCE 30 days ago FACET usageMetric TIMESERIES 1 day`
+- NRQL（今月の合計。1 時間ごとに計算され、出るまで 3 時間ほどかかる）：`FROM NrMTDConsumption SELECT latest(GigabytesIngested) WHERE productLine = 'DataPlatform'`
+- Collector が送った件数と失敗の数（Collector 自身のメトリクス。これだけを送っている）：
+  `FROM Metric SELECT sum(otelcol_exporter_sent_spans), sum(otelcol_exporter_sent_metric_points), sum(otelcol_exporter_sent_log_records) WHERE service.name = 'otel-collector' SINCE 1 day ago TIMESERIES 1 hour`。
+  失敗は `otelcol_exporter_send_failed_*`（送れなかった）と `otelcol_exporter_enqueue_failed_*`（待ち行列があふれて捨てた）
+- サーバーの上では `docker logs --since 1h naas-otel-collector-1 2>&1 | grep -c '"level":"error"'`（送信の失敗が続いていないか）
+
+量が多すぎるときは、`OTEL_TRACE_SAMPLE_PERCENT` を下げる（トレース）、`deploy/otel/config.yaml` の `filter/metrics` で要らないメトリクスを落とす（メトリクス）。
+どちらも `make prod-up` で反映する。`deploy/otel/*.yaml` を変えたときは、Makefile が設定の cksum をラベルにして渡すので、Collector だけが作り直される。
+`OTEL_TRACE_SAMPLE_PERCENT` は Collector の環境変数なので、変えたときも Collector だけが作り直される。Go のサービスは作り直されない。
+
+- make を通さずに設定を読み直させるときは `docker restart naas-otel-collector-1`（バインドマウントは起動のたびにつなぎ直されるので、`git pull` でファイルが置き換わっていても新しい中身を読む）
+- `docker compose ... up -d` だけでは、設定のファイルが変わっても Collector は作り直されない（ラベルの値が変わらないため）
+
+### 8.4 量の見積もり（開発環境で測る）
+
+設計の 8 章の方法。開発環境の Collector は New Relic の代わりにボリューム `naas-dev_otel-output` のファイル（OTLP の JSON）へ書く。`deploy/otel/measure.sh` がその増え方を測る。
+
+```sh
+make dev-up OTEL_ENABLED=true                 # 開発環境を Collector 付きで起動する（キーは要らない）
+deploy/otel/measure.sh idle 10                # 1. 何もしない 10 分間（ほぼメトリクス）。30 日に伸ばした量も出る
+deploy/otel/measure.sh during make e2e        # 2. E2E を 1 回流す間（トレースとログ）
+deploy/otel/measure.sh estimate <1 の 10 分のバイト> <2 のバイト> <1 日に E2E と同じくらいの利用が何回あるか>
+```
+
+- 2 にはその間のメトリクス（何もしなくても出るもの）も入る。1 の量（10 分あたり）を時間で割り戻して差し引く
+- JSON のバイト数は New Relic の取り込み量そのものではない（New Relic は属性を 1 件ずつに持たせて数える）。件数（span、データポイント、ログ）も出るので、有効にしたあと 8.3 の実際の値と比べて補正する
+
+結果（2026-12-01、開発環境。Go のサービス 10 個は修正後のコードで組み直したもの、ホスト、Traefik、Collector 自身。`OTEL_TRACE_SAMPLE_PERCENT=5`）。
+測っている間、どのサービスも Collector も Traefik も、送信の失敗の警告を出していない。メトリクスの送信の回数は、どのサービスも測った時間（分）と合っている（何もしない 15 分で各 15 回）。
+
+| 測ったもの | バイト | 件数 |
+|---|---|---|
+| 1. 何もしない 15 分（10 分あたりに直した値） | 552,690（メトリクスだけ。トレースとログは 0） | データポイント 1,636、系列 163 |
+| 2. E2E 1 回目（26 件すべて成功。測った時間 9 分 33 秒） | 1,215,024（トレース 319,159、メトリクス 889,476、ログ 6,389） | span 481（トレース 104 本）、データポイント 2,115、ログ 6 |
+| 2. E2E 2 回目（26 件すべて成功。測った時間 9 分 20 秒） | 1,232,151（トレース 319,707、メトリクス 904,247、ログ 8,197） | span 493（トレース 99 本）、データポイント 2,144、ログ 8 |
+| 2 から、その時間ぶんの 1 を引いた利用のぶん（2 回の平均） | 約 702,000 | |
+
+月の見積もり（1 日の利用を E2E 20 回ぶんと置く）：何もしなくても出る量 2.39GB ＋ 利用のぶん 0.42GB ＝ **約 2.8GB / 月**（1 を引かずに足すと 3.1GB）。目安の 10GB 以下。
+
+| 信号 | 月の量 | 中身 |
+|---|---|---|
+| メトリクス（何もしなくても出るもの） | 2.39GB | 系列 163。1 分ごとに送る |
+| メトリクス（利用で増えるもの） | 0.23GB | 要求のあったルートと状態コードの組だけが増える（E2E 中は系列 455） |
+| トレース | 0.19GB | 1 回の E2E で 99〜104 本残った（エラー、2 秒より遅い、構築ジョブ、残りの 5%） |
+| ログ（WARN 以上） | 0.01GB 未満 | 1 回の E2E で 6〜8 件 |
+
+サービスごとの内訳：
+
+- 何もしない 10 分のメトリクス：ホスト 16%（系列 28）、tenant と haas-tenant 各 10.5%（系列 各 21。インスタンスとジョブの状態ごとの数）、Traefik 9%（系列 14）、haas-control と notifier 各 7%、ほかの Go のサービス 6 個 各 6%（系列 各 9。ほぼ Go ランタイム）、Collector 自身 4%（系列 6）
+- E2E 1 回のトレース：haas-provisioner 26%、haas-user-portal 14〜15%、haas-tenant 12%、naas-auth 11%、naas-provisioner 10%、ほかは各 8% 以下
+- E2E 中に残ったトレースのうち、約 4 分の 3 は「残りの 5%」で残ったもの。残りは構築ジョブ（2 回とも 18 本）と、状態コード 500 以上を含むもの（9〜10 本。多くは Headscale の ACL の取得。Headscale はポリシーが無いときも 500 を返す）
+
+前に測った値（2026-12-01。Collector の受け口の keep-alive、Traefik とホストのメトリクス、Go のサービスの修正の前）との比較：
+
+| | 前 | いま |
+|---|---|---|
+| 何もしない 10 分 | 862,535 バイト（系列 266） | 552,690 バイト（系列 163） |
+| E2E 1 回 | 2,275,858 バイト（span 752、トレース 132 本。E2E は約 15 分） | 約 1,224,000 バイト（span 約 490、トレース約 100 本。E2E は約 9 分） |
+| 月の見積もり | 約 4.3GB | 約 2.8GB |
+
+- 前の測定では、Go のサービスのメトリクスの送信の約 1 割が `EOF` で失敗していた（受け口の `keepalive.idle_timeout` を 5 分にして直した）
+- E2E にかかった時間は前の約 15 分から約 9 分に縮んだ（理由は確かめていない）。E2E の間のメトリクスは時間に比例して増えるので、2 の値はその分だけ前より小さく出ている。利用のぶんは 1 の量を時間で割り戻して差し引いているので、この違いの影響は小さい
+
+### 8.5 止める
+
+- ふだんの止め方：`prod.env` を `OTEL_ENABLED=false` にして `make prod-up`。Go のサービスは送り先が空になって何も送らなくなり、Traefik は送るのをやめ、`otel-collector` のコンテナは消える。
+  8.2 と同じく、Traefik と Go のサービス 10 個が作り直されて数秒〜数十秒つながらず、構築中のジョブは中断される。構築中のジョブが無いとき（管理者ポータルのジョブの一覧で確かめる）に行う
+- 急ぐとき（設定を変えずに、外への送信だけをすぐ止める）：`docker stop naas-otel-collector-1`。サービスはそのまま動く（送信の失敗は警告としてログに出る）。`OTEL_ENABLED=true` のままだと、次の `make prod-up` でまた起動する
+- キーを使えなくする：New Relic の「API keys」でキーを無効にする。サーバーのファイルは、無効にしてから `rm secrets/newrelic_license_key`（`OTEL_ENABLED=true` のままだと `make prod-up` が止まる）
+
+### 8.6 New Relic 側で取り込み量のアラートを設定する
+
+無料枠（月 100GB）を超えないよう、今月の取り込み量が 50GB に達したら通知する。New Relic の画面で行う（サーバーでの作業は無い）：
+
+1. 「Alerts」→「Alert Conditions」→「New alert condition」→「Write your own query」（NRQL のアラート条件）
+2. クエリー：`FROM NrMTDConsumption SELECT latest(GigabytesIngested) WHERE productLine = 'DataPlatform'`
+3. しきい値：Static、「Critical」を `above 50`。集計の方法は New Relic の文書の推奨どおり「Event timer」にする（この値は 1 時間に 1 回しか更新されないため）
+4. 通知先（メールなど）のある Alert policy に入れて保存する
+5. 早めに気づくなら、同じ条件で `above 10`（目安の上限）の「Warning」も足す
+
+### 8.7 障害の見方
+
+| 症状 | 見るところ |
+|---|---|
+| `make prod-up` が「secrets/newrelic_license_key がありません」「Collector が読めません」で止まる | 8.1。このときはまだ何も変わっていない |
+| `make prod-up` が「本番用の Collector の設定が通りません」で止まる | `deploy/otel/config.yaml` か `exporters.prod.yaml` の誤り。直前に出る validate のエラーを見て直す。このときはまだ何も変わっていない（Makefile は、サービスを作り直す前に、compose.yaml と同じイメージの `otelcol-contrib validate` で検査する。キーの値は出ない） |
+| Collector を止めている間に、各サービスが警告を出す | 想定どおり。各サービスは「OpenTelemetry の送信に失敗しました」を 1 分に 1 回出す（サービスの動作には影響しない）。また、Docker の内部 DNS は `otel-collector` の名前を引けないと上流の DNS サーバーへ問い合わせる（名前は外に出るが、送るデータは無い）。長く止めるなら 8.5 のふだんの止め方で `OTEL_ENABLED=false` にする |
+| `deploy/otel/*.yaml` を直したのに効かない | make を通さずに `docker compose ... up -d` で起動した（ラベルが変わらず作り直されない）。`docker restart naas-otel-collector-1` で読み直す（8.3） |
+| `otel-collector` が healthy にならない・再起動を繰り返す | `docker logs naas-otel-collector-1`。設定の誤り（`deploy/otel/*.yaml` を直した直後）、キーのファイルが読めない（`permission denied`）。ヘルスチェックは Collector の health_check（コンテナの中の 127.0.0.1:13133）を `otelcol-contrib validate` で読む（`deploy/otel/healthcheck.yaml`） |
+| ログに `401`、`403` | ライセンスキーが違う、またはリージョンが違う（US のアカウントのキーか）。8.1 で置き直して `docker restart naas-otel-collector-1` |
+| ログに `413` や `payload too large` | 1 回の送信が大きすぎる。`deploy/otel/config.yaml` の `batch` の `send_batch_max_size` を下げる |
+| ログに `sending queue is full`、`otelcol_exporter_enqueue_failed_*` が増える | New Relic に届かない状態が続いて待ち行列があふれ、新しく来たデータを捨てている。外向きの 443 が通るか（`otel-egress` の網）。届くようになれば自然に戻る |
+| メモリ不足で落ちる | `docker inspect -f '{{.State.OOMKilled}}' naas-otel-collector-1`。`memory_limiter`（170MiB）と `mem_limit`（256m）。トレースが多いときは `tail_sampling` の `num_traces` を下げる |
+| New Relic にホストが出ない | `docker logs naas-otel-collector-1` の `host_metrics` のエラー（`/hostfs/proc/...` が無いなど）。`compose.yaml` の otel-collector の volumes |
+| Traefik のメトリクスが無い | `docker inspect platform-traefik-1 -f '{{range .Config.Env}}{{println .}}{{end}}' \| grep METRICS_OTLP` が出るか（`OTEL_ENABLED=true` の `make prod-up` で付く）。Traefik のログの OTLP の送信エラー |

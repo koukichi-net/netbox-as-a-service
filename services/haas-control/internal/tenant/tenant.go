@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/koukichi-net/netbox-as-a-service/services/haas-control/internal/headscale"
+	"github.com/koukichi-net/netbox-as-a-service/services/haas-control/internal/telemetry"
 )
 
 // StatusRunning は Headscale を操作できる状態。
@@ -97,7 +98,7 @@ func newHTTPClient(timeout time.Duration) *http.Client {
 	tr.Proxy = nil
 	return &http.Client{
 		Timeout:   timeout,
-		Transport: tr,
+		Transport: telemetry.Transport("haas-tenant", tr),
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		},

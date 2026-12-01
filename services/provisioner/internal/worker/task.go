@@ -16,6 +16,7 @@ import (
 	"github.com/koukichi-net/netbox-as-a-service/services/provisioner/internal/clients"
 	"github.com/koukichi-net/netbox-as-a-service/services/provisioner/internal/dockercli"
 	"github.com/koukichi-net/netbox-as-a-service/services/provisioner/internal/stack"
+	"github.com/koukichi-net/netbox-as-a-service/services/provisioner/internal/telemetry"
 )
 
 const AdminUsername = "admin"
@@ -118,7 +119,9 @@ func (t *task) result(ctx context.Context, c dockercli.Compose) clients.Result {
 }
 
 // notifyReady は instance_ready を依頼し、済んだら初期パスワードを STATE_DIR から消す。
-func (t *task) notifyReady(ctx context.Context) error {
+func (t *task) notifyReady(ctx context.Context) (err error) {
+	ctx, end := stage(ctx, "notify")
+	defer end(&err)
 	cfg := t.w.Cfg
 	inst := t.job.Instance
 	if t.admin.Password == "" {
@@ -137,7 +140,7 @@ func (t *task) notifyReady(ctx context.Context) error {
 		data["extend_days"] = *inst.ExtendDays
 		data["extend_window_days"] = *inst.ExtendWindowDays
 	}
-	err := t.w.Notifier.Send(ctx, clients.Message{
+	err = t.w.Notifier.Send(ctx, clients.Message{
 		Template:       "instance_ready",
 		To:             inst.OwnerEmail,
 		Data:           data,
@@ -199,7 +202,9 @@ func (t *task) reconfigure(ctx context.Context) (clients.Result, error) {
 // rollback は reconfigure の失敗のあと、控えた構成で起動し直す。戻せたら rolledBackError を返す。
 // ctx が終わっている（停止、ロックの喪失、期限切れ）ときは何もしない（ほかのワーカーと重ならないようにする）。
 // Traefik の設定は、up が成功したあとでしか書き換えないので、巻き戻したときは元の構成のまま残っている。
-func (t *task) rollback(ctx context.Context, prev *stack.StackConfig, cause error) error {
+func (t *task) rollback(ctx context.Context, prev *stack.StackConfig, cause error) (err error) {
+	ctx, end := stage(ctx, "rollback")
+	defer end(&err)
 	if ctx.Err() != nil {
 		return cause
 	}
@@ -240,7 +245,9 @@ func (t *task) destroy(ctx context.Context) error {
 }
 
 // ensureImage はテナントで使う NetBox イメージを決める。記録があればそれを使い、無ければ記録する。
-func (t *task) ensureImage(ctx context.Context) error {
+func (t *task) ensureImage(ctx context.Context) (err error) {
+	ctx, end := stage(ctx, "image")
+	defer end(&err)
 	rec, err := t.w.Store.LoadImage(t.id)
 	switch {
 	case err == nil:
@@ -337,7 +344,9 @@ func (t *task) ensureSubnet() error {
 }
 
 // up は compose を描画・保存して起動し、healthy になるのを待ってから、有効なプラグインを確かめる。
-func (t *task) up(ctx context.Context, plugins []string, mcp bool) (dockercli.Compose, error) {
+func (t *task) up(ctx context.Context, plugins []string, mcp bool) (_ dockercli.Compose, err error) {
+	ctx, end := stage(ctx, "up")
+	defer end(&err)
 	cfg := t.w.Cfg
 	fqdn := cfg.FQDN(t.id)
 	data, err := stack.NewComposeData(stack.Params{
@@ -452,7 +461,9 @@ func containerIDs(states []dockercli.ServiceState) []string {
 }
 
 // waitHealthy は全サービスが揃うまで待つ。再起動の繰り返しや OOM などの失敗が見えたら、待たずに返す。
-func (t *task) waitHealthy(ctx context.Context, c dockercli.Compose, baseline map[string]int, mcp bool) error {
+func (t *task) waitHealthy(ctx context.Context, c dockercli.Compose, baseline map[string]int, mcp bool) (err error) {
+	ctx, end := stage(ctx, "wait_healthy")
+	defer end(&err)
 	interval := 5 * time.Second
 	if t.w.pollInterval > 0 {
 		interval = t.w.pollInterval
@@ -461,7 +472,7 @@ func (t *task) waitHealthy(ctx context.Context, c dockercli.Compose, baseline ma
 	defer tick.Stop()
 	last := "no status yet"
 	for {
-		ictx, cancel := context.WithTimeout(ctx, inspectTimeout)
+		ictx, cancel := context.WithTimeout(telemetry.Untraced(ctx), inspectTimeout) // 数秒おきの確認には span を作らない
 		states, err := c.PS(ictx)
 		var inspected []dockercli.ContainerState
 		if err == nil {
@@ -562,7 +573,9 @@ print("NAAS_PLUGINS_ACTIVE=" + json.dumps(list(settings.PLUGINS)))
 `
 
 // verifyPlugins は NetBox が実際に有効にしたプラグインが、要求した組み合わせと一致するかを確かめる。
-func (t *task) verifyPlugins(ctx context.Context, c dockercli.Compose, want []string) error {
+func (t *task) verifyPlugins(ctx context.Context, c dockercli.Compose, want []string) (err error) {
+	ctx, end := stage(ctx, "verify_plugins")
+	defer end(&err)
 	ectx, cancel := context.WithTimeout(ctx, execTimeout)
 	defer cancel()
 	out, err := c.Exec(ectx, "netbox", []byte(pluginsScript), managePyShell...)
@@ -607,7 +620,9 @@ const (
 var adminResultRe = regexp.MustCompile(`NAAS_ADMIN=(created|exists_same|exists_other)\b`)
 
 // ensureAdmin は管理者を作る。パスワードはコマンドライン引数にも環境変数にも出さず、stdin のスクリプトに埋め込む。
-func (t *task) ensureAdmin(ctx context.Context, c dockercli.Compose, email string) (string, error) {
+func (t *task) ensureAdmin(ctx context.Context, c dockercli.Compose, email string) (_ string, err error) {
+	ctx, end := stage(ctx, "admin")
+	defer end(&err)
 	if t.admin.Password == "" {
 		return "", permanent("admin password is not available")
 	}
@@ -658,7 +673,9 @@ func NeedNotify(a *stack.AdminState, adminResult string) bool {
 }
 
 // route は Traefik の設定を置き、公開 URL（mcp が真なら MCP サーバーの経路も）が応答するのを確かめる。
-func (t *task) route(ctx context.Context, mcp bool) error {
+func (t *task) route(ctx context.Context, mcp bool) (err error) {
+	ctx, end := stage(ctx, "route")
+	defer end(&err)
 	cfg := t.w.Cfg
 	fqdn := cfg.FQDN(t.id)
 	data, err := stack.NewTraefikData(stack.TraefikParams{

@@ -368,7 +368,7 @@ func (s *Server) UpstreamError(w http.ResponseWriter, r *http.Request, err error
 		s.Render(w, r, http.StatusForbidden, "error", p)
 		return
 	}
-	s.Logger.Error("upstream", "path", r.URL.Path, "err", err)
+	s.Logger.ErrorContext(r.Context(), "upstream", "path", r.URL.Path, "err", err)
 	s.RenderError(w, r, http.StatusBadGateway)
 }
 
@@ -427,13 +427,13 @@ func (s *Server) wrap(h http.Handler, fresh func(*http.Request) bool) http.Handl
 		setSecurityHeaders(sw.Header(), s.csp, s.CookieSecure)
 		defer func() {
 			if rec := recover(); rec != nil {
-				s.Logger.Error("panic", "path", r.URL.Path, "panic", fmt.Sprint(rec))
+				s.Logger.ErrorContext(r.Context(), "panic", "path", r.URL.Path, "panic", fmt.Sprint(rec))
 				if !sw.wrote {
 					s.RenderError(sw, r, http.StatusInternalServerError)
 				}
 			}
 			if !strings.HasPrefix(r.URL.Path, "/static/") && r.URL.Path != "/healthz" {
-				s.Logger.Info("http", "method", r.Method, "path", r.URL.Path, "status", sw.status,
+				s.Logger.InfoContext(r.Context(), "http", "method", r.Method, "path", r.URL.Path, "status", sw.status,
 					"ms", time.Since(start).Milliseconds())
 			}
 		}()

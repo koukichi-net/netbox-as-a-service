@@ -24,7 +24,7 @@ func main() {
 		log.Warn("config", "warning", w)
 	}
 	// user-portal は tenant の利用者向けの経路だけを呼ぶ（auth の管理 API と notifier は呼ばない）。
-	tenant := api.NewTenant(cfg.TenantURL, cfg.TenantAPIToken, nil)
+	tenant := api.NewTenant(cfg.TenantURL, cfg.TenantAPIToken, run.HTTPClient("tenant"))
 	oidc := oidcrp.New(run.OIDCConfig(cfg))
 	srv, err := web.New(web.Options{
 		Portal:       web.PortalUser,

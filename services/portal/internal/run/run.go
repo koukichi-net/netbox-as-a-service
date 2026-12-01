@@ -15,15 +15,44 @@ import (
 
 	"github.com/koukichi-net/netbox-as-a-service/services/portal/internal/config"
 	"github.com/koukichi-net/netbox-as-a-service/services/portal/internal/oidcrp"
+	"github.com/koukichi-net/netbox-as-a-service/services/portal/internal/telemetry"
 )
 
-// Logger は JSON のログを標準出力に出す。
-func Logger(service string) *slog.Logger {
-	return slog.New(slog.NewJSONHandler(os.Stdout, nil)).With("service", service)
+// tel は Logger で始めた OpenTelemetry の計装（Serve の終わりに flush する）。
+var tel *telemetry.Telemetry
+
+// otelServiceNames は OTEL_SERVICE_NAME が空のときの service.name。
+var otelServiceNames = map[string]string{
+	"user-portal": "naas-user-portal", "admin-portal": "naas-admin-portal", "haas-user-portal": "haas-user-portal",
 }
 
-// Serve は h を addr で待ち受け、SIGTERM で穏やかに止める。
+// Logger は JSON のログを標準出力に出す。OpenTelemetry の計装もここで始める
+// （OTEL_EXPORTER_OTLP_ENDPOINT が空なら何もしない。有効なら WARN 以上のログを OTLP にも送る）。
+func Logger(service string) *slog.Logger {
+	base := slog.NewJSONHandler(os.Stdout, nil)
+	t, err := telemetry.Setup(context.Background(), telemetry.Options{
+		ServiceName: otelServiceNames[service], Logger: slog.New(base).With("service", service),
+	})
+	tel = t
+	log := slog.New(t.LogHandler(base)).With("service", service)
+	if err != nil {
+		log.Warn("OpenTelemetry を始められません。計装なしで続けます", "err", err)
+	}
+	return log
+}
+
+// HTTPClient は内部のサービスを呼ぶクライアント。peer は宛先のサービス名（トレースとメトリクスに使う）。
+func HTTPClient(peer string) *http.Client {
+	return &http.Client{Timeout: 10 * time.Second, Transport: telemetry.Transport(peer, nil)}
+}
+
+// Serve は h を addr で待ち受け、SIGTERM で穏やかに止める。止めたあと、OpenTelemetry の送り残しを flush する（上限 5 秒）。
 func Serve(log *slog.Logger, addr string, h http.Handler) error {
+	defer func() {
+		if err := tel.Shutdown(context.Background()); err != nil {
+			log.Warn("OpenTelemetry の送り残しを送れませんでした", "err", err)
+		}
+	}()
 	srv := &http.Server{
 		Addr:              addr,
 		Handler:           h,
@@ -50,7 +79,12 @@ func Serve(log *slog.Logger, addr string, h http.Handler) error {
 	log.Info("shutting down")
 	sctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	return srv.Shutdown(sctx)
+	err := srv.Shutdown(sctx)
+	// 送り残しの flush は、HTTP の停止に使った 15 秒の残りの中で行う（graceful shutdown の全体を延ばさない）
+	if ferr := telemetry.Shutdown(sctx); ferr != nil {
+		log.Warn("OpenTelemetry の送り残しを送れませんでした", "err", ferr)
+	}
+	return err
 }
 
 // Healthcheck は `<バイナリ> healthcheck` で呼ばれたときに /healthz を確かめて終了する。
@@ -87,5 +121,6 @@ func OIDCConfig(c *config.Config) oidcrp.Config {
 		ClientID:     c.OIDCClientID,
 		ClientSecret: c.OIDCClientSecret,
 		RedirectURL:  c.OIDCRedirectURL,
+		HTTPClient:   HTTPClient("auth"),
 	}
 }

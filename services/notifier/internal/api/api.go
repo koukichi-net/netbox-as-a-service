@@ -16,6 +16,7 @@ import (
 
 	"github.com/koukichi-net/netbox-as-a-service/services/notifier/internal/render"
 	"github.com/koukichi-net/netbox-as-a-service/services/notifier/internal/store"
+	"github.com/koukichi-net/netbox-as-a-service/services/notifier/internal/telemetry"
 	"github.com/koukichi-net/netbox-as-a-service/services/notifier/internal/ulid"
 	"github.com/koukichi-net/netbox-as-a-service/services/notifier/internal/validate"
 )
@@ -67,7 +68,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "見つかりません", nil)
 	})
-	return mux
+	// span を作らない要求：ヘルスチェック、どの経路にも合わない要求
+	return telemetry.HTTPHandler(mux, mux, telemetry.SkipPatterns("GET /healthz", "GET /readyz", "/"))
 }
 
 func (s *Server) readyz(w http.ResponseWriter, r *http.Request) {
@@ -142,7 +144,7 @@ func (s *Server) createMessage(w http.ResponseWriter, r *http.Request) {
 	}
 	subject, err := s.Renderer.Subject(req.Template, data)
 	if err != nil {
-		s.Log.Error("件名を描画できません", "template", req.Template, "err", err)
+		s.Log.ErrorContext(r.Context(), "件名を描画できません", "template", req.Template, "err", err)
 		writeError(w, http.StatusInternalServerError, "internal", "内部エラー", nil)
 		return
 	}
@@ -150,7 +152,7 @@ func (s *Server) createMessage(w http.ResponseWriter, r *http.Request) {
 		ID: ulid.New(), IdempotencyKey: key, Template: req.Template, To: to, Subject: subject, Data: data,
 	})
 	if err != nil {
-		s.Log.Error("メッセージを保存できません", "err", err)
+		s.Log.ErrorContext(r.Context(), "メッセージを保存できません", "err", err)
 		writeError(w, http.StatusInternalServerError, "internal", "内部エラー", nil)
 		return
 	}
@@ -195,7 +197,7 @@ func (s *Server) retryMessage(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, store.ErrDataPurged):
 		writeError(w, http.StatusConflict, "data_purged", "本文のデータが保存期間を過ぎて消えているため、再送できません。依頼元からもう一度送ってください", nil)
 	default:
-		s.Log.Error("再送に戻せません", "id", id, "err", err)
+		s.Log.ErrorContext(r.Context(), "再送に戻せません", "id", id, "err", err)
 		writeError(w, http.StatusInternalServerError, "internal", "内部エラー", nil)
 	}
 }
@@ -256,7 +258,7 @@ func (s *Server) listMessages(w http.ResponseWriter, r *http.Request) {
 	}
 	items, total, err := s.Store.List(r.Context(), status, page, perPage)
 	if err != nil {
-		s.Log.Error("一覧を読めません", "err", err)
+		s.Log.ErrorContext(r.Context(), "一覧を読めません", "err", err)
 		writeError(w, http.StatusInternalServerError, "internal", "内部エラー", nil)
 		return
 	}

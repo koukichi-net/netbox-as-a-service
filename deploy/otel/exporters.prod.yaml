@@ -1,0 +1,31 @@
+# 本番の送り先（config.yaml に重ねる）。New Relic の US リージョンへ OTLP/HTTP で送る。
+# ライセンスキーは compose の secrets（secrets/newrelic_license_key）を Collector の file プロバイダーで読む。
+# 値は設定にも環境変数にも書かない（ヘッダーの値は Collector のログや print-config では伏せられる）
+exporters:
+  otlp_http/newrelic:
+    # /v1/traces、/v1/metrics、/v1/logs が後ろに付く
+    endpoint: https://otlp.nr-data.net
+    headers:
+      api-key: ${file:/run/secrets/newrelic_license_key}
+    compression: gzip
+    timeout: 30s
+    # 送れないときの再送は 5 分まで。過ぎたものは捨てる
+    retry_on_failure:
+      enabled: true
+      initial_interval: 5s
+      max_interval: 60s
+      max_elapsed_time: 300s
+    # 待ち行列は要求 200 件まで。あふれたら新しく来たものを捨てる（Collector のキューは古いものから捨てる方式を持たない）
+    sending_queue:
+      enabled: true
+      num_consumers: 2
+      queue_size: 200
+
+service:
+  pipelines:
+    traces:
+      exporters: [otlp_http/newrelic]
+    metrics:
+      exporters: [otlp_http/newrelic]
+    logs:
+      exporters: [otlp_http/newrelic]

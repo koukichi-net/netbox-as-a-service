@@ -1,0 +1,25 @@
+# 開発の送り先（config.yaml に重ねる）。New Relic には送らない。ライセンスキーは要らない。
+#   標準出力（debug）  docker logs naas-dev-otel-collector-1 に、まとめて送った件数が 1 行ずつ出る
+#   ファイル           ボリューム naas-dev_otel-output の traces.jsonl、metrics.jsonl、logs.jsonl（OTLP の JSON。1 行が 1 回の送信）。
+#                      量の見積もり（docs/otel-design.md 8 章、deploy/otel/measure.sh）に使う
+exporters:
+  debug:
+    verbosity: basic
+  file/traces:
+    path: /var/lib/otelcol/out/traces.jsonl
+    rotation: { max_megabytes: 256, max_backups: 3 }
+  file/metrics:
+    path: /var/lib/otelcol/out/metrics.jsonl
+    rotation: { max_megabytes: 256, max_backups: 3 }
+  file/logs:
+    path: /var/lib/otelcol/out/logs.jsonl
+    rotation: { max_megabytes: 256, max_backups: 3 }
+
+service:
+  pipelines:
+    traces:
+      exporters: [debug, file/traces]
+    metrics:
+      exporters: [debug, file/metrics]
+    logs:
+      exporters: [debug, file/logs]

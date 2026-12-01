@@ -6,16 +6,19 @@ PLATFORMS ?= linux/amd64,linux/arm64
 
 all: vet test
 
+# no_otel：zitadel/oidc の内部の span を作らせない（Dockerfile と同じタグで組み、試す）
+TAGS := no_otel
+
 build:
-	CGO_ENABLED=0 go build -trimpath -o bin/auth .
+	CGO_ENABLED=0 go build -tags $(TAGS) -trimpath -o bin/auth .
 
 vet:
-	go vet ./...
-	go vet -tags integration ./...
+	go vet -tags $(TAGS) ./...
+	go vet -tags "integration $(TAGS)" ./...
 
 # 単体テスト（DB を使わない）
 test:
-	go test -count=1 ./...
+	go test -tags $(TAGS) -count=1 ./...
 
 # 実 MySQL 8.4 を Docker で立てて結合テストを行う。ARGS で go test に引数を渡せる（例 ARGS="-run Lockout -v"）
 test-integration:

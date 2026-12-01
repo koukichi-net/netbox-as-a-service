@@ -305,7 +305,7 @@ func (s *Server) renderError(w http.ResponseWriter, r *http.Request, status int)
 }
 
 func (s *Server) internalError(w http.ResponseWriter, r *http.Request, err error) {
-	s.log.Error("内部エラー", "method", r.Method, "pattern", r.Pattern, "err", err)
+	s.log.ErrorContext(r.Context(), "内部エラー", "method", r.Method, "pattern", r.Pattern, "err", err)
 	s.renderError(w, r, http.StatusInternalServerError)
 }
 

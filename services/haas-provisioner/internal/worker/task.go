@@ -15,6 +15,7 @@ import (
 	"github.com/koukichi-net/netbox-as-a-service/services/haas-provisioner/internal/clients"
 	"github.com/koukichi-net/netbox-as-a-service/services/haas-provisioner/internal/dockercli"
 	"github.com/koukichi-net/netbox-as-a-service/services/haas-provisioner/internal/stack"
+	"github.com/koukichi-net/netbox-as-a-service/services/haas-provisioner/internal/telemetry"
 )
 
 // 運営用の API キーの期限（docs/haas-design.md 3.3。10 年）
@@ -125,7 +126,9 @@ func (t *task) result(ctx context.Context, c dockercli.Compose) clients.Result {
 }
 
 // notifyReady は haas_instance_ready を依頼する。メールには URL と案内だけを入れ、鍵や秘密は入れない。
-func (t *task) notifyReady(ctx context.Context) error {
+func (t *task) notifyReady(ctx context.Context) (err error) {
+	ctx, end := stage(ctx, "notify")
+	defer end(&err)
 	done, err := t.w.Store.Notified(t.id)
 	if err != nil {
 		t.log.Warn("cannot read notify record; requesting again (idempotency_key prevents duplicates)", "error", err)
@@ -223,12 +226,14 @@ func unchanged(err error) error {
 
 // rollback は reconfigure の失敗のあと、控えた config.yaml で起動し直す。戻せたら rolledBackError を返す。
 // ctx が終わっている（停止、ロックの喪失、期限切れ）ときは何もしない（ほかのワーカーと重ならないようにする）。
-func (t *task) rollback(ctx context.Context, prev []byte, cause error) error {
+func (t *task) rollback(ctx context.Context, prev []byte, cause error) (err error) {
+	ctx, end := stage(ctx, "rollback")
+	defer end(&err)
 	if ctx.Err() != nil {
 		return cause
 	}
 	t.log.Warn("reconfigure failed; rolling back to the previous config", "error", t.redact(cause.Error()))
-	_, err := t.up(ctx, prev)
+	_, err = t.up(ctx, prev)
 	if err == nil {
 		err = t.route(ctx)
 	}
@@ -271,7 +276,9 @@ func (t *task) destroy(ctx context.Context) error {
 }
 
 // ensureImage はテナントで使う Headscale イメージを決める。記録があればそれを使い、無ければ HEADSCALE_IMAGE を記録する。
-func (t *task) ensureImage(ctx context.Context) error {
+func (t *task) ensureImage(ctx context.Context) (err error) {
+	ctx, end := stage(ctx, "image")
+	defer end(&err)
 	rec, err := t.w.Store.LoadImage(t.id)
 	switch {
 	case err == nil:
@@ -370,7 +377,9 @@ func (t *task) ensureSubnet() error {
 
 // up は config.yaml と compose を書いて起動し、healthy になるのを待つ。config.yaml の中身のハッシュを compose のラベルに
 // 入れるので、中身が変わったときだけ compose がコンテナを作り直す（変わらなければ動いているものをそのまま使う）。
-func (t *task) up(ctx context.Context, configBody []byte) (dockercli.Compose, error) {
+func (t *task) up(ctx context.Context, configBody []byte) (_ dockercli.Compose, err error) {
+	ctx, end := stage(ctx, "up")
+	defer end(&err)
 	cfg := t.w.Cfg
 	hash := stack.ConfigHash(configBody)
 	data, err := stack.NewComposeData(stack.Params{
@@ -460,7 +469,9 @@ func containerIDs(states []dockercli.ServiceState) []string {
 
 // waitHealthy は headscale が新しい設定のコンテナで healthy になるまで待つ。再起動の繰り返しや OOM などの失敗が
 // 見えたら、待たずに返す（設定の誤りでは起動に失敗して再起動を繰り返す）。
-func (t *task) waitHealthy(ctx context.Context, c dockercli.Compose, baseline map[string]int, hash string) error {
+func (t *task) waitHealthy(ctx context.Context, c dockercli.Compose, baseline map[string]int, hash string) (err error) {
+	ctx, end := stage(ctx, "wait_healthy")
+	defer end(&err)
 	interval := 2 * time.Second
 	if t.w.pollInterval > 0 {
 		interval = t.w.pollInterval
@@ -469,7 +480,7 @@ func (t *task) waitHealthy(ctx context.Context, c dockercli.Compose, baseline ma
 	defer tick.Stop()
 	last := "no status yet"
 	for {
-		ictx, cancel := context.WithTimeout(ctx, inspectTimeout)
+		ictx, cancel := context.WithTimeout(telemetry.Untraced(ctx), inspectTimeout) // 数秒おきの確認には span を作らない
 		states, err := c.PS(ictx)
 		var inspected []dockercli.ContainerState
 		if err == nil {
@@ -547,7 +558,9 @@ var apiKeyPrefixRe = regexp.MustCompile(`^hskey-api-[A-Za-z0-9_-]{12}$`)
 
 // ensureAPIKey は運営用の API キーを返す。保存済みのキーが Headscale にあって期限まで余裕があれば使い回し、
 // 無ければ作って保存する。キーはログにもエラー文にも出さない（接頭辞だけを出す）。
-func (t *task) ensureAPIKey(ctx context.Context, c dockercli.Compose) (*stack.APIKeyRecord, error) {
+func (t *task) ensureAPIKey(ctx context.Context, c dockercli.Compose) (_ *stack.APIKeyRecord, err error) {
+	ctx, end := stage(ctx, "api_key")
+	defer end(&err)
 	var stale []string
 	rec, err := t.w.Store.LoadAPIKey(t.id)
 	switch {
@@ -689,7 +702,9 @@ func parseAPIKeyList(out []byte) ([]listedAPIKey, error) {
 }
 
 // route は Traefik の設定を置き、Traefik 越しに GET /health が 200 を返すのを確かめる。
-func (t *task) route(ctx context.Context) error {
+func (t *task) route(ctx context.Context) (err error) {
+	ctx, end := stage(ctx, "route")
+	defer end(&err)
 	cfg := t.w.Cfg
 	fqdn := cfg.FQDN(t.id)
 	data, err := stack.NewTraefikData(stack.TraefikParams{

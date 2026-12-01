@@ -176,17 +176,20 @@ func (s *Server) handlePasskeyLoginFinish(w http.ResponseWriter, r *http.Request
 	}
 	_, cred, err := s.wa.FinishPasskeyLogin(handler, sd, r)
 	if err != nil {
-		s.log.Info("パスキーでのログインに失敗しました", "detail", webauthnDetail(err))
+		countLogin(r.Context(), "passkey", "failure")
+		s.log.InfoContext(r.Context(), "パスキーでのログインに失敗しました", "detail", webauthnDetail(err))
 		writeError(w, http.StatusUnauthorized, "passkey_invalid",
 			"このパスキーではログインできませんでした。パスキーが削除されている場合は、パスワードでログインしてください。", nil)
 		return
 	}
 	u := found.u
 	if u.DisabledAt != nil {
+		countLogin(r.Context(), "passkey", "disabled")
 		writeError(w, http.StatusForbidden, "account_disabled", "このアカウントは無効にされています。管理者にお問い合わせください。", nil)
 		return
 	}
 	if u.EmailVerifiedAt == nil {
+		countLogin(r.Context(), "passkey", "email_unverified")
 		writeError(w, http.StatusForbidden, "email_unverified", "メールアドレスの確認が済んでいません。届いたメールのリンクを開いてください。", nil)
 		return
 	}
@@ -197,7 +200,8 @@ func (s *Server) handlePasskeyLoginFinish(w http.ResponseWriter, r *http.Request
 		s.jsonInternalError(w, r, err)
 		return
 	}
-	s.log.Info("ログインしました", "user_id", u.ID, "method", "passkey")
+	countLogin(r.Context(), "passkey", "success")
+	s.log.InfoContext(r.Context(), "ログインしました", "user_id", u.ID, "method", "passkey")
 	writeJSON(w, http.StatusOK, redirectResponse{Redirect: s.continueAfterLogin(arID)})
 }
 
@@ -209,7 +213,7 @@ func (s *Server) recordPasskeyUse(w http.ResponseWriter, r *http.Request, wu *wa
 		return false
 	}
 	if cred.Authenticator.CloneWarning {
-		s.log.Warn("パスキーの sign_count が戻りました。複製の疑いがあるため拒否します", "user_id", wu.u.ID, "passkey_id", row.ID)
+		s.log.WarnContext(r.Context(), "パスキーの sign_count が戻りました。複製の疑いがあるため拒否します", "user_id", wu.u.ID, "passkey_id", row.ID)
 		writeError(w, http.StatusUnauthorized, "passkey_invalid",
 			"このパスキーは安全のため使えなくなっています。パスワードでログインし、パスキーを登録し直してください。", nil)
 		return false

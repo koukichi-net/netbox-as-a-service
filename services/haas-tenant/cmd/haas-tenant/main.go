@@ -19,6 +19,7 @@ import (
 	"github.com/koukichi-net/netbox-as-a-service/services/haas-tenant/internal/outbox"
 	"github.com/koukichi-net/netbox-as-a-service/services/haas-tenant/internal/secretbox"
 	"github.com/koukichi-net/netbox-as-a-service/services/haas-tenant/internal/service"
+	"github.com/koukichi-net/netbox-as-a-service/services/haas-tenant/internal/telemetry"
 )
 
 func main() {
@@ -26,10 +27,23 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "healthcheck" {
 		os.Exit(healthcheck())
 	}
-	log := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: logLevel()}))
+	base := slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: logLevel()})
+	// OpenTelemetry（OTEL_EXPORTER_OTLP_ENDPOINT が空なら何もしない）。DB を開く前に始める
+	tel, telErr := telemetry.Setup(context.Background(), telemetry.Options{ServiceName: "haas-tenant", Logger: slog.New(base)})
+	log := slog.New(tel.LogHandler(base))
 	slog.SetDefault(log)
-	if err := run(log); err != nil {
+	if telErr != nil {
+		log.Warn("OpenTelemetry を始められません。計装なしで続けます", "err", telErr)
+	}
+	err := run(log)
+	if err != nil {
 		log.Error("終了します", "err", err)
+	}
+	// 送り残しを flush する（上限 5 秒）
+	if err := tel.Shutdown(context.Background()); err != nil {
+		log.Warn("OpenTelemetry の送り残しを送れませんでした", "err", err)
+	}
+	if err != nil {
 		os.Exit(1)
 	}
 }
@@ -96,7 +110,8 @@ func run(log *slog.Logger) error {
 	now := time.Now
 	var disp *outbox.Dispatcher
 	if cfg.NotifierURL != "" {
-		disp = outbox.NewDispatcher(d, &outbox.Client{BaseURL: cfg.NotifierURL, Token: cfg.InternalAPIToken}, now, log)
+		disp = outbox.NewDispatcher(d, &outbox.Client{BaseURL: cfg.NotifierURL, Token: cfg.InternalAPIToken,
+			HTTP: &http.Client{Timeout: 5 * time.Second, Transport: telemetry.Transport("notifier", nil)}}, now, log)
 	} else {
 		log.Warn("NOTIFIER_URL がないため、メールを依頼しません")
 	}
@@ -125,6 +140,10 @@ func run(log *slog.Logger) error {
 		SettingsMinInterval:       cfg.SettingsMinInterval,
 	}, opts...)
 
+	if err := registerMetrics(svc); err != nil {
+		log.Warn("業務メトリクスを登録できません", "err", err)
+	}
+
 	var wg sync.WaitGroup
 	if disp != nil {
 		wg.Go(func() { disp.Run(ctx) })
@@ -143,6 +162,7 @@ func run(log *slog.Logger) error {
 		IdleTimeout:       120 * time.Second,
 	}
 	errCh := make(chan error, 1)
+	flushCtx := context.Background()
 	go func() {
 		log.Info("待ち受けを始めます", "addr", cfg.ListenAddr)
 		errCh <- srv.ListenAndServe()
@@ -160,8 +180,13 @@ func run(log *slog.Logger) error {
 		if err := srv.Shutdown(shutCtx); err != nil {
 			log.Warn("停止に時間がかかりました", "err", err)
 		}
+		flushCtx = shutCtx
 	}
 	stop()
 	wg.Wait()
+	// 送り残しの flush は、HTTP の停止に使った時間の残りの中で行う（graceful shutdown の全体を延ばさない）
+	if err := telemetry.Shutdown(flushCtx); err != nil {
+		log.Warn("OpenTelemetry の送り残しを送れませんでした", "err", err)
+	}
 	return nil
 }

@@ -3,10 +3,13 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/subtle"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -28,6 +31,7 @@ import (
 	"github.com/koukichi-net/netbox-as-a-service/services/auth/internal/oidcop"
 	"github.com/koukichi-net/netbox-as-a-service/services/auth/internal/password"
 	"github.com/koukichi-net/netbox-as-a-service/services/auth/internal/store"
+	"github.com/koukichi-net/netbox-as-a-service/services/auth/internal/telemetry"
 )
 
 // 既定の期限など。
@@ -238,13 +242,13 @@ func (s *Server) routes() {
 
 	// OIDC。ライブラリのハンドラーの前に、画面で知らせたい検査と、セッションとの結び付けを挟む
 	m.HandleFunc("GET /.well-known/openid-configuration", s.handleDiscovery)
-	m.HandleFunc("/authorize", s.limitIP(scopeAuthorize, s.opts.RateLimits.AuthorizePerIP, s.handleAuthorize))
+	m.HandleFunc("/authorize", s.limitIP(scopeAuthorize, s.opts.RateLimits.AuthorizePerIP, maxBody(oauthMaxBody, http.HandlerFunc(s.handleAuthorize))))
 	m.HandleFunc("GET /authorize/callback", s.handleAuthorizeCallback)
-	m.Handle("POST /oauth/token", noStore(s.provider))
-	m.HandleFunc("/userinfo", s.handleUserinfo)
+	m.Handle("POST /oauth/token", noStore(maxBody(oauthMaxBody, s.provider)))
+	m.Handle("/userinfo", maxBody(oauthMaxBody, http.HandlerFunc(s.handleUserinfo)))
 	m.Handle("GET /keys", s.provider)
-	m.Handle("POST /revoke", s.provider)
-	m.HandleFunc("/end_session", s.handleEndSession)
+	m.Handle("POST /revoke", maxBody(oauthMaxBody, s.provider))
+	m.Handle("/end_session", maxBody(oauthMaxBody, http.HandlerFunc(s.handleEndSession)))
 
 	// 管理 API（内部網向け）。公開側とは別の待ち受けに載せ、公開側では 404 にする
 	a := s.adminMux
@@ -254,6 +258,48 @@ func (s *Server) routes() {
 	a.HandleFunc("GET /v1/users/{id}", s.admin(s.handleGetUser))
 	a.HandleFunc("PATCH /v1/users/{id}", s.admin(s.handlePatchUser))
 	a.HandleFunc("PUT /v1/users/{id}/groups", s.admin(s.handlePutGroups))
+}
+
+// oauthMaxBody は、OIDC の入口（ライブラリに渡すもの）が読む本文の上限。
+const oauthMaxBody = 64 << 10
+
+// maxBody は本文を n バイトまでにする。超えたら 413 を返し、次のハンドラーを呼ばない
+// （ライブラリにそのまま渡すと、読めなかった理由が分からない 400 になるため、先に読み切って確かめる）。
+func maxBody(n int64, next http.Handler) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Body == nil || r.Body == http.NoBody {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if r.ContentLength > n {
+			writeBodyTooLarge(w)
+			return
+		}
+		b, err := io.ReadAll(io.LimitReader(r.Body, n+1))
+		if err != nil {
+			writeOAuthError(w, http.StatusBadRequest, "invalid_request", "本文を読めません")
+			return
+		}
+		if int64(len(b)) > n {
+			writeBodyTooLarge(w)
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(b))
+		r.ContentLength = int64(len(b))
+		next.ServeHTTP(w, r)
+	}
+}
+
+func writeBodyTooLarge(w http.ResponseWriter) {
+	writeOAuthError(w, http.StatusRequestEntityTooLarge, "invalid_request", "本文が大きすぎます")
+}
+
+// writeOAuthError は OAuth の形のエラー（RFC 6749 5.2）を返す。
+func writeOAuthError(w http.ResponseWriter, status int, code, desc string) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]string{"error": code, "error_description": desc})
 }
 
 // noStore は応答をキャッシュさせない（トークンの応答など）。
@@ -267,12 +313,16 @@ func noStore(next http.Handler) http.Handler {
 
 // Handler は公開側（画面と OIDC）の HTTP ハンドラーを返す。
 func (s *Server) Handler() http.Handler {
-	return s.logRequests("public", s.recoverPanic(s.baseHeaders(http.HandlerFunc(s.dispatch))))
+	// span を作らない要求：ヘルスチェック、静的ファイル、どの経路にも合わない要求
+	// 外から要求を受ける入口なので、届いた traceparent は使わない
+	return telemetry.PublicHTTPHandler(s.mux, s.logRequests("public", s.recoverPanic(s.baseHeaders(http.HandlerFunc(s.dispatch)))),
+		telemetry.SkipPatterns("GET /healthz", "GET /static/"))
 }
 
 // AdminHandler は内部網向け（管理 API と /readyz）の HTTP ハンドラーを返す。
 func (s *Server) AdminHandler() http.Handler {
-	return s.logRequests("admin", s.recoverPanic(http.HandlerFunc(s.dispatchAdmin)))
+	return telemetry.HTTPHandler(s.adminMux, s.logRequests("admin", s.recoverPanic(http.HandlerFunc(s.dispatchAdmin))),
+		telemetry.SkipPatterns("GET /healthz", "GET /readyz"))
 }
 
 // unmatchedStatus は ServeMux に該当がないときの状態コード（404 か 405）と Allow を返す。
@@ -369,7 +419,7 @@ func (s *Server) recoverPanic(next http.Handler) http.Handler {
 				if v == http.ErrAbortHandler {
 					panic(v)
 				}
-				s.log.Error("panic", "panic", v, "method", r.Method, "pattern", r.Pattern)
+				s.log.ErrorContext(r.Context(), "panic", "panic", v, "method", r.Method, "pattern", r.Pattern)
 				if strings.HasPrefix(r.URL.Path, "/v1/") {
 					writeError(w, http.StatusInternalServerError, "internal_error", internalErrorMessage, nil)
 					return

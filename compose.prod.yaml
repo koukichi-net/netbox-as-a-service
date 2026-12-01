@@ -28,3 +28,16 @@ services:
       TRAEFIK_ENTRYPOINT: websecure
       TRAEFIK_TLS: "true"
       TRAEFIK_PROBE_URL: https://traefik:443
+
+  # OpenTelemetry（OTEL_ENABLED=true のときだけ起動する）。New Relic（US）へ送る。
+  # ライセンスキーは secrets/newrelic_license_key（運営者が置く。docs/operations.md 8 章）を
+  # /run/secrets/newrelic_license_key として渡し、Collector が設定の file プロバイダーで読む（deploy/otel/exporters.prod.yaml）
+  otel-collector:
+    volumes:
+      - ./deploy/otel/exporters.prod.yaml:/etc/otelcol/exporters.yaml:ro
+    secrets: [newrelic_license_key]
+
+secrets:
+  # deploy/gen-secrets.sh は作らない。Makefile は OTEL_ENABLED=true のときだけ、このファイルがあることを確かめる
+  newrelic_license_key:
+    file: ./secrets/newrelic_license_key

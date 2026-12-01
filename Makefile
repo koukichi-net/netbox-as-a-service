@@ -7,10 +7,28 @@
 DEV_ENV  := deploy/env/dev.env
 PROD_ENV := deploy/env/prod.env
 
-DEV_PLATFORM  := docker compose -p platform-dev --env-file $(DEV_ENV) -f platform/compose.yaml -f platform/compose.dev.yaml
-DEV           := docker compose -p naas-dev --env-file $(DEV_ENV) -f compose.yaml -f compose.dev.yaml
-PROD_PLATFORM := docker compose -p platform --env-file $(PROD_ENV) -f platform/compose.yaml -f platform/compose.prod.yaml
-PROD          := docker compose -p naas --env-file $(PROD_ENV) -f compose.yaml -f compose.prod.yaml
+# OpenTelemetry（docs/otel-design.md、docs/operations.md 8 章）。OTEL_ENABLED は true か false（既定 false）。
+# make の引数か環境変数（make dev-up OTEL_ENABLED=true）があればそれを、なければ env ファイルの値を使う。
+# true のとき：naas にプロファイル otel を付けて otel-collector を起動し、Go のサービスに送り先（OTEL_COLLECTOR_URL）を渡し、
+# platform に platform/compose.otel.yaml を重ねて Traefik のメトリクスを送る。false のときは送り先を空にする（何も送らない）
+env_value = $(shell sed -n 's/^$(2)=//p' $(1) 2>/dev/null | tail -n 1)
+DEV_OTEL  := $(or $(OTEL_ENABLED),$(call env_value,$(DEV_ENV),OTEL_ENABLED),false)
+PROD_OTEL := $(or $(OTEL_ENABLED),$(call env_value,$(PROD_ENV),OTEL_ENABLED),false)
+# Collector の設定の cksum（compose.yaml の otel-collector のラベル）。設定のファイルが変わったときだけ Collector が作り直される
+OTEL_CONFIG_HASH := $(shell cat deploy/otel/*.yaml 2>/dev/null | cksum | cut -d' ' -f1)
+otel_url      = OTEL_COLLECTOR_URL=$(if $(filter true,$(1)),http://otel-collector:4318) OTEL_CONFIG_HASH=$(OTEL_CONFIG_HASH)
+otel_profile  = $(if $(filter true,$(1)),--profile otel)
+otel_platform = $(if $(filter true,$(1)),-f platform/compose.otel.yaml)
+
+DEV_PLATFORM  := docker compose -p platform-dev --env-file $(DEV_ENV) -f platform/compose.yaml -f platform/compose.dev.yaml $(call otel_platform,$(DEV_OTEL))
+DEV           := $(call otel_url,$(DEV_OTEL)) docker compose -p naas-dev --env-file $(DEV_ENV) -f compose.yaml -f compose.dev.yaml $(call otel_profile,$(DEV_OTEL))
+PROD_PLATFORM := docker compose -p platform --env-file $(PROD_ENV) -f platform/compose.yaml -f platform/compose.prod.yaml $(call otel_platform,$(PROD_OTEL))
+PROD          := $(call otel_url,$(PROD_OTEL)) docker compose -p naas --env-file $(PROD_ENV) -f compose.yaml -f compose.prod.yaml $(call otel_profile,$(PROD_OTEL))
+
+# OTEL_ENABLED を false に戻したとき、前に起動した Collector が残っていれば消す（プロファイルを付けない up では止まらない）。
+# $(1)=プロジェクト $(2)=OTEL_ENABLED の値 $(3)=compose のコマンド $(4)=消すサービス
+otel_cleanup = if [ "$(2)" != true ] && [ -n "$$(docker ps -aq --filter label=com.docker.compose.project=$(1) \
+  --filter label=com.docker.compose.service=otel-collector)" ]; then $(3) --profile otel rm -sf $(4); fi
 
 NETBOX_IMAGE ?= naas-netbox:current
 # テナントの MCP サーバーのイメージ（provisioner が埋め込む 1 行のファイルが元になる）。最初の構築で Docker Hub から
@@ -24,7 +42,7 @@ HEADSCALE_IMAGE := $(shell cat $(HEADSCALE_IMAGE_FILE) 2>/dev/null)
 DB_INIT := deploy/mysql/init/01-databases.sh
 
 .PHONY: help netbox-image mcp-image headscale-image dev-up dev-down dev-logs dev-reset prod-up prod-down prod-logs print-dns \
-	print-web-dns e2e guard-dev guard-prod guard-edge guard-firewall guard-prod-config
+	print-web-dns e2e guard-dev guard-prod guard-edge guard-firewall guard-prod-config guard-otel-dev guard-otel-prod check-telemetry
 
 help: ## 使える操作の一覧
 	@grep -E '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | sed -e 's/:.*## /\t/'
@@ -39,6 +57,21 @@ mcp-image: ## テナントの MCP サーバーのイメージを取る（手元�
 headscale-image: ## HaaS のテナントの Headscale のイメージを取る（手元にあれば何もしない）
 	@test -n "$(HEADSCALE_IMAGE)" || { echo "エラー: $(HEADSCALE_IMAGE_FILE) が読めません（haas-provisioner が持つ 1 行のファイル。イメージ名@digest）" >&2; exit 1; }
 	@docker image inspect $(HEADSCALE_IMAGE) >/dev/null 2>&1 || docker pull $(HEADSCALE_IMAGE)
+
+# 計装の共通部分（internal/telemetry）は、ほかのモジュールを import しない決まりのため、各モジュールに同じものを置いている
+# （docs/otel-design.md 3.1）。1 つだけ直して食い違ったまま配備しないよう、中身が同じことを確かめる（_test.go も含む）
+TELEMETRY_MODULES := auth tenant notifier provisioner portal haas-tenant haas-provisioner haas-control
+
+check-telemetry: ## 各サービスの internal/telemetry の中身が同じことを確かめる
+	@ref=services/$(firstword $(TELEMETRY_MODULES))/internal/telemetry; \
+	test -d "$$ref" || { echo "エラー: $$ref がありません" >&2; exit 1; }; \
+	bad=0; for m in $(wordlist 2,99,$(TELEMETRY_MODULES)); do \
+	  if ! diff -r "$$ref" "services/$$m/internal/telemetry" >/dev/null 2>&1; then \
+	    echo "エラー: services/$$m/internal/telemetry が $$ref と違います" >&2; \
+	    diff -rq "$$ref" "services/$$m/internal/telemetry" >&2 || true; bad=1; \
+	  fi; \
+	done; \
+	[ "$$bad" = 0 ] || { echo "  同じ中身にそろえてから実行してください（片方を直したら全部に写す）" >&2; exit 1; }
 
 # 網 edge が IPv6 を持たない古い形で残っていれば止める。そのまま up すると、compose は網を作り直そうとして
 # Traefik を止め、つながっているコンテナがあるので網を消せずに失敗する（Traefik は止まったままになる）
@@ -63,12 +96,17 @@ guard-dev:
 	  echo "エラー: 本番のデータ（ボリューム naas_mysql-data）があります。このホストでは dev-* を使えません" >&2; exit 1; \
 	fi
 
-dev-up: guard-dev guard-edge mcp-image headscale-image ## 開発環境を起動する（platform-dev → naas-dev）
+# 開発の Collector は New Relic に送らない（標準出力とファイル）ので、ライセンスキーは要らない
+guard-otel-dev:
+	@case "$(DEV_OTEL)" in true|false) ;; *) echo "エラー: OTEL_ENABLED は true か false にしてください（いまは $(DEV_OTEL)）" >&2; exit 1 ;; esac
+
+dev-up: guard-dev guard-otel-dev check-telemetry guard-edge mcp-image headscale-image ## 開発環境を起動する（platform-dev → naas-dev。OTEL_ENABLED=true で Collector も）
 	deploy/gen-secrets.sh ./secrets/dev
 	$(DEV_PLATFORM) up -d --wait
 	$(DEV) up -d --wait mysql
 	$(DEV) exec -T mysql sh -s < $(DB_INIT)
 	$(DEV) up -d --build --wait
+	@$(call otel_cleanup,naas-dev,$(DEV_OTEL),$(DEV),otel-collector otel-output-init)
 	@docker image inspect $(NETBOX_IMAGE) >/dev/null 2>&1 || \
 	  echo "注意: $(NETBOX_IMAGE) がありません。テナントを構築するには make netbox-image を先に実行してください"
 
@@ -118,7 +156,29 @@ guard-prod-config:
 	@$(PROD_PLATFORM) config -q || { echo "エラー: platform の設定が足りません（prod.env。上の表示を見て足す。docs/operations.md 2 章）" >&2; exit 1; }
 	@$(PROD) config -q || { echo "エラー: naas の設定が足りません（prod.env。上の表示を見て足す。docs/operations.md 2 章）" >&2; exit 1; }
 
-prod-up: guard-prod guard-prod-config guard-edge guard-firewall mcp-image headscale-image ## 本番を起動・更新する（イメージ → 秘密 → platform → MySQL の DB → naas）
+# OTEL_ENABLED=true のときは New Relic のライセンスキー（運営者が置く。docs/operations.md 8.1）が要る。
+# コンテナの中の Collector（uid 10001）が読めるよう、ファイルはほかの利用者にも読める 0644 にする（保護は secrets/ の 0700）。
+# 続けて、本番用の Collector の設定（config.yaml + exporters.prod.yaml）を、compose.yaml と同じイメージの validate で検査する
+# （キーのファイルは実物を読み取り専用で渡す。validate はヘッダーの値を出さない。網なし、ルートは読み取り専用）。
+# サービスを作り直す前に止まるよう、prod-up の最初のほうで流す
+OTEL_IMAGE := $(shell sed -n 's/^ *image: *\(otel\/opentelemetry-collector-contrib:[^ ]*\).*/\1/p' compose.yaml | head -n 1)
+otel_validate_prod = docker run --rm --network none --read-only --user 10001:10001 \
+  -e OTEL_TRACE_SAMPLE_PERCENT="$(or $(call env_value,$(PROD_ENV),OTEL_TRACE_SAMPLE_PERCENT),5)" -e OTEL_DEPLOYMENT_ENVIRONMENT=prod \
+  -v "$(CURDIR)/deploy/otel:/etc/otelcol:ro" -v "$(CURDIR)/secrets/newrelic_license_key:/run/secrets/newrelic_license_key:ro" \
+  -v /proc/stat:/hostfs/proc/stat:ro \
+  $(OTEL_IMAGE) validate --config=file:/etc/otelcol/config.yaml --config=file:/etc/otelcol/exporters.prod.yaml
+
+guard-otel-prod:
+	@case "$(PROD_OTEL)" in true|false) ;; *) echo "エラー: OTEL_ENABLED は true か false にしてください（いまは $(PROD_OTEL)）" >&2; exit 1 ;; esac
+	@if [ "$(PROD_OTEL)" = true ]; then \
+	  test -s secrets/newrelic_license_key || { echo "エラー: OTEL_ENABLED=true ですが secrets/newrelic_license_key がありません（docs/operations.md 8.1）" >&2; exit 1; }; \
+	  [ -n "$$(find secrets/newrelic_license_key -perm -004)" ] || { \
+	    echo "エラー: secrets/newrelic_license_key を Collector が読めません。chmod 644 secrets/newrelic_license_key（docs/operations.md 8.1）" >&2; exit 1; }; \
+	  test -n "$(OTEL_IMAGE)" || { echo "エラー: compose.yaml から Collector のイメージ名を読めません" >&2; exit 1; }; \
+	  $(otel_validate_prod) || { echo "エラー: 本番用の Collector の設定（deploy/otel/config.yaml、exporters.prod.yaml）が通りません。上の表示を見て直す" >&2; exit 1; }; \
+	fi
+
+prod-up: guard-prod guard-otel-prod check-telemetry guard-prod-config guard-edge guard-firewall mcp-image headscale-image ## 本番を起動・更新する（イメージ → 秘密 → platform → MySQL の DB → naas）
 	@test -s secrets/cf_dns_api_token || { echo "エラー: secrets/cf_dns_api_token がありません（docs/operations.md）" >&2; exit 1; }
 	@docker image inspect $(NETBOX_IMAGE) >/dev/null 2>&1 || $(MAKE) netbox-image
 	deploy/gen-secrets.sh ./secrets
@@ -126,6 +186,7 @@ prod-up: guard-prod guard-prod-config guard-edge guard-firewall mcp-image headsc
 	$(PROD) up -d --wait mysql
 	$(PROD) exec -T mysql sh -s < $(DB_INIT)
 	$(PROD) up -d --build --wait
+	@$(call otel_cleanup,naas,$(PROD_OTEL),$(PROD),otel-collector)
 	@test -f /etc/systemd/system/naas-tailscale-cert.timer || \
 	  echo "注意: 管理者ポータルの証明書の仕組みが入っていません（sudo deploy/tailscale-cert.sh install。docs/operations.md 1.3）"
 

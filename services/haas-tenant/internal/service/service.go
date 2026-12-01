@@ -159,7 +159,7 @@ func (s *Service) inTx(ctx context.Context, fn func(tx *sql.Tx) error) error {
 		if !isRetryableTxError(err) {
 			return err
 		}
-		s.log.Warn("トランザクションをやり直します", "attempt", attempt+1, "err", err)
+		s.log.WarnContext(ctx, "トランザクションをやり直します", "attempt", attempt+1, "err", err)
 		select {
 		case <-ctx.Done():
 			return ctx.Err()

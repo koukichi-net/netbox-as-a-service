@@ -17,6 +17,7 @@ import (
 	"github.com/koukichi-net/netbox-as-a-service/services/haas-control/internal/headscale"
 	"github.com/koukichi-net/netbox-as-a-service/services/haas-control/internal/httpapi"
 	"github.com/koukichi-net/netbox-as-a-service/services/haas-control/internal/ratelimit"
+	"github.com/koukichi-net/netbox-as-a-service/services/haas-control/internal/telemetry"
 	"github.com/koukichi-net/netbox-as-a-service/services/haas-control/internal/tenant"
 )
 
@@ -25,10 +26,23 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "healthcheck" {
 		os.Exit(healthcheck())
 	}
-	log := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: logLevel()}))
+	base := slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: logLevel()})
+	// OpenTelemetry（OTEL_EXPORTER_OTLP_ENDPOINT が空なら何もしない）
+	tel, telErr := telemetry.Setup(context.Background(), telemetry.Options{ServiceName: "haas-control", Logger: slog.New(base)})
+	log := slog.New(tel.LogHandler(base))
 	slog.SetDefault(log)
-	if err := run(log); err != nil {
+	if telErr != nil {
+		log.Warn("OpenTelemetry を始められません。計装なしで続けます", "err", telErr)
+	}
+	err := run(log)
+	if err != nil {
 		log.Error("終了します", "err", err)
+	}
+	// 送り残しを flush する（上限 5 秒）
+	if err := tel.Shutdown(context.Background()); err != nil {
+		log.Warn("OpenTelemetry の送り残しを送れませんでした", "err", err)
+	}
+	if err != nil {
 		os.Exit(1)
 	}
 }
@@ -113,6 +127,10 @@ func run(log *slog.Logger) error {
 		defer cancel()
 		if err := srv.Shutdown(shutCtx); err != nil {
 			log.Warn("停止に時間がかかりました", "err", err)
+		}
+		// 送り残しの flush は、HTTP の停止に使った時間の残りの中で行う（graceful shutdown の全体を延ばさない）
+		if err := telemetry.Shutdown(shutCtx); err != nil {
+			log.Warn("OpenTelemetry の送り残しを送れませんでした", "err", err)
 		}
 	}
 	return nil

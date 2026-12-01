@@ -11,6 +11,8 @@ import (
 	"net/http"
 	"net/url"
 	"time"
+
+	"github.com/koukichi-net/netbox-as-a-service/services/haas-provisioner/internal/telemetry"
 )
 
 // ErrLockLost は heartbeat などで 409 が返った（ジョブがほかに渡った、または終わっている）ことを表す。
@@ -32,8 +34,9 @@ type base struct {
 	http  *http.Client
 }
 
-func newBase(baseURL, token string) base {
-	return base{url: baseURL, token: token, http: &http.Client{Timeout: 30 * time.Second}}
+// newBase の peer は宛先のサービス名（トレースとメトリクスに使う）。
+func newBase(peer, baseURL, token string) base {
+	return base{url: baseURL, token: token, http: &http.Client{Timeout: 30 * time.Second, Transport: telemetry.Transport(peer, nil)}}
 }
 
 func (b base) do(ctx context.Context, method, path string, in, out any) (int, error) {
@@ -135,7 +138,7 @@ type Job struct {
 
 type Tenant struct{ base }
 
-func NewTenant(baseURL, token string) *Tenant { return &Tenant{newBase(baseURL, token)} }
+func NewTenant(baseURL, token string) *Tenant { return &Tenant{newBase("haas-tenant", baseURL, token)} }
 
 // Claim はジョブを 1 件取る。なければ nil を返す。
 // 応答は {"job":{...}} を正とし、job をそのまま返す形も受け付ける。
@@ -232,7 +235,9 @@ func lockLost(err error) error {
 
 type Notifier struct{ base }
 
-func NewNotifier(baseURL, token string) *Notifier { return &Notifier{newBase(baseURL, token)} }
+func NewNotifier(baseURL, token string) *Notifier {
+	return &Notifier{newBase("notifier", baseURL, token)}
+}
 
 type Message struct {
 	Template       string         `json:"template"`

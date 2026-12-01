@@ -19,6 +19,7 @@ import (
 
 	"github.com/koukichi-net/netbox-as-a-service/services/haas-control/internal/headscale"
 	"github.com/koukichi-net/netbox-as-a-service/services/haas-control/internal/ratelimit"
+	"github.com/koukichi-net/netbox-as-a-service/services/haas-control/internal/telemetry"
 	"github.com/koukichi-net/netbox-as-a-service/services/haas-control/internal/tenant"
 )
 
@@ -163,7 +164,8 @@ func New(authz Authorizer, hs *headscale.Client, tokens Tokens, log *slog.Logger
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "パスが見つかりません", nil)
 	})
-	return a.logRequests(rejectUncleanPaths(mux))
+	// span を作らない要求：ヘルスチェック、どの経路にも合わない要求
+	return telemetry.HTTPHandler(mux, a.logRequests(rejectUncleanPaths(mux)), telemetry.SkipPatterns("GET /healthz", "GET /readyz", "/"))
 }
 
 // ---- 共通 ----
@@ -385,7 +387,7 @@ func (c *call) notFound(msg string) {
 }
 
 func (c *call) internal(msg string, args ...any) {
-	c.a.log.Error(msg, append([]any{"method", c.r.Method, "path", c.r.URL.EscapedPath(), "instance", c.inst}, args...)...)
+	c.a.log.ErrorContext(c.r.Context(), msg, append([]any{"method", c.r.Method, "path", c.r.URL.EscapedPath(), "instance", c.inst}, args...)...)
 	writeError(c.w, http.StatusInternalServerError, "internal_error", "内部エラーが発生しました", nil)
 }
 
@@ -455,7 +457,7 @@ func (c *call) tenantError(err error) {
 			c.internal("haas-tenant が権限の確認を断りました", "status", te.Status, "code", te.Code)
 		}
 	default:
-		c.a.log.Warn("haas-tenant に届きません", "instance", c.inst, "err", err)
+		c.a.log.WarnContext(c.r.Context(), "haas-tenant に届きません", "instance", c.inst, "err", err)
 		writeError(c.w, http.StatusBadGateway, "tenant_unavailable", "権限を確かめられません。しばらく待ってからやり直してください", nil)
 	}
 }
@@ -477,12 +479,12 @@ func (c *call) upstreamError(err error) {
 		writeOperatorKeyRejected(c.w)
 		return
 	case errors.Is(err, errBusy):
-		c.a.log.Warn("Headscale を同時に呼ぶ数の枠が空きません", "instance", c.inst)
+		c.a.log.WarnContext(c.r.Context(), "Headscale を同時に呼ぶ数の枠が空きません", "instance", c.inst)
 		c.w.Header().Set("Retry-After", "1")
 		writeError(c.w, http.StatusTooManyRequests, "too_many_requests", "Headscale への要求が混み合っています。しばらく待ってからやり直してください", nil)
 		return
 	case errors.Is(err, headscale.ErrTooLarge):
-		c.a.log.Warn("Headscale の応答が大きすぎます", "instance", c.inst, "max_bytes", headscale.MaxResponse)
+		c.a.log.WarnContext(c.r.Context(), "Headscale の応答が大きすぎます", "instance", c.inst, "max_bytes", headscale.MaxResponse)
 		writeError(c.w, http.StatusBadGateway, "upstream_unavailable", "Headscale の応答が大きすぎるため表示できません", nil)
 		return
 	}
@@ -495,7 +497,7 @@ func (c *call) upstreamError(err error) {
 			writeOperatorKeyRejected(c.w)
 		case !he.RPC || he.Code == 4 || he.Code == 14:
 			// gRPC の状態でない応答（途中の中継の 502 など）、DeadlineExceeded、Unavailable
-			c.a.log.Warn("Headscale が応答できません", "instance", c.inst, "status", he.HTTPStatus, "code", he.Code)
+			c.a.log.WarnContext(c.r.Context(), "Headscale が応答できません", "instance", c.inst, "status", he.HTTPStatus, "code", he.Code)
 			writeError(c.w, http.StatusBadGateway, "upstream_unavailable", "Headscale に届きません。しばらく待ってからやり直してください", nil)
 		case he.Code == headscale.CodeNotFound || he.HTTPStatus == http.StatusNotFound || isNotFoundMessage(he.Message):
 			c.notFound("Headscale に見つかりません: " + truncate(he.Message, maxUpstreamMessage))
@@ -507,7 +509,7 @@ func (c *call) upstreamError(err error) {
 		return
 	}
 	if errors.Is(err, headscale.ErrUnavailable) || errors.Is(err, context.DeadlineExceeded) {
-		c.a.log.Warn("Headscale に届きません", "instance", c.inst, "err", err)
+		c.a.log.WarnContext(c.r.Context(), "Headscale に届きません", "instance", c.inst, "err", err)
 		writeError(c.w, http.StatusBadGateway, "upstream_unavailable", "Headscale に届きません。しばらく待ってからやり直してください", nil)
 		return
 	}

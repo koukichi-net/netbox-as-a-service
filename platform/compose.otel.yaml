@@ -1,0 +1,16 @@
+# OpenTelemetry を有効にしたときだけ重ねる（Makefile が OTEL_ENABLED=true のときに -f で足す。docs/otel-design.md 4 章）。
+# Traefik のメトリクスを OTLP/HTTP で naas の otel-collector（edge の網で otel-collector の名前で引ける）へ 60 秒ごとに送る。
+# ラベルは入口（entrypoint）単位だけ。ルーターとサービス単位はテナントの数だけ増えるので切る。トレースとアクセスログは送らない。
+# Collector が起動する前（platform は naas より先に起動する）の送信は失敗し、Traefik のログに出るが、次の送信からは届く
+services:
+  traefik:
+    environment:
+      TRAEFIK_METRICS_OTLP: "true"
+      # パスまで書く（/v1/metrics）
+      TRAEFIK_METRICS_OTLP_HTTP_ENDPOINT: http://otel-collector:4318/v1/metrics
+      TRAEFIK_METRICS_OTLP_PUSHINTERVAL: 60s
+      TRAEFIK_METRICS_OTLP_ADDENTRYPOINTSLABELS: "true"
+      TRAEFIK_METRICS_OTLP_ADDROUTERSLABELS: "false"
+      TRAEFIK_METRICS_OTLP_ADDSERVICESLABELS: "false"
+      # 処理時間のヒストグラムの境界（秒）。既定の 14 個を 7 個に減らし、バケットを 8 個にする
+      TRAEFIK_METRICS_OTLP_EXPLICITBOUNDARIES: "0.05,0.1,0.25,0.5,1,2.5,5"

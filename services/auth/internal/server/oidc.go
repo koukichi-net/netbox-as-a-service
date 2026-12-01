@@ -196,7 +196,7 @@ func (s *Server) handleUserinfo(w http.ResponseWriter, r *http.Request) {
 			writeBearerError(w, "invalid_token", "access token is not active")
 			return
 		}
-		s.log.Error("userinfo: トークンを確かめられません", "err", err)
+		s.log.ErrorContext(r.Context(), "userinfo: トークンを確かめられません", "err", err)
 		writeError(w, http.StatusInternalServerError, "server_error", internalErrorMessage, nil)
 		return
 	}

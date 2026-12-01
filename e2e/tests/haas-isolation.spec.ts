@@ -127,7 +127,17 @@ test.describe("NaaS と HaaS で同じ ID", () => {
     await page.goto(`${HAAS_URL}/instances/${haasInst}`);
     await haasConfirmDelete(page, sameId);
     await waitHaasStatus(page, haasInst, "deleted", 5 * MIN);
-    expect((await page.request.get(`${haasBase}/health`, { maxRedirects: 0 })).status()).toBe(404);
+    // Traefik が設定ファイルの削除を反映するまでは、消えたコンテナへの経路が残って 502 になることがある。
+    // 502 は途中の状態として許し、短い間隔で 404 になるまで待つ（それ以外の状態コードは失敗にする）
+    const seen = new Set<number>();
+    await expect
+      .poll(async () => {
+        const st = (await page.request.get(`${haasBase}/health`, { maxRedirects: 0 })).status();
+        seen.add(st);
+        return st;
+      }, { timeout: 30_000, intervals: [250, 500, 1_000] })
+      .toBe(404);
+    expect([...seen].filter((st) => st !== 404 && st !== 502), "途中の状態コード").toEqual([]);
     void ADMIN_URL;
   });
 });

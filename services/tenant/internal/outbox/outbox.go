@@ -15,6 +15,9 @@ import (
 	"net/http"
 	"time"
 
+	"go.opentelemetry.io/otel/attribute"
+
+	"github.com/koukichi-net/netbox-as-a-service/services/tenant/internal/telemetry"
 	"github.com/koukichi-net/netbox-as-a-service/services/tenant/internal/textutil"
 )
 
@@ -192,9 +195,12 @@ func (d *Dispatcher) Flush(ctx context.Context) (int, error) {
 	}
 
 	for _, it := range items {
-		sendCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		// 依頼 1 件を 1 本のトレースにする（notifier の受け口までつながる）
+		spanCtx, span := telemetry.StartRoot(ctx, "outbox.send", attribute.String("message.template", it.msg.Template))
+		sendCtx, cancel := context.WithTimeout(spanCtx, 5*time.Second)
 		err := d.Client.Send(sendCtx, it.msg)
 		cancel()
+		telemetry.End(span, err)
 		if err == nil {
 			if _, err := tx.ExecContext(ctx, "UPDATE outbox SET attempts = attempts + 1, sent_at = ?, last_error = NULL WHERE id = ?", d.Now(), it.id); err != nil {
 				return 0, err
@@ -211,7 +217,7 @@ func (d *Dispatcher) Flush(ctx context.Context) (int, error) {
 		if attempts >= d.MaxAttempts {
 			level = slog.LevelError
 		}
-		d.Log.Log(ctx, level, "メールの依頼に失敗", "template", it.msg.Template, "idempotency_key", it.msg.IdempotencyKey,
+		d.Log.Log(spanCtx, level, "メールの依頼に失敗", "template", it.msg.Template, "idempotency_key", it.msg.IdempotencyKey,
 			"attempts", attempts, "give_up", attempts >= d.MaxAttempts, "err", err)
 		if _, err := tx.ExecContext(ctx, "UPDATE outbox SET attempts = ?, next_attempt_at = ?, last_error = ? WHERE id = ?",
 			attempts, d.Now().Add(backoff(attempts)), textutil.Truncate(err.Error(), 2000), it.id); err != nil {

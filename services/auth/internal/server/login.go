@@ -222,19 +222,23 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case err == nil:
 	case errors.As(err, &locked):
+		countLogin(r.Context(), "password", "locked")
 		f.Code, f.Message = codeTooManyAttempts,
 			fmt.Sprintf("ログインの失敗が続いたため、しばらくログインできません。%d 分ほど待ってから、もう一度お試しください。", retryAfter(w, locked.retryAfter))
 		s.renderLogin(w, r, http.StatusTooManyRequests, a, f)
 		return
 	case errors.Is(err, errInvalidCredentials):
+		countLogin(r.Context(), "password", "failure")
 		f.Code, f.Message = "invalid_credentials", "メールアドレスまたはパスワードが正しくありません。"
 		s.renderLogin(w, r, http.StatusUnauthorized, a, f)
 		return
 	case errors.Is(err, errEmailUnverified):
+		countLogin(r.Context(), "password", "email_unverified")
 		f.Code, f.Message, f.Hint = "email_unverified", "メールアドレスの確認が済んでいません。届いたメールのリンクを開いてください。", "resend"
 		s.renderLogin(w, r, http.StatusForbidden, a, f)
 		return
 	case errors.Is(err, errAccountDisabled):
+		countLogin(r.Context(), "password", "disabled")
 		f.Code, f.Message = "account_disabled", "このアカウントは無効にされています。管理者にお問い合わせください。"
 		s.renderLogin(w, r, http.StatusForbidden, a, f)
 		return
@@ -246,7 +250,8 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		s.internalError(w, r, err)
 		return
 	}
-	s.log.Info("ログインしました", "user_id", u.ID, "method", "password")
+	countLogin(r.Context(), "password", "success")
+	s.log.InfoContext(r.Context(), "ログインしました", "user_id", u.ID, "method", "password")
 	redirect(w, r, s.continueAfterLogin(arID))
 }
 

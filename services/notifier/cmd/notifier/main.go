@@ -18,6 +18,7 @@ import (
 	"github.com/koukichi-net/netbox-as-a-service/services/notifier/internal/mailer"
 	"github.com/koukichi-net/netbox-as-a-service/services/notifier/internal/render"
 	"github.com/koukichi-net/netbox-as-a-service/services/notifier/internal/store"
+	"github.com/koukichi-net/netbox-as-a-service/services/notifier/internal/telemetry"
 	"github.com/koukichi-net/netbox-as-a-service/services/notifier/internal/worker"
 )
 
@@ -26,9 +27,22 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "healthcheck" {
 		os.Exit(healthcheck())
 	}
-	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
-	if err := run(log); err != nil {
+	base := slog.NewJSONHandler(os.Stdout, nil)
+	// OpenTelemetry（OTEL_EXPORTER_OTLP_ENDPOINT が空なら何もしない）。DB を開く前に始める
+	tel, telErr := telemetry.Setup(context.Background(), telemetry.Options{ServiceName: "naas-notifier", Logger: slog.New(base)})
+	log := slog.New(tel.LogHandler(base))
+	if telErr != nil {
+		log.Warn("OpenTelemetry を始められません。計装なしで続けます", "err", telErr)
+	}
+	err := run(log)
+	if err != nil {
 		log.Error("終了します", "err", err)
+	}
+	// 送り残しを flush する（上限 5 秒）
+	if err := tel.Shutdown(context.Background()); err != nil {
+		log.Warn("OpenTelemetry の送り残しを送れませんでした", "err", err)
+	}
+	if err != nil {
 		os.Exit(1)
 	}
 }
@@ -136,6 +150,10 @@ func run(log *slog.Logger) error {
 	_ = srv.Shutdown(shutdownCtx)
 	<-workerDone
 	log.Info("停止しました")
+	// 送り残しの flush は、HTTP の停止に使った時間の残りの中で行う（graceful shutdown の全体を延ばさない）
+	if err := telemetry.Shutdown(shutdownCtx); err != nil {
+		log.Warn("OpenTelemetry の送り残しを送れませんでした", "err", err)
+	}
 	return nil
 }
 

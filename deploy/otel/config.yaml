@@ -1,0 +1,239 @@
+# OpenTelemetry Collector の共通の設定（docs/otel-design.md 2、4、5 章）。otelcol-contrib 0.166.0 の書式。
+# 送り先（exporters と各パイプラインの exporters）は別のファイルに書き、--config を 2 つ渡して重ねる
+#   本番 exporters.prod.yaml（New Relic）  開発 exporters.dev.yaml（標準出力とファイル）
+# 重ねるとき、マップは混ぜ合わされ、リストは後のファイルで置き換わる。
+# 版を上げるときは、部品の名前（0.166.0 では host_metrics、otlp_http のような snake_case）と
+# filter・transform の書式が変わっていないかを README で確かめてから上げる。
+
+extensions:
+  # docker のヘルスチェックが healthcheck.yaml 経由でここを読む（コンテナの外からは届かない）。
+  # 本文を YAML の 1 語にしておく（既定の本文は JSON のマップで、healthcheck.yaml の値に入れられない）
+  health_check:
+    endpoint: 127.0.0.1:13133
+    response_body:
+      healthy: ok
+      unhealthy: unavailable
+
+receivers:
+  # 各サービスと Traefik から受ける（internal と edge の網。ホストには公開しない）。gRPC は使わない
+  otlp:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4318
+        # 使っていない keep-alive の接続を閉じるまでの時間。既定の 1 分は、サービスがメトリクスを送る間隔（60 秒）と同じで、
+        # 送り手が閉じかけの接続で送って EOF になることがあった（約 1 割）。送り手の Go の既定（90 秒で自分から閉じる）より長くする
+        keepalive:
+          idle_timeout: 5m
+
+  # ホストのメトリクス（4 章）。ホストの /proc のうち使うファイルだけを /hostfs の下に読み取り専用で見せる（compose.yaml）。
+  # /proc を丸ごと見せると、ほかのプロセスのコマンドライン（パスワードが一瞬載るものがある）まで読めるため
+  host_metrics:
+    collection_interval: 60s
+    root_path: /hostfs
+    # 取るものは絞る（使わないものは enabled: false。CPU とメモリの細かい状態は transform/metrics でまとめる）
+    scrapers:
+      cpu:
+        metrics:
+          system.cpu.logical.count: { enabled: false }
+      memory: {}
+      load: {}
+      # ホストの / だけ。使用量は /hostfs の statfs で取る。/hostfs はコンテナのルート（Docker の overlay）の中なので、
+      # 値は Docker のデータ（/var/lib/docker）を置いたファイルシステムのもの。本番では / と同じ（docs/operations.md 8 章）
+      filesystem:
+        include_mount_points:
+          mount_points: ["/"]
+          match_type: strict
+        metrics:
+          system.filesystem.inodes.usage: { enabled: false }
+      # 実機のディスクだけ（パーティション、loop、dm は除く）
+      disk:
+        include:
+          devices: ['^(sd[a-z]+|vd[a-z]+|xvd[a-z]+|nvme[0-9]+n[0-9]+)$']
+          match_type: regexp
+        metrics:
+          system.disk.merged: { enabled: false }
+          system.disk.operation_time: { enabled: false }
+          system.disk.pending_operations: { enabled: false }
+          system.disk.weighted_io_time: { enabled: false }
+      # 実機のインターフェースだけ（veth、ブリッジ、docker0、tailscale0、lo は除く）
+      network:
+        include:
+          interfaces: ['^(en|eth)[a-z0-9]+$']
+          match_type: regexp
+        metrics:
+          # 接続の数は /proc/net/tcp をコンテナの網で数えてしまう（ホストの値にならない）ので取らない
+          system.network.connections: { enabled: false }
+          system.network.packets: { enabled: false }
+
+  # Collector 自身のメトリクス（service.telemetry.metrics）を 60 秒ごとに読む。service.name は job_name になる
+  prometheus/self:
+    config:
+      scrape_configs:
+        - job_name: otel-collector
+          scrape_interval: 60s
+          static_configs:
+            - targets: ["127.0.0.1:8888"]
+
+processors:
+  # 先頭に置く。コンテナの mem_limit 256m に対し、ヘルスチェックのプロセス（約 40MiB）のぶんを空けておく
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 170
+    spike_limit_mib: 40
+
+  # 載せてはいけない属性を消す（docs/otel-design.md 3.5。サービス側でも出さないが、ここでも消して二重に守る）。
+  # span と span のイベントは、名前で消す：実際のパスとクエリー、ヘッダー、接続元のアドレス、メールアドレス、
+  # 秘密らしい名前、path・prefix・state・location（OIDC の state や転送先の URL など）、X-Forwarded-For。
+  # 正規表現は span と span のイベントの 2 か所に同じものを書いている（直すときは両方を直す）。
+  # ログは許可した名前だけを残す（サービス側 services/*/internal/telemetry/log.go の allowedLogKeys と error.type に合わせる。
+  # サービス側の一覧を変えたら、ここも直す）。
+  # 文字列は 1024 文字で切る
+  transform/scrub:
+    error_mode: ignore
+    # span と span のイベントは組を分ける（1 つの組に混ぜると文脈が spanevent になり、イベントの無い span の属性が消えない。実際に確かめた）
+    trace_statements:
+      - context: span
+        statements:
+          - 'delete_matching_keys(span.attributes, "(?i)^(http\\.(request|response)\\.header\\..*|url\\.(full|query)|http\\.(target|url|client_ip)|client\\..*|network\\.peer\\..*|net\\.(peer|sock\\.peer)\\..*|user\\.(email|name|full_name)|enduser\\..*|(.*[._])?(path|prefix|state|location)|.*x[_.-]?forwarded[_.-]?for.*|.*(password|passwd|secret|token|cookie|authorization|api[_.-]?key|auth[_.-]?key|license[_.-]?key|session|email).*)$")'
+          - 'truncate_all(span.attributes, 1024)'
+      - context: spanevent
+        statements:
+          - 'delete_matching_keys(spanevent.attributes, "(?i)^(http\\.(request|response)\\.header\\..*|url\\.(full|query)|http\\.(target|url|client_ip)|client\\..*|network\\.peer\\..*|net\\.(peer|sock\\.peer)\\..*|user\\.(email|name|full_name)|enduser\\..*|(.*[._])?(path|prefix|state|location)|.*x[_.-]?forwarded[_.-]?for.*|.*(password|passwd|secret|token|cookie|authorization|api[_.-]?key|auth[_.-]?key|license[_.-]?key|session|email).*)$")'
+          - 'truncate_all(spanevent.attributes, 1024)'
+    log_statements:
+      - context: log
+        statements:
+          - 'keep_matching_keys(log.attributes, "^(instance_id|instance|netbox_id|headscale_id|job_id|user_id|sub|actor_id|passkey_id|id|worker_id|job_type|job_kind|actor_role|status|code|method|pattern|listener|component|service|template|task|scope|peer|retryable|rolled_back|give_up|given_up|attempts|attempt|count|rows|bytes|max_bytes|duration|duration_ms|ms|retry_in|retry_after|suppressed|max_concurrent_jobs|trace_id|span_id|error\\.type)$")'
+          - 'truncate_all(log.attributes, 1024)'
+          - 'set(log.body, Substring(log.body, 0, 1024)) where IsString(log.body) and Len(log.body) > 1024'
+
+  # 間引き（5 章）。どれか 1 つが「残す」と判定したトレースを残す。
+  # 判定は、トレースの最初の span が届いてから decision_wait（10 秒）後に、それまでに届いた span だけで行う。
+  # 判定のあとに届いた span は、判定を覚えておく 2 つのキャッシュで同じ扱いにする（残すなら送り、捨てるなら捨てる）。
+  # そのため、10 秒より長くかかる要求で、判定のときにまだ届いていない span（根の span など）の遅さや失敗は、判定に使われない
+  # （docs/otel-design.md 5 章）
+  tail_sampling:
+    decision_wait: 10s
+    num_traces: 5000
+    expected_new_traces_per_sec: 10
+    decision_cache:
+      sampled_cache_size: 20000
+      non_sampled_cache_size: 20000
+    policies:
+      # エラー。受けた要求の失敗（server span の ERROR か、server span の状態コード 500 以上）と、構築ジョブの失敗だけ。
+      # 外への呼び出し（client span）の ERROR や 4xx・5xx だけでは残さない（Headscale は利用者の誤りにも 500 を返し、
+      # haas-control はそれを 4xx 系で応答するので、client span の 5xx で残すと ACL の画面のトレースが全件残る）
+      - name: errors
+        type: ottl_condition
+        ottl_condition:
+          error_mode: ignore
+          span:
+            - 'span.kind == SPAN_KIND_SERVER and span.status.code == STATUS_CODE_ERROR'
+            - 'span.kind == SPAN_KIND_SERVER and span.attributes["http.response.status_code"] >= 500'
+            - 'span.attributes["job.kind"] != nil and span.status.code == STATUS_CODE_ERROR'
+      - name: slow
+        type: latency
+        latency: { threshold_ms: 2000 }
+      # 構築ジョブ。判定は最初の span が届いてから 10 秒後なので、job.kind はジョブの全部の span に付ける（docs/otel-design.md 3.2）
+      - name: jobs
+        type: ottl_condition
+        ottl_condition:
+          error_mode: ignore
+          span:
+            - 'span.attributes["job.kind"] != nil'
+      # 残りの割合。トレース ID から決まるので、同じトレースの span は判定のあとに届いても同じ結果になる
+      - name: rest
+        type: probabilistic
+        probabilistic: { sampling_percentage: '${env:OTEL_TRACE_SAMPLE_PERCENT}' }
+
+  # 要らないメトリクスを落とす（条件に当たったものを落とす）
+  filter/metrics:
+    error_mode: ignore
+    metric_conditions:
+      # Traefik は使うものだけ残す（入口ごとの要求数と処理時間、開いている接続の数、設定の再読み込み、証明書の期限）。
+      # ルーターとサービス単位のもの（Traefik の設定でも切ってある）と、http.server / http.client（ラベル server.address が
+      # テナントのホスト名で、テナントの数だけ増える）はここで落ちる
+      - 'resource.attributes["service.name"] == "traefik" and not IsMatch(metric.name, "^traefik_(entrypoint_requests_total|entrypoint_request_duration_seconds|open_connections|config_reloads_total|config_last_reload_success|tls_certs_not_after)$")'
+      # Traefik のヘルスチェック用の入口（ping。127.0.0.1 だけで待つ）のデータポイント
+      - 'resource.attributes["service.name"] == "traefik" and datapoint.attributes["entrypoint"] == "ping"'
+      # Collector 自身のものは、送った数と失敗の数だけを残す
+      - 'resource.attributes["service.name"] == "otel-collector" and not IsMatch(metric.name, "^otelcol_exporter_(sent|send_failed|enqueue_failed)_")'
+
+  # ラベルを減らしてまとめる。datapoint の組でラベルの値を直し、metric の組で残すラベルを決めて足し合わせる
+  # （aggregate_on_attributes は、挙げたラベルだけを残して同じ値のものを足す。ヒストグラムは sum だけ使える）
+  transform/metrics:
+    error_mode: ignore
+    metric_statements:
+      - context: datapoint
+        statements:
+          # CPU の状態は user、system、idle、wait、steal の 5 つにまとめる（nice は user、interrupt と softirq は system へ）
+          - 'set(datapoint.attributes["state"], "user") where metric.name == "system.cpu.time" and datapoint.attributes["state"] == "nice"'
+          - 'set(datapoint.attributes["state"], "system") where metric.name == "system.cpu.time" and (datapoint.attributes["state"] == "interrupt" or datapoint.attributes["state"] == "softirq")'
+          # メモリの状態は used、free、cached、buffered の 4 つにまとめる（slab の回収できる分は cached、できない分は used へ）
+          - 'set(datapoint.attributes["state"], "cached") where metric.name == "system.memory.usage" and datapoint.attributes["state"] == "slab_reclaimable"'
+          - 'set(datapoint.attributes["state"], "used") where metric.name == "system.memory.usage" and datapoint.attributes["state"] == "slab_unreclaimable"'
+          # Traefik の状態コードは 2xx、3xx、4xx、5xx の組にする
+          - 'set(datapoint.attributes["code"], Concat([Substring(datapoint.attributes["code"], 0, 1), "xx"], "")) where metric.name == "traefik_entrypoint_requests_total" and datapoint.attributes["code"] != nil'
+          - 'delete_matching_keys(datapoint.attributes, "(?i)^(http\\.(request|response)\\.header\\..*|url\\.(full|path|query)|http\\.(target|url|client_ip)|client\\..*|network\\.peer\\..*|net\\.(peer|sock\\.peer)\\..*|user\\.(email|name|full_name)|enduser\\..*|.*(password|passwd|secret|token|cookie|authorization|api[_.-]?key|session|email).*)$")'
+      - context: metric
+        statements:
+          # CPU はコアごとに分けない
+          - 'aggregate_on_attributes("sum", ["state"]) where metric.name == "system.cpu.time" or metric.name == "system.memory.usage"'
+          # Traefik は入口ごと（要求数は状態コードの組も）。method と protocol は落とす
+          - 'aggregate_on_attributes("sum", ["entrypoint", "code"]) where metric.name == "traefik_entrypoint_requests_total"'
+          - 'aggregate_on_attributes("sum", ["entrypoint"]) where metric.name == "traefik_entrypoint_request_duration_seconds" or metric.name == "traefik_open_connections"'
+          - 'aggregate_on_attributes("max", ["cn"]) where metric.name == "traefik_tls_certs_not_after"'
+
+  # WARN 未満のログを落とす（3.4）
+  filter/logs:
+    error_mode: ignore
+    log_conditions:
+      - 'log.severity_number < SEVERITY_NUMBER_WARN'
+
+  # 環境の名前が無いもの（ホスト、Traefik、Collector 自身）に付ける。サービスが付けたものは変えない
+  resource/env:
+    attributes:
+      - key: deployment.environment.name
+        value: '${env:OTEL_DEPLOYMENT_ENVIRONMENT}'
+        action: insert
+      - key: host.name
+        value: 'naas-${env:OTEL_DEPLOYMENT_ENVIRONMENT}'
+        action: insert
+
+  # New Relic は 1 回の送信を 1MB 未満に制限している。上限の件数を小さめにしておく
+  batch:
+    timeout: 5s
+    send_batch_size: 500
+    send_batch_max_size: 1000
+
+service:
+  extensions: [health_check]
+  telemetry:
+    resource:
+      attributes:
+        - name: service.name
+          value: otel-collector
+    logs:
+      level: info
+      encoding: json
+    # Collector 自身のメトリクスは 127.0.0.1:8888（コンテナの外からは届かない）で出し、receivers の prometheus/self が
+    # 読んでメトリクスのパイプラインに通す（filter/metrics で絞る）。自分の OTLP の受け口へ送る形にすると、
+    # 送信が keep-alive の切れ目と重なって失敗し、止めるときも受け口が先に閉じて送れずにエラーで終わったため
+    metrics:
+      level: basic
+      readers:
+        - pull:
+            exporter:
+              prometheus:
+                host: 127.0.0.1
+                port: 8888
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, transform/scrub, tail_sampling, resource/env, batch]
+    metrics:
+      receivers: [otlp, host_metrics, prometheus/self]
+      processors: [memory_limiter, filter/metrics, transform/metrics, resource/env, batch]
+    logs:
+      receivers: [otlp]
+      processors: [memory_limiter, filter/logs, transform/scrub, resource/env, batch]

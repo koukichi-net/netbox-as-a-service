@@ -24,17 +24,17 @@ func main() {
 	for _, w := range cfg.Warnings {
 		log.Warn("config", "warning", w)
 	}
-	tenant := api.NewTenant(cfg.TenantURL, cfg.TenantAPIToken, nil)
-	authAdmin := api.NewAuthAdmin(cfg.AuthAdminURL, cfg.AuthAdminToken, nil)
-	notifier := api.NewNotifier(cfg.NotifierURL, cfg.NotifierAPIToken, nil)
+	tenant := api.NewTenant(cfg.TenantURL, cfg.TenantAPIToken, run.HTTPClient("tenant"))
+	authAdmin := api.NewAuthAdmin(cfg.AuthAdminURL, cfg.AuthAdminToken, run.HTTPClient("auth"))
+	notifier := api.NewNotifier(cfg.NotifierURL, cfg.NotifierAPIToken, run.HTTPClient("notifier"))
 	oidc := oidcrp.New(run.OIDCConfig(cfg))
 	// HaaS の画面は HAAS_TENANT_URL があるときだけ出す。haas-tenant と haas-control は別のトークンで呼ぶ。
 	// /readyz には HaaS を含めない（HaaS が止まっていても、NaaS の管理は続けられるようにする）。
 	var haas *adminportal.HaaS
 	if cfg.HaaSTenantURL != "" {
-		haas = &adminportal.HaaS{Tenant: haasapi.NewTenant(cfg.HaaSTenantURL, cfg.HaaSTenantAPIToken, nil)}
+		haas = &adminportal.HaaS{Tenant: haasapi.NewTenant(cfg.HaaSTenantURL, cfg.HaaSTenantAPIToken, run.HTTPClient("haas-tenant"))}
 		if cfg.HaaSControlURL != "" {
-			haas.Control = haasapi.NewControl(cfg.HaaSControlURL, cfg.HaaSControlAPIToken, nil)
+			haas.Control = haasapi.NewControl(cfg.HaaSControlURL, cfg.HaaSControlAPIToken, run.HTTPClient("haas-control"))
 		}
 	}
 	srv, err := web.New(web.Options{

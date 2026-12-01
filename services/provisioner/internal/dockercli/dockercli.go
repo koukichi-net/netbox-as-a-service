@@ -8,9 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"regexp"
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/koukichi-net/netbox-as-a-service/services/provisioner/internal/telemetry"
 )
 
 // Runner は docker コマンドを 1 回実行する。テストでは偽物に差し替える。
@@ -22,7 +25,10 @@ type ExecRunner struct {
 	Bin string // 既定は "docker"
 }
 
-func (r ExecRunner) Run(ctx context.Context, args []string, stdin []byte) ([]byte, []byte, error) {
+func (r ExecRunner) Run(ctx context.Context, args []string, stdin []byte) (_, _ []byte, err error) {
+	// Docker の操作 1 回を子の span にする（span 名はコマンドの種類だけ。引数の値は載せない）
+	_, span := telemetry.StartClientSpan(ctx, "docker "+Op(args))
+	defer func() { telemetry.End(span, err) }()
 	bin := r.Bin
 	if bin == "" {
 		bin = "docker"
@@ -38,11 +44,50 @@ func (r ExecRunner) Run(ctx context.Context, args []string, stdin []byte) ([]byt
 	if stdin != nil {
 		cmd.Stdin = bytes.NewReader(stdin)
 	}
-	err := cmd.Run()
+	err = cmd.Run()
 	if err != nil {
 		err = &CommandError{Args: args, Err: err, Stderr: tail(stderr.String(), 2000)}
 	}
 	return stdout.Bytes(), stderr.Bytes(), err
+}
+
+// composeValueFlags は値を 1 つ取るフラグ（Op で読み飛ばす）。
+var composeValueFlags = map[string]bool{
+	"-p": true, "--project-name": true, "-f": true, "--file": true, "--env-file": true, "--profile": true,
+	"--project-directory": true, "--progress": true, "--ansi": true, "--parallel": true,
+}
+
+var opWordRe = regexp.MustCompile(`^[a-z][a-z-]{0,30}$`)
+
+// groupCommands は、続く 1 語（サブコマンド）までを種類に含めるコマンド。
+var groupCommands = map[string]bool{"compose": true, "image": true, "container": true, "volume": true, "network": true}
+
+// Op はコマンドの種類（"compose up"、"image inspect"、"inspect" など）。プロジェクト名、ファイル、コンテナ名などの値は含めない。
+func Op(args []string) string {
+	var words []string
+	for i := 0; i < len(args) && len(words) < 2; i++ {
+		a := args[i]
+		if strings.HasPrefix(a, "-") {
+			if len(words) == 0 {
+				break // docker の前に付くフラグは使っていない（値を読み違えないよう、種類は other にする）
+			}
+			if !strings.Contains(a, "=") && composeValueFlags[a] {
+				i++
+			}
+			continue
+		}
+		if !opWordRe.MatchString(a) {
+			break
+		}
+		words = append(words, a)
+		if !groupCommands[words[0]] {
+			break
+		}
+	}
+	if len(words) == 0 {
+		return "other"
+	}
+	return strings.Join(words, " ")
 }
 
 // MaxOutput は 1 つのコマンドについて溜める出力（stdout と stderr それぞれ）の上限。

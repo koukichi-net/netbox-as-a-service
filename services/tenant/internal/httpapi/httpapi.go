@@ -15,6 +15,7 @@ import (
 
 	"github.com/koukichi-net/netbox-as-a-service/services/tenant/internal/service"
 	"github.com/koukichi-net/netbox-as-a-service/services/tenant/internal/state"
+	"github.com/koukichi-net/netbox-as-a-service/services/tenant/internal/telemetry"
 )
 
 // perm は呼び出し元（トークン）に与える権限。design.md 5 章の「呼び出し元とトークン」。
@@ -86,7 +87,9 @@ func New(svc *service.Service, tokens Tokens, log *slog.Logger) http.Handler {
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "パスが見つかりません", nil)
 	})
-	return a.logRequests(mux)
+	// span を作らない要求：ヘルスチェック、provisioner が数秒おきに呼ぶ claim と heartbeat、どの経路にも合わない要求
+	return telemetry.HTTPHandler(mux, a.logRequests(mux), telemetry.SkipPatterns(
+		"GET /healthz", "GET /readyz", "POST /v1/jobs/claim", "POST /v1/jobs/{id}/heartbeat", "/"))
 }
 
 // ---- 共通 ----
@@ -193,7 +196,7 @@ func (a *API) respondError(w http.ResponseWriter, r *http.Request, err error) {
 	if errors.Is(err, context.Canceled) {
 		return
 	}
-	a.log.Error("内部エラー", "method", r.Method, "path", r.URL.Path, "err", err)
+	a.log.ErrorContext(r.Context(), "内部エラー", "method", r.Method, "path", r.URL.Path, "err", err)
 	writeError(w, http.StatusInternalServerError, "internal_error", "内部エラーが発生しました", nil)
 }
 

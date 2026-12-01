@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/go-sql-driver/mysql"
+
+	"github.com/koukichi-net/netbox-as-a-service/services/haas-tenant/internal/telemetry"
 )
 
 //go:embed migrations/*.sql
@@ -41,7 +43,8 @@ func Open(dsn string) (*sql.DB, error) {
 	if err != nil {
 		return nil, err
 	}
-	d := sql.OpenDB(conn)
+	// 遅い問い合わせとエラーを span のイベントにする（OpenTelemetry が無効なら conn のまま）
+	d := sql.OpenDB(telemetry.WrapConnector(conn))
 	d.SetMaxOpenConns(25)
 	d.SetMaxIdleConns(10)
 	d.SetConnMaxLifetime(30 * time.Minute)

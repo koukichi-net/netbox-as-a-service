@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/go-sql-driver/mysql"
+
+	"github.com/koukichi-net/netbox-as-a-service/services/notifier/internal/telemetry"
 )
 
 //go:embed migrations/*.sql
@@ -53,10 +55,19 @@ func Open(dsn string) (*sql.DB, error) {
 	if _, ok := cfg.Params["charset"]; !ok {
 		cfg.Params["charset"] = "utf8mb4"
 	}
-	db, err := sql.Open("mysql", cfg.FormatDSN())
+	// Params に足した charset はドライバーが DSN を解釈するときにだけ文字コードとして扱うので、
+	// 以前の sql.Open("mysql", cfg.FormatDSN()) と同じになるよう、DSN に戻して読み直す
+	// （そのまま NewConnector に渡すと charset をシステム変数として SET し、Error 1193 で接続できない）
+	cfg, err = mysql.ParseDSN(cfg.FormatDSN())
 	if err != nil {
 		return nil, err
 	}
+	conn, err := mysql.NewConnector(cfg)
+	if err != nil {
+		return nil, err
+	}
+	// 遅い問い合わせとエラーを span のイベントにする（OpenTelemetry が無効なら conn のまま）
+	db := sql.OpenDB(telemetry.WrapConnector(conn))
 	db.SetMaxOpenConns(10)
 	db.SetMaxIdleConns(5)
 	db.SetConnMaxLifetime(5 * time.Minute)

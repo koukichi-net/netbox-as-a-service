@@ -3,6 +3,8 @@ package web
 import (
 	"net/http"
 	"strings"
+
+	"github.com/koukichi-net/netbox-as-a-service/services/portal/internal/telemetry"
 )
 
 // Route は登録した経路（試験で全経路を回すのに使う）。
@@ -82,8 +84,20 @@ func (rt *Router) Routes() []Route { return append([]Route(nil), rt.routes...) }
 // Handler は登録した経路に、見つからないときの 404 と共通の処理（Wrap）を足した http.Handler を返す。
 func (rt *Router) Handler() http.Handler {
 	rt.mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) { rt.s.RenderError(w, r, http.StatusNotFound) })
-	return rt.s.wrap(rt.mux, func(r *http.Request) bool {
+	h := rt.s.wrap(rt.mux, func(r *http.Request) bool {
 		_, pattern := rt.mux.Handler(r)
 		return rt.fresh[pattern]
 	})
+	// 利用者のブラウザーから要求を受ける入口なので、届いた traceparent は使わない
+	return telemetry.PublicHTTPHandler(rt.mux, h, skipSpan)
+}
+
+// skipSpan は span を作らない経路：ヘルスチェック、静的ファイル、画面のポーリング（構築の進み具合を
+// 数秒おきに聞く GET …/status）、どの経路にも合わない要求。呼び出し先（tenant など）でも span を作らない。
+func skipSpan(pattern string) bool {
+	switch pattern {
+	case "GET /healthz", "GET /readyz", "GET /static/", "/":
+		return true
+	}
+	return strings.HasPrefix(pattern, http.MethodGet+" ") && strings.HasSuffix(pattern, "/status")
 }

@@ -33,3 +33,30 @@ services:
       TRAEFIK_ENTRYPOINT: web
       TRAEFIK_TLS: "false"
       TRAEFIK_PROBE_URL: http://traefik:80
+
+  # OpenTelemetry（make dev-up OTEL_ENABLED=true のときだけ起動する）。New Relic には送らず、標準出力とファイルに出す。
+  # ファイルはボリューム otel-output（deploy/otel/measure.sh が量を測る）。ライセンスキーは要らない
+  otel-collector:
+    volumes:
+      - ./deploy/otel/exporters.dev.yaml:/etc/otelcol/exporters.yaml:ro
+      - otel-output:/var/lib/otelcol/out
+    depends_on:
+      otel-output-init: { condition: service_completed_successfully }
+
+  # 新しいボリュームは root の持ち物なので、Collector（uid 10001）が書けるよう持ち主を変えて終わる
+  otel-output-init:
+    image: alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+    profiles: [otel]
+    restart: "no"
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [CHOWN]
+    security_opt: [no-new-privileges:true]
+    network_mode: none
+    pids_limit: 32
+    command: ["chown", "10001:10001", "/out"]
+    volumes:
+      - otel-output:/out
+
+volumes:
+  otel-output:

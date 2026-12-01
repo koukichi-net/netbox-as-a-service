@@ -24,8 +24,8 @@ func main() {
 		log.Warn("config", "warning", w)
 	}
 	// haas-tenant と haas-control は別のトークンで呼ぶ（TENANT_API_TOKEN と CONTROL_API_TOKEN）。
-	tenant := haasapi.NewTenant(cfg.TenantURL, cfg.TenantAPIToken, nil)
-	control := haasapi.NewControl(cfg.ControlURL, cfg.ControlAPIToken, nil)
+	tenant := haasapi.NewTenant(cfg.TenantURL, cfg.TenantAPIToken, run.HTTPClient("haas-tenant"))
+	control := haasapi.NewControl(cfg.ControlURL, cfg.ControlAPIToken, run.HTTPClient("haas-control"))
 	oidc := oidcrp.New(run.OIDCConfig(cfg))
 	srv, err := web.New(web.Options{
 		Portal:       web.PortalUser,

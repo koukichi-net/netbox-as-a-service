@@ -9,9 +9,13 @@ import (
 	"strings"
 	"time"
 
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
+
 	"github.com/koukichi-net/netbox-as-a-service/services/notifier/internal/mailer"
 	"github.com/koukichi-net/netbox-as-a-service/services/notifier/internal/render"
 	"github.com/koukichi-net/netbox-as-a-service/services/notifier/internal/store"
+	"github.com/koukichi-net/netbox-as-a-service/services/notifier/internal/telemetry"
 )
 
 type Queue interface {
@@ -38,6 +42,10 @@ type Worker struct {
 	Wake         <-chan struct{}
 	Log          *slog.Logger
 }
+
+// mailsDone はメールの送信の結果（sent、retry、failed）ごとの数（docs/otel-design.md 3.3）。
+// ラベルはテンプレートの名前と結果だけ（宛先は入れない）。
+var mailsDone = telemetry.Counter("naas.notifier.mails", "メールの送信の結果ごとの数")
 
 // NextDelay は attempt 回目（1 始まり）の送信に失敗したあと、次に送るまでの時間を返す。
 // 再送の上限に達していたら ok は false。
@@ -88,6 +96,14 @@ func (w *Worker) ProcessOne(ctx context.Context) (bool, error) {
 	}
 	// 送信を始めたら、停止の合図が来ても DB の更新までは終える
 	ctx = context.WithoutCancel(ctx)
+	// 1 通の送信を 1 本のトレースにする（取り出すものがないときは span を作らない）
+	ctx, span := telemetry.StartRoot(ctx, "notifier.send", attribute.String("message.template", m.Template))
+	outcome := "failed"
+	var spanErr error
+	defer func() {
+		mailsDone.Add(ctx, 1, metric.WithAttributes(attribute.String("message.template", m.Template), attribute.String("outcome", outcome)))
+		telemetry.End(span, spanErr)
+	}()
 	log := w.Log.With("id", m.ID, "template", m.Template, "attempt", m.Attempts)
 
 	raw, buildErr := w.build(m)
@@ -105,23 +121,27 @@ func (w *Worker) ProcessOne(ctx context.Context) (bool, error) {
 	if sendErr == nil {
 		err := w.Queue.MarkSent(ctx, m.ID, m.Attempts)
 		if errors.Is(err, store.ErrLost) {
-			log.Warn("送信後の更新対象がありませんでした（ほかのワーカーが取り直した可能性）")
+			outcome = "sent"
+			log.WarnContext(ctx, "送信後の更新対象がありませんでした（ほかのワーカーが取り直した可能性）")
 			return true, nil
 		}
 		if err != nil {
 			return true, err
 		}
-		log.Info("送信しました")
+		outcome = "sent"
+		log.InfoContext(ctx, "送信しました")
 		return true, nil
 	}
 
+	spanErr = sendErr
 	msg := oneLine(sendErr.Error())
 	delay, retry := NextDelay(w.Retry, m.Attempts)
 	if mailer.IsPermanent(sendErr) || !retry {
-		log.Error("送信をあきらめました", "err", msg)
+		log.ErrorContext(ctx, "送信をあきらめました", "err", msg)
 		err = w.Queue.MarkFailed(ctx, m.ID, m.Attempts, msg)
 	} else {
-		log.Warn("送信に失敗しました。あとで再送します", "err", msg, "retry_in", delay.String())
+		outcome = "retry"
+		log.WarnContext(ctx, "送信に失敗しました。あとで再送します", "err", msg, "retry_in", delay.String())
 		err = w.Queue.MarkRetry(ctx, m.ID, m.Attempts, msg, delay)
 	}
 	if errors.Is(err, store.ErrLost) {

@@ -17,14 +17,28 @@ import (
 	"github.com/koukichi-net/netbox-as-a-service/services/haas-provisioner/internal/dockercli"
 	"github.com/koukichi-net/netbox-as-a-service/services/haas-provisioner/internal/server"
 	"github.com/koukichi-net/netbox-as-a-service/services/haas-provisioner/internal/stack"
+	"github.com/koukichi-net/netbox-as-a-service/services/haas-provisioner/internal/telemetry"
 	"github.com/koukichi-net/netbox-as-a-service/services/haas-provisioner/internal/worker"
 )
 
 func main() {
-	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+	base := slog.NewJSONHandler(os.Stdout, nil)
+	// OpenTelemetry（OTEL_EXPORTER_OTLP_ENDPOINT が空なら何もしない）
+	tel, telErr := telemetry.Setup(context.Background(), telemetry.Options{ServiceName: "haas-provisioner", Logger: slog.New(base)})
+	log := slog.New(tel.LogHandler(base))
 	slog.SetDefault(log)
-	if err := run(log); err != nil {
+	if telErr != nil {
+		log.Warn("cannot start OpenTelemetry; continuing without it", "error", telErr)
+	}
+	err := run(log)
+	if err != nil {
 		log.Error("haas-provisioner stopped", "error", err)
+	}
+	// 送り残しを flush する（上限 5 秒）
+	if err := tel.Shutdown(context.Background()); err != nil {
+		log.Warn("cannot flush OpenTelemetry", "error", err)
+	}
+	if err != nil {
 		os.Exit(1)
 	}
 }
@@ -82,6 +96,10 @@ func run(log *slog.Logger) error {
 	shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_ = srv.Shutdown(shutCtx)
+	// 送り残し（終わったジョブのトレースなど）の flush は、HTTP の停止に使った 5 秒の残りの中で行う
+	if err := telemetry.Shutdown(shutCtx); err != nil {
+		log.Warn("cannot flush OpenTelemetry", "error", err)
+	}
 	select {
 	case err := <-srvErr:
 		return err
