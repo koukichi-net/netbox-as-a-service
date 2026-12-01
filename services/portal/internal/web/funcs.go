@@ -136,7 +136,24 @@ func (s *Server) funcs() template.FuncMap {
 		"eventDetail": eventDetail,
 		"hops":        HopsFor,
 		"join":        strings.Join,
+		"jobStatus":   JobStatus,
+		"jobType":     JobTypeLabel,
+		"jobDuration": func(j api.Job) string { return JobDuration(j, s.now()) },
+		"secs":        fmtSeconds,
+		"num":         fmtNum,
 	}
+}
+
+// fmtNum は 3 桁ごとにカンマを入れる（1,234）。
+func fmtNum(n int) string {
+	s := strconv.Itoa(n)
+	if n < 0 {
+		return "-" + fmtNum(-n)
+	}
+	for i := len(s) - 3; i > 0; i -= 3 {
+		s = s[:i] + "," + s[i:]
+	}
+	return s
 }
 
 func fmtTime(t time.Time) string {

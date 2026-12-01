@@ -35,6 +35,7 @@ type Config struct {
 	MailEnabled         bool          // NOTIFIER_URL があるときだけ依頼を積む
 	LockDuration        time.Duration // ジョブのロック期間（既定 2 分）
 	MaxAttempts         int           // retryable な失敗を queued に戻す上限（既定 3）
+	JobLogRetentionDays int           // ジョブが終わってからログを残す日数（既定 30）
 }
 
 // Kicker はコミット後にメール依頼の送信を促す相手（outbox.Dispatcher）。
@@ -48,6 +49,8 @@ type Service struct {
 	ids  *idGen
 	kick Kicker
 	log  *slog.Logger
+
+	purge jobLogPurge // ジョブのログの片付けの進み
 }
 
 type Option func(*Service)
@@ -80,6 +83,9 @@ func New(db *sql.DB, cat *catalog.Catalog, cfg Config, opts ...Option) *Service 
 	}
 	if cfg.PublicScheme == "" {
 		cfg.PublicScheme = "https"
+	}
+	if cfg.JobLogRetentionDays <= 0 {
+		cfg.JobLogRetentionDays = DefaultJobLogRetentionDays
 	}
 	s := &Service{db: db, cat: cat, cfg: cfg, now: time.Now, ids: newIDGen(), log: slog.Default()}
 	for _, o := range opts {

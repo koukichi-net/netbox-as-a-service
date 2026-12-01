@@ -7,7 +7,7 @@
 {{if .Data.Items}}
 <div class="table-wrap">
 <table class="table" data-testid="jobs-table">
-  <thead><tr><th scope="col" class="num">順番</th><th scope="col">状態</th><th scope="col">ホスト名</th><th scope="col">所有者</th><th scope="col">更新</th></tr></thead>
+  <thead><tr><th scope="col" class="num">順番</th><th scope="col">状態</th><th scope="col">ホスト名</th><th scope="col">所有者</th><th scope="col">更新</th><th scope="col"><span class="sr-only">ログ</span></th></tr></thead>
   <tbody>
   {{range .Data.Items}}{{$c := .Instance}}
   <tr>
@@ -16,6 +16,7 @@
     <td><a class="rowlink" href="/haas/instances/{{.ID}}">{{template "fqdn" $c}}</a></td>
     <td><span class="cell-2"><span>{{.OwnerName}}</span><span class="mono muted">{{.OwnerEmail}}</span></span></td>
     <td class="mono nowrap">{{when .UpdatedAt}}</td>
+    <td class="cell-action">{{with index $.Data.Latest .ID}}<a class="btn btn-quiet btn-sm" href="/haas/jobs/{{.ID}}">ログを見る</a>{{end}}</td>
   </tr>
   {{end}}
   </tbody>

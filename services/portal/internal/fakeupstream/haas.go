@@ -133,8 +133,10 @@ type HaaS struct {
 	lastChange map[string]time.Time
 	// FailNext は「メソッド パターン」（例 "POST /v1/instances/:id/hs/users"）に一度だけ返すエラー（テスト用）。
 	FailNext map[string]FakeError
-	Calls    []Call
-	seq      int
+	// Jobs は構築ジョブとそのログ（jobs.go）。
+	Jobs  JobBook
+	Calls []Call
+	seq   int
 }
 
 // NewHaaS は HaaS の偽物を作る。
@@ -143,7 +145,7 @@ func NewHaaS(tokens HaaSTokens, baseDomain string) *HaaS {
 		Tokens: tokens, BaseDomain: baseDomain, Scheme: "https",
 		Instances: map[string]*HInstance{}, Events: map[string][]Event{}, HS: map[string]*Headscale{},
 		Unreachable: map[string]bool{}, FailNext: map[string]FakeError{}, OperatorKeyRejected: map[string]bool{},
-		RateWindow: 30 * time.Second, lastChange: map[string]time.Time{},
+		RateWindow: 30 * time.Second, lastChange: map[string]time.Time{}, Jobs: JobBook{},
 	}
 }
 
@@ -269,7 +271,7 @@ var haasUserRoutes = map[string]bool{
 // hpattern は ID の部分を :id などに置き換える。
 func hpattern(parts []string) []string {
 	out := slices.Clone(parts)
-	if len(out) >= 3 && (out[1] == "instances" || out[1] == "headscale-ids") {
+	if len(out) >= 3 && (out[1] == "instances" || out[1] == "headscale-ids" || out[1] == "jobs") {
 		out[2] = ":id"
 	}
 	// /v1/instances/:id/hs/<種類>/<ID>/…
@@ -400,6 +402,16 @@ func (h *HaaS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.transition(w, parts, in)
 	case "GET /v1/stats":
 		h.stats(w)
+	case "GET /v1/jobs/:id/logs":
+		h.Jobs.grow(time.Now())
+		h.Jobs.serveLogs(w, r, parts[2])
+	case "GET /v1/instances/:id/jobs":
+		if _, ok := h.Instances[parts[2]]; !ok {
+			writeErr(w, 404, "not_found", "インスタンスが見つかりません", nil)
+			return
+		}
+		h.Jobs.grow(time.Now())
+		h.Jobs.serveInstanceJobs(w, r, parts[2])
 	default:
 		writeErr(w, 404, "not_found", "no route "+route, nil)
 	}

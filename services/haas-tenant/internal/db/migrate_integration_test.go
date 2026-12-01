@@ -188,3 +188,59 @@ func TestMigrateFrom001(t *testing.T) {
 		t.Fatalf("既存の行: %v %v", isNull, err)
 	}
 }
+
+// 003 の前からあるジョブ：終わったものの finished_at は updated_at、started_at は最初の job_started の時刻
+func TestMigrate003Backfill(t *testing.T) {
+	ctx := context.Background()
+	d := newDB(t)
+	afterStep = func(v, s int) error {
+		if v == 3 {
+			return errCrash
+		}
+		return nil
+	}
+	err := Migrate(ctx, d)
+	afterStep = func(int, int) error { return nil }
+	if !errors.Is(err, errCrash) {
+		t.Fatalf("003 の手前で止まらない: %v", err)
+	}
+	// 003 の最初の文（job_logs を作る）だけが走った状態に、前からあるデータを入れる
+	for _, q := range []string{
+		`INSERT INTO instances (id, headscale_id, owner_id, owner_email, owner_name, status, settings, note, created_at, updated_at)
+		VALUES ('A0000000000000000000000001', 'old-box', 'u', 'u@example.test', '', 'running', '{}', '', NOW(6), NOW(6))`,
+		`INSERT INTO jobs (id, instance_id, type, status, attempts, created_at, updated_at) VALUES
+		('J0000000000000000000000001', 'A0000000000000000000000001', 'provision', 'succeeded', 1, NOW(6), NOW(6)),
+		('J0000000000000000000000002', 'A0000000000000000000000001', 'reconfigure', 'failed', 3, NOW(6), NOW(6)),
+		('J0000000000000000000000003', 'A0000000000000000000000001', 'reconfigure', 'queued', 0, NOW(6), NOW(6))`,
+		`INSERT INTO instance_events (id, instance_id, actor_id, actor_role, type, detail, created_at) VALUES
+		('E0000000000000000000000001', 'A0000000000000000000000001', 'w1', 'system', 'job_started', '{"job_id":"J0000000000000000000000001"}', '2026-01-02 03:04:05'),
+		('E0000000000000000000000002', 'A0000000000000000000000001', 'w1', 'system', 'job_started', '{"job_id":"J0000000000000000000000001"}', '2026-01-02 04:00:00')`,
+	} {
+		if _, err := d.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := Migrate(ctx, d); err != nil {
+		t.Fatal(err)
+	}
+	// 008 / 004：前からあるジョブの runs は attempts
+	var mismatch int
+	if err := d.QueryRow("SELECT COUNT(*) FROM jobs WHERE runs <> attempts").Scan(&mismatch); err != nil || mismatch != 0 {
+		t.Errorf("runs が attempts で埋まらない: %d %v", mismatch, err)
+	}
+	for id, want := range map[string]string{
+		"J0000000000000000000000001": "2026-01-02 03:04:05/true",
+		"J0000000000000000000000002": "/true",
+		"J0000000000000000000000003": "/false",
+	} {
+		var started sql.NullString
+		var finished bool
+		if err := d.QueryRow("SELECT DATE_FORMAT(started_at, '%Y-%m-%d %H:%i:%s'), finished_at <=> updated_at FROM jobs WHERE id = ?", id).
+			Scan(&started, &finished); err != nil {
+			t.Fatal(err)
+		}
+		if got := fmt.Sprintf("%s/%v", started.String, finished); got != want {
+			t.Errorf("%s の started_at/finished_at = %s, want %s", id, got, want)
+		}
+	}
+}

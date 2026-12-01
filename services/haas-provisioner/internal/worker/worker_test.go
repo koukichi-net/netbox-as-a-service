@@ -20,6 +20,7 @@ import (
 	"github.com/koukichi-net/netbox-as-a-service/services/haas-provisioner/internal/clients"
 	"github.com/koukichi-net/netbox-as-a-service/services/haas-provisioner/internal/config"
 	"github.com/koukichi-net/netbox-as-a-service/services/haas-provisioner/internal/dockercli"
+	"github.com/koukichi-net/netbox-as-a-service/services/haas-provisioner/internal/joblog"
 	"github.com/koukichi-net/netbox-as-a-service/services/haas-provisioner/internal/stack"
 )
 
@@ -58,6 +59,14 @@ type fakeDocker struct {
 	deleteErr  error           // apikeys delete を失敗させる
 	userKeys   []string        // 利用者が作ったキーの接頭辞（list に出る）
 	logLine    string
+	health     string // 空でなければ ps の Health をこれにする
+
+	// ジョブのログの試験用。ctx に dockercli.WithOutput があれば、up と logs --follow の出力として流す
+	upOut     func(file string) []string // compose up の出力（標準エラー）
+	followOut func(file string) []string // logs --follow の出力（流したあと ctx が終わるまで戻らない）
+	followers int                        // 動いている logs --follow の数
+	followed  int                        // logs --follow を始めた回数
+	startedAt time.Time                  // コンテナを作った（起動し直した）時刻（inspect の Created と StartedAt）
 }
 
 func newFakeDocker() *fakeDocker {
@@ -115,9 +124,11 @@ func (f *fakeDocker) Run(ctx context.Context, args []string, stdin []byte) ([]by
 	case len(args) > 1 && args[0] == "container" && args[1] == "inspect":
 		f.mu.Lock()
 		defer f.mu.Unlock()
+		at := f.startedAt.UTC().Format(time.RFC3339Nano)
 		line, _ := json.Marshal(map[string]any{"Id": fmt.Sprintf("c-%d", f.container), "Image": testImageID, "RestartCount": f.restarts,
-			"Config": map[string]any{"Labels": map[string]string{"io.haas.config-sha256": f.running}},
-			"State":  map[string]any{"Status": "running", "OOMKilled": false, "ExitCode": 0}})
+			"Created": at,
+			"Config":  map[string]any{"Labels": map[string]string{"io.haas.config-sha256": f.running}},
+			"State":   map[string]any{"Status": "running", "OOMKilled": false, "ExitCode": 0, "StartedAt": at}})
 		return append(line, '\n'), nil, nil
 	case has(args, "compose") && has(args, "up"):
 		f.mu.Lock()
@@ -132,6 +143,11 @@ func (f *fakeDocker) Run(ctx context.Context, args []string, stdin []byte) ([]by
 		if f.upBlock {
 			<-ctx.Done()
 			return nil, nil, ctx.Err()
+		}
+		if out := dockercli.Output(ctx); out != nil && f.upOut != nil {
+			for _, l := range f.upOut(argAfter(args, "--file")) {
+				out("stderr", l)
+			}
 		}
 		if f.upErr != nil {
 			return nil, []byte("compose failed"), f.upErr
@@ -151,9 +167,11 @@ func (f *fakeDocker) Run(ctx context.Context, args []string, stdin []byte) ([]by
 			f.running = string(m[1])
 			f.container++
 			f.restarts = 0
+			f.startedAt = time.Now()
 		}
 		if f.badHashes[f.running] {
 			f.restarts++
+			f.startedAt = time.Now()
 		}
 		return nil, nil, nil
 	case has(args, "compose") && has(args, "ps"):
@@ -165,6 +183,9 @@ func (f *fakeDocker) Run(ctx context.Context, args []string, stdin []byte) ([]by
 		state, health := "running", "healthy"
 		if f.badHashes[f.running] {
 			state, health = "restarting", ""
+		}
+		if f.health != "" {
+			health = f.health
 		}
 		return fmt.Appendf(nil, `{"Service":"headscale","ID":"c-%d","State":%q,"Health":%q,"ExitCode":1}`+"\n", f.container, state, health), nil, nil
 	case has(args, "compose") && has(args, "exec") && strings.Contains(joined, "apikeys create"):
@@ -209,6 +230,23 @@ func (f *fakeDocker) Run(ctx context.Context, args []string, stdin []byte) ([]by
 		return nil, []byte("Error: deleting api key: record not found"), errors.New("exit status 1")
 	case has(args, "compose") && has(args, "exec") && strings.Contains(joined, "version"):
 		return []byte(`{"version": "v0.29.8", "commit": "5aeae67c", "dirty": false}`), nil, nil
+	case has(args, "compose") && has(args, "logs") && has(args, "--follow"):
+		f.mu.Lock()
+		f.followers++
+		f.followed++
+		f.mu.Unlock()
+		defer func() {
+			f.mu.Lock()
+			f.followers--
+			f.mu.Unlock()
+		}()
+		if out := dockercli.Output(ctx); out != nil && f.followOut != nil {
+			for _, l := range f.followOut(argAfter(args, "--file")) {
+				out("stdout", l)
+			}
+		}
+		<-ctx.Done()
+		return nil, nil, ctx.Err()
 	case has(args, "compose") && has(args, "logs"):
 		return []byte(f.logLine), nil, nil
 	case args[0] == "ps" || (args[0] == "volume" && args[1] == "ls") || (args[0] == "network" && args[1] == "ls"):
@@ -252,6 +290,7 @@ type fakeTenant struct {
 	heartbeats int
 	hbErr      error
 	done       chan struct{}
+	logLines   []joblog.Line // AppendLogs で受け取った行
 }
 
 func newFakeTenant(jobs ...*clients.Job) *fakeTenant {
@@ -312,6 +351,16 @@ func (t *fakeTenant) Fail(ctx context.Context, l clients.Lease, f clients.Failur
 
 func (t *fakeTenant) Release(ctx context.Context, l clients.Lease) error {
 	return t.finish("release", l, func() { t.released = append(t.released, l.JobID) })
+}
+
+func (t *fakeTenant) AppendLogs(ctx context.Context, l clients.Lease, lines []joblog.Line) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.current[l.JobID] != l.LeaseID {
+		return fmt.Errorf("%w: job_not_owned", clients.ErrLockLost) // rejected には数えない（報告ではないため）
+	}
+	t.logLines = append(t.logLines, lines...)
+	return nil
 }
 
 type fakeNotifier struct {

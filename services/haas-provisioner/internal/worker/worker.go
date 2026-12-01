@@ -15,6 +15,7 @@ import (
 	"github.com/koukichi-net/netbox-as-a-service/services/haas-provisioner/internal/clients"
 	"github.com/koukichi-net/netbox-as-a-service/services/haas-provisioner/internal/config"
 	"github.com/koukichi-net/netbox-as-a-service/services/haas-provisioner/internal/dockercli"
+	"github.com/koukichi-net/netbox-as-a-service/services/haas-provisioner/internal/joblog"
 	"github.com/koukichi-net/netbox-as-a-service/services/haas-provisioner/internal/stack"
 	"github.com/koukichi-net/netbox-as-a-service/services/haas-provisioner/internal/telemetry"
 )
@@ -25,6 +26,7 @@ type TenantAPI interface {
 	Complete(ctx context.Context, l clients.Lease, r clients.Result) error
 	Fail(ctx context.Context, l clients.Lease, f clients.Failure) error
 	Release(ctx context.Context, l clients.Lease) error
+	AppendLogs(ctx context.Context, l clients.Lease, lines []joblog.Line) error
 }
 
 type NotifierAPI interface {
@@ -132,6 +134,10 @@ func (w *Worker) handle(parent context.Context, job *clients.Job) {
 		telemetry.End(span, jobErr)
 	}()
 	lease := clients.Lease{JobID: job.ID, WorkerID: w.Cfg.WorkerID, LeaseID: job.LeaseID}
+	// ジョブのログの記録係（docs/job-log-design.md 4 章）。パニックなどで途中で抜けても、送るゴルーチンを残さない
+	rec := w.newJobLog(parent, lease, log)
+	defer rec.Close()
+	logJobStart(rec, job)
 
 	// ジョブ全体の期限。heartbeat が 409 を受けたら ErrLockLost を原因にして止める
 	deadlineCtx, cancelDeadline := context.WithTimeout(parent, w.Cfg.HealthTimeout+jobGrace)
@@ -145,10 +151,17 @@ func (w *Worker) handle(parent context.Context, job *clients.Job) {
 		w.heartbeat(telemetry.Untraced(ctx), cancel, lease, log)
 	}()
 
-	res, redact, err := w.process(ctx, job, log)
+	res, redact, err := w.process(joblog.WithRecorder(ctx, rec), job, log)
 	lockLost := errors.Is(context.Cause(ctx), clients.ErrLockLost)
 	cancel(nil)
 	<-hbDone
+	// 結果を記録し、complete・fail・release の前に、残りの行を送り切る（上限 5 秒。停止のときは shutdownLogFlush）
+	logJobEnd(rec, err, lockLost, parent.Err() != nil, time.Since(started))
+	if parent.Err() != nil {
+		rec.CloseWithin(shutdownLogFlush)
+	} else {
+		rec.Close()
+	}
 
 	// 終了処理の通信は、親の ctx が終わっていても少しだけ続ける
 	finCtx, finCancel := context.WithTimeout(context.WithoutCancel(parent), 30*time.Second)
@@ -287,7 +300,8 @@ func (w *Worker) process(ctx context.Context, job *clients.Job, log *slog.Logger
 	}
 	defer unlock()
 
-	t := &task{w: w, job: job, id: id, log: log}
+	t := &task{w: w, job: job, id: id, log: log, rec: joblog.From(ctx)}
+	t.registerStoredSecrets()
 	var res clients.Result
 	switch job.Type {
 	case "provision":

@@ -247,3 +247,23 @@ func itoa(n int) string {
 	}
 	return strconv.Itoa(n)
 }
+
+// JobLogs はジョブとログの行を読む（GET /v1/jobs/{id}/logs。形は NaaS の tenant と同じ。admin-portal のトークンだけ）。
+func (t *Tenant) JobLogs(ctx context.Context, id string, after int64, limit int) (*api.JobLogs, error) {
+	var out api.JobLogs
+	if err := t.c.Do(ctx, http.MethodGet, api.JobLogPath(id, after, limit), nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// InstanceJobs はインスタンスのジョブの一覧（GET /v1/instances/{id}/jobs。新しい順。admin-portal のトークンだけ）。
+func (t *Tenant) InstanceJobs(ctx context.Context, id string, limit int) ([]api.Job, error) {
+	var out struct {
+		Items []api.Job `json:"items"`
+	}
+	if err := t.c.Do(ctx, http.MethodGet, api.InstanceJobsPath(id, limit), nil, &out); err != nil {
+		return nil, err
+	}
+	return out.Items, nil
+}

@@ -1,5 +1,5 @@
 // 画面の小さな動き：状態の取り直し、ID（netbox_id、headscale_id）の空き確認、削除の確認、
-// 作ったキーを見せた画面の URL の置き換え、コピー、タブの位置。
+// 作ったキーを見せた画面の URL の置き換え、コピー、タブの位置、構築ジョブのログの続き。
 (function () {
   "use strict";
 
@@ -186,6 +186,160 @@
     });
   }
 
+  // 構築ジョブのログの 1 行（テンプレートの log-line と同じ形）。本文は必ず textContent で入れる
+  // （テナントのコンテナが出した文字列なので、HTML や属性として解釈させない）。
+  // 実行が変わる行（new_attempt）の前には「ここから次の実行」の区切りを入れる。
+  var LOG_KIND = /^[a-z]+$/;
+  function logLine(l, frag) {
+    if (l.new_attempt && l.attempt > 0) {
+      var sep = document.createElement("li");
+      sep.className = "log-attempt";
+      sep.setAttribute("data-attempt", String(l.attempt));
+      var label = document.createElement("span");
+      label.textContent = "ここから次の実行"; // テンプレートの log-line と同じ文言（番号は出さない）
+      sep.appendChild(label);
+      frag.appendChild(sep);
+    }
+    var li = document.createElement("li");
+    li.className = "log-line" + (l.container ? " is-container" : "") + (l.kind && LOG_KIND.test(l.kind) ? " is-" + l.kind : "");
+    [["log-time", l.time], ["log-stage", l.stage], ["log-src", l.source]].forEach(function (c) {
+      var span = document.createElement("span");
+      span.className = c[0];
+      span.textContent = c[1] || "";
+      li.appendChild(span);
+    });
+    var msg = document.createElement("span");
+    msg.className = "log-msg";
+    if (l.tag) {
+      var tag = document.createElement("span");
+      tag.className = "log-tag";
+      tag.textContent = l.tag;
+      msg.appendChild(tag);
+    }
+    msg.appendChild(document.createTextNode(l.message || ""));
+    li.appendChild(msg);
+    frag.appendChild(li);
+  }
+
+  // 構築ジョブのログ：いちばん下を見ているあいだだけ、新しい行に合わせて下へ送る（上へ戻って読んでいるときは動かさない）。
+  // ジョブが動いているあいだは 2 秒おきに続きを読んで足し、終わったら止める。読み切れなかった行（more）は続けて読む。
+  var LOG_POLL = 2000;
+  function setupJobLog() {
+    var box = document.querySelector("[data-log-box]");
+    if (!box) return;
+    var list = box.querySelector("[data-log-list]");
+    var empty = box.querySelector("[data-log-empty]");
+    var count = document.querySelector("[data-log-count]");
+    var jump = document.querySelector("[data-log-jump]");
+    var toggle = document.getElementById("show-container");
+    var follow = true;
+    var total = list.querySelectorAll(".log-line").length;
+
+    function atBottom() { return box.scrollHeight - box.scrollTop - box.clientHeight < 24; }
+    // 画面の外の行は高さを見積もっているので、描いたあとにもう一度合わせる
+    function toBottom() {
+      box.scrollTop = box.scrollHeight;
+      requestAnimationFrame(function () { if (follow) box.scrollTop = box.scrollHeight; });
+    }
+    function syncJump() { if (jump) jump.hidden = follow || box.scrollHeight <= box.clientHeight; }
+    // 追うのをやめるのは、利用者が動かしたとき（ホイール、タッチ、キー、スクロールバー）だけ。
+    // 画面の大きさが変わったり、行の高さが決まったりして位置が動いただけなら、追う状態を保つ。
+    var userAt = 0;
+    var dragging = false;
+    function byUser() { userAt = Date.now(); }
+    box.addEventListener("wheel", byUser, { passive: true });
+    box.addEventListener("touchmove", byUser, { passive: true });
+    box.addEventListener("keydown", byUser);
+    box.addEventListener("pointerdown", function () { dragging = true; byUser(); });
+    window.addEventListener("pointerup", function () { dragging = false; });
+    window.addEventListener("pointercancel", function () { dragging = false; });
+    box.addEventListener("scroll", function () {
+      if (atBottom()) follow = true;
+      else if (dragging || Date.now() - userAt < 500) follow = false;
+      syncJump();
+    }, { passive: true });
+    if (typeof ResizeObserver === "function") {
+      var ro = new ResizeObserver(function () { if (follow) box.scrollTop = box.scrollHeight; syncJump(); });
+      ro.observe(list);
+      ro.observe(box);
+    }
+    if (jump) jump.addEventListener("click", function () { follow = true; toBottom(); syncJump(); });
+    // コンテナのログを隠す・出すと高さが変わるので、下を見ていたら下に合わせ直す
+    if (toggle) toggle.addEventListener("change", function () { if (follow) toBottom(); syncJump(); });
+    toBottom();
+    syncJump();
+
+    var url = box.getAttribute("data-log-url");
+    if (!url) return;
+    var after = parseInt(box.getAttribute("data-log-after"), 10) || 0;
+    var attempt = parseInt(box.getAttribute("data-log-attempt"), 10) || 0;
+    var note = document.querySelector("[data-log-note]");
+    var noteText = note.querySelector("[data-log-note-text]");
+    var noteLed = note.querySelector(".led");
+    note.hidden = false;
+
+    function setNote(kind, tone) {
+      noteText.textContent = note.getAttribute("data-msg-" + kind) || "";
+      noteLed.className = "led led-" + tone + (kind === "poll" ? " is-blink" : "");
+    }
+
+    function append(lines) {
+      if (!lines || !lines.length) return;
+      var frag = document.createDocumentFragment();
+      lines.forEach(function (l) { logLine(l, frag); });
+      list.appendChild(frag);
+      total += lines.length;
+      if (count) count.textContent = total.toLocaleString("ja-JP") + " 行";
+      if (empty) empty.hidden = true;
+      if (follow) toBottom();
+      syncJump();
+    }
+
+    // 上のジョブの状態、時刻、試行の回数を差し替える
+    function updateJob(job) {
+      if (!job) return;
+      var st = document.querySelector(".inst-head [data-job-status]");
+      if (st && LOG_KIND.test(job.tone || "")) {
+        st.className = "state state-" + job.tone + (job.status === "running" ? " is-busy" : "");
+        st.setAttribute("data-job-status", job.status);
+        st.querySelector(".led").className = "led led-" + job.tone;
+        st.querySelector("[data-job-label]").textContent = job.label;
+      }
+      ["started", "finished", "duration", "attempts"].forEach(function (k) {
+        var el = document.querySelector('[data-job-field="' + k + '"]');
+        if (el && job[k]) el.textContent = job[k];
+      });
+    }
+
+    function tick() {
+      if (document.hidden) { setTimeout(tick, LOG_POLL); return; }
+      getJSON(url + "?after=" + after + "&attempt=" + attempt)
+        .then(function (r) {
+          // ログインが切れた・権限が外れたときは、画面を読み直してログインや案内の画面を出す
+          if (r.status === 401 || r.status === 403) { location.reload(); return null; }
+          // ほかの 4xx（ジョブが無い、after が大きすぎる、など）は読み直しても同じなので、やめる
+          if (r.status >= 400 && r.status < 500) { setNote("stopped", "bad"); return null; }
+          if (!r.ok) throw new Error("status " + r.status);
+          return r.json();
+        })
+        .then(function (data) {
+          if (!data) return;
+          append(data.lines);
+          if (data.next_after > after) after = data.next_after;
+          if (data.attempt > 0) attempt = data.attempt;
+          updateJob(data.job);
+          if (data.more) { setTimeout(tick, 0); return; }
+          if (data.job && data.job.done) { setNote("done", data.job.tone); return; }
+          setNote("poll", "busy");
+          setTimeout(tick, LOG_POLL);
+        })
+        // 通信の失敗・時間切れ・5xx は、その旨を出して 2 秒後にもう一度読む
+        .catch(function () { setNote("error", "wait"); setTimeout(tick, LOG_POLL); });
+    }
+    // 開いた時点で読み切れていない行があれば、すぐに続きを読む
+    setTimeout(tick, box.hasAttribute("data-log-more") ? 0 : LOG_POLL);
+  }
+
   document.addEventListener("DOMContentLoaded", function () {
     setupReplaceURL();
     startPolling();
@@ -194,5 +348,6 @@
     setupCopy();
     setupTabs();
     setupSubmitOnce();
+    setupJobLog();
   });
 })();

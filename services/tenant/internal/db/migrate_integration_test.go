@@ -149,7 +149,11 @@ func TestMigrateFromVersion1(t *testing.T) {
 		('I0000000000000000000000005', 'old-wd', 'u', 'u@example.test', '', 'deleted', '[]', '', NOW(6), NOW(6))`)
 	d.Exec(`INSERT INTO instance_events (id, instance_id, actor_id, actor_role, type, detail, created_at) VALUES
 		('E0000000000000000000000001', 'I0000000000000000000000004', 'a1', 'admin', 'delete_requested', '{"from":"running","to":"deleting"}', NOW(6)),
-		('E0000000000000000000000002', 'I0000000000000000000000005', 'u', 'user', 'deleted', '{"from":"pending","to":"deleted"}', NOW(6))`)
+		('E0000000000000000000000002', 'I0000000000000000000000005', 'u', 'user', 'deleted', '{"from":"pending","to":"deleted"}', NOW(6)),
+		('E0000000000000000000000003', 'I0000000000000000000000001', 'w1', 'system', 'job_started', '{"job_id":"J0000000000000000000000001"}', '2026-01-02 03:04:05'),
+		('E0000000000000000000000004', 'I0000000000000000000000001', 'w1', 'system', 'job_started', '{"job_id":"J0000000000000000000000001"}', '2026-01-02 04:00:00')`)
+	d.Exec(`INSERT INTO jobs (id, instance_id, type, status, attempts, created_at, updated_at) VALUES
+		('J0000000000000000000000003', 'I0000000000000000000000002', 'reconfigure', 'queued', 0, NOW(6), NOW(6))`)
 	if err := Migrate(ctx, d); err != nil {
 		t.Fatal(err)
 	}
@@ -177,6 +181,27 @@ func TestMigrateFromVersion1(t *testing.T) {
 	d.QueryRow("SELECT COUNT(*), COUNT(previous_mcp_enabled) FROM instances WHERE mcp_enabled <> 0").Scan(&mcpOn, &prevMCP)
 	if mcpOn != 0 || prevMCP != 0 {
 		t.Errorf("既存の行で mcp_enabled が有効になった: %d 件（previous_mcp_enabled あり %d 件）", mcpOn, prevMCP)
+	}
+	// 007：終わったジョブの finished_at は updated_at、started_at は最初の job_started の時刻
+	for id, want := range map[string]string{
+		"J0000000000000000000000001": "2026-01-02 03:04:05/true",
+		"J0000000000000000000000002": "/true",
+		"J0000000000000000000000003": "/false",
+	} {
+		var started sql.NullString
+		var finished bool
+		if err := d.QueryRow("SELECT DATE_FORMAT(started_at, '%Y-%m-%d %H:%i:%s'), finished_at <=> updated_at FROM jobs WHERE id = ?", id).
+			Scan(&started, &finished); err != nil {
+			t.Fatal(err)
+		}
+		if got := fmt.Sprintf("%s/%v", started.String, finished); got != want {
+			t.Errorf("%s の started_at/finished_at = %s, want %s", id, got, want)
+		}
+	}
+	// 008 / 004：前からあるジョブの runs は attempts
+	var mismatch int
+	if err := d.QueryRow("SELECT COUNT(*) FROM jobs WHERE runs <> attempts").Scan(&mismatch); err != nil || mismatch != 0 {
+		t.Errorf("runs が attempts で埋まらない: %d %v", mismatch, err)
 	}
 	for id, want := range map[string]string{"I0000000000000000000000004": "admin", "I0000000000000000000000005": "withdrawn", "I0000000000000000000000002": ""} {
 		var r sql.NullString

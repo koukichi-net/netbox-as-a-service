@@ -37,10 +37,15 @@ func (r ExecRunner) Run(ctx context.Context, args []string, stdin []byte) (_, _ 
 	// 中断されたら、いきなり KILL せずに SIGTERM で compose に後始末の機会を与える
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.WaitDelay = 20 * time.Second
+	if d, ok := waitDelayOf(ctx); ok {
+		cmd.WaitDelay = d
+	}
 	stdout := &cappedBuffer{max: MaxOutput}
 	stderr := &cappedBuffer{max: MaxOutput}
-	cmd.Stdout = stdout
-	cmd.Stderr = stderr
+	// ctx に WithOutput があれば、出力を取りつつ 1 行ずつ流す（ジョブのログ。output.go）
+	var flushOutput func()
+	cmd.Stdout, cmd.Stderr, flushOutput = teeOutput(ctx, stdout, stderr)
+	defer flushOutput()
 	if stdin != nil {
 		cmd.Stdin = bytes.NewReader(stdin)
 	}
@@ -178,8 +183,14 @@ func (c Compose) Exec(ctx context.Context, service string, stdin []byte, cmd ...
 	return out, err
 }
 
-func (c Compose) Logs(ctx context.Context, service string, lines int) string {
-	out, _, _ := c.R.Run(ctx, c.args("logs", "--no-color", "--no-log-prefix", "--tail", fmt.Sprint(lines), service), nil)
+// Logs はサービスのログの末尾 lines 行を返す（行の先頭に --timestamps の時刻が付く。SplitLogTimestamp で分ける）。
+// since が零でなければ、それより後のログだけを読む。
+func (c Compose) Logs(ctx context.Context, service string, lines int, since time.Time) string {
+	a := c.args("logs", "--no-color", "--no-log-prefix", "--timestamps", "--tail", fmt.Sprint(lines))
+	if !since.IsZero() {
+		a = append(a, "--since", since.UTC().Format(time.RFC3339Nano))
+	}
+	out, _, _ := c.R.Run(ctx, append(a, service), nil)
 	return string(out)
 }
 
@@ -269,6 +280,8 @@ type ContainerState struct {
 	ID           string
 	Image        string // イメージ ID（sha256:…）
 	RestartCount int
+	Created      time.Time // コンテナを作った時刻（読めなければ零）
+	StartedAt    time.Time // 最後に起動した時刻（再起動で新しくなる。読めなければ零）
 	OOMKilled    bool
 	Status       string
 	ExitCode     int
@@ -294,6 +307,7 @@ func InspectContainers(ctx context.Context, r Runner, ids ...string) ([]Containe
 			ID           string `json:"Id"`
 			Image        string `json:"Image"`
 			RestartCount int    `json:"RestartCount"`
+			Created      string `json:"Created"`
 			Config       struct {
 				Labels map[string]string `json:"Labels"`
 			} `json:"Config"`
@@ -301,13 +315,15 @@ func InspectContainers(ctx context.Context, r Runner, ids ...string) ([]Containe
 				Status    string `json:"Status"`
 				OOMKilled bool   `json:"OOMKilled"`
 				ExitCode  int    `json:"ExitCode"`
+				StartedAt string `json:"StartedAt"`
 			} `json:"State"`
 		}
 		if err := json.Unmarshal(line, &raw); err != nil {
 			return nil, fmt.Errorf("container inspect: %w", err)
 		}
 		list = append(list, ContainerState{ID: raw.ID, Image: raw.Image, RestartCount: raw.RestartCount,
-			OOMKilled: raw.State.OOMKilled, Status: raw.State.Status, ExitCode: raw.State.ExitCode, Labels: raw.Config.Labels})
+			OOMKilled: raw.State.OOMKilled, Status: raw.State.Status, ExitCode: raw.State.ExitCode, Labels: raw.Config.Labels,
+			Created: parseTime(raw.Created), StartedAt: parseTime(raw.State.StartedAt)})
 	}
 	return list, nil
 }

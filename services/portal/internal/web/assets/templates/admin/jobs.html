@@ -1,0 +1,32 @@
+{{define "content"}}
+<div class="page-head">
+  <h1 class="page-title">順番待ち <span class="page-count mono">{{.Data.Total}}</span></h1>
+</div>
+<p class="page-lead">構築・変更・削除は 1 件ずつ順に行います。処理中のものを先に、あとは処理する順に並べています。</p>
+
+{{if .Data.Items}}
+<div class="table-wrap">
+<table class="table" data-testid="jobs-table">
+  <thead><tr><th scope="col" class="num">順番</th><th scope="col">状態</th><th scope="col">ホスト名</th><th scope="col">所有者</th><th scope="col">更新</th><th scope="col"><span class="sr-only">ログ</span></th></tr></thead>
+  <tbody>
+  {{range .Data.Items}}{{$c := .}}
+  <tr>
+    <td class="num mono">{{with queued $c}}{{.}}{{else}}<span class="muted">処理中</span>{{end}}</td>
+    <td class="nowrap">{{template "istatus" $c}}</td>
+    <td><a class="rowlink" href="/instances/{{.ID}}">{{template "fqdn" $c}}</a></td>
+    <td><span class="cell-2"><span>{{.OwnerName}}</span><span class="mono muted">{{.OwnerEmail}}</span></span></td>
+    <td class="mono nowrap">{{when .UpdatedAt}}</td>
+    <td class="cell-action">{{with index $.Data.Latest .ID}}<a class="btn btn-quiet btn-sm" href="/jobs/{{.ID}}">ログを見る</a>{{end}}</td>
+  </tr>
+  {{end}}
+  </tbody>
+</table>
+</div>
+{{if .PollURL}}<p class="poll-note"><span class="led led-busy is-blink" aria-hidden="true"></span>5 秒ごとに状態を確かめています</p>{{end}}
+{{else}}
+<section class="empty">
+  <h2 class="empty-title">処理中のものはありません</h2>
+  <p class="empty-text">承認、プラグインや MCP サーバーの変更、削除をすると、処理が終わるまでここに並びます。</p>
+</section>
+{{end}}
+{{end}}

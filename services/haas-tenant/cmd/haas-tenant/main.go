@@ -133,6 +133,7 @@ func run(log *slog.Logger) error {
 		AdminNotifyEmail:    cfg.AdminNotifyEmail,
 		AdminPortalURL:      cfg.AdminPortalURL,
 		MailEnabled:         disp != nil,
+		JobLogRetentionDays: cfg.JobLogRetentionDays,
 
 		TenantInternalURLTemplate: cfg.TenantInternalURLTemplate,
 		TrustedProxies:            cfg.TrustedProxies,

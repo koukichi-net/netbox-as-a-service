@@ -20,6 +20,7 @@ import (
 	"github.com/koukichi-net/netbox-as-a-service/services/provisioner/internal/clients"
 	"github.com/koukichi-net/netbox-as-a-service/services/provisioner/internal/config"
 	"github.com/koukichi-net/netbox-as-a-service/services/provisioner/internal/dockercli"
+	"github.com/koukichi-net/netbox-as-a-service/services/provisioner/internal/joblog"
 	"github.com/koukichi-net/netbox-as-a-service/services/provisioner/internal/stack"
 )
 
@@ -53,6 +54,15 @@ type fakeDocker struct {
 	stateOverride  map[string]string
 	healthOverride map[string]string
 	netboxImageID  string // ps で見せる netbox コンテナのイメージ
+
+	// ジョブのログの試験用。ctx に dockercli.WithOutput があれば、up と logs --follow の出力として流す
+	upOut            func(file string) []string // compose up の出力（標準エラー）
+	followOut        func(file string) []string // logs --follow の出力（流したあと ctx が終わるまで戻らない）
+	followers        int                        // 動いている logs --follow の数
+	followed         int                        // logs --follow を始めた回数
+	followedServices []string                   // logs --follow で追ったサービス（始めた順）
+	upAt             time.Time                  // 最後の compose up の時刻（コンテナの Created と StartedAt にする）
+	stale            map[string]bool            // 作り直さないサービス（Created と StartedAt を 1 時間前にする）
 }
 
 func newFakeDocker() *fakeDocker {
@@ -61,6 +71,7 @@ func newFakeDocker() *fakeDocker {
 			"naas-netbox:current": {ID: imgID1, Tags: []string{"naas-netbox:current", "naas-netbox:4.7.6-aaaaaaaaaaaa"}},
 		},
 		missingPlugins: map[string]bool{},
+		stale:          map[string]bool{},
 		restarts:       map[string]int{},
 		stateOverride:  map[string]string{},
 		healthOverride: map[string]string{},
@@ -116,14 +127,20 @@ func (f *fakeDocker) Run(ctx context.Context, args []string, stdin []byte) ([]by
 			if svc == "netbox" && f.netboxImageID != "" {
 				image = f.netboxImageID
 			}
-			line, _ := json.Marshal(map[string]any{"Id": id, "Image": image, "RestartCount": f.restarts[svc],
-				"State": map[string]any{"Status": "running", "OOMKilled": false, "ExitCode": 0}})
+			started := f.upAt
+			if f.stale[svc] || started.IsZero() {
+				started = time.Now().Add(-time.Hour)
+			}
+			at := started.UTC().Format(time.RFC3339Nano)
+			line, _ := json.Marshal(map[string]any{"Id": id, "Image": image, "RestartCount": f.restarts[svc], "Created": at,
+				"State": map[string]any{"Status": "running", "OOMKilled": false, "ExitCode": 0, "StartedAt": at}})
 			b.Write(line)
 			b.WriteString("\n")
 		}
 		return []byte(b.String()), nil, nil
 	case has(args, "compose") && has(args, "up"):
 		f.mu.Lock()
+		f.upAt = time.Now()
 		f.ups++
 		n := f.ups
 		f.mu.Unlock()
@@ -136,6 +153,11 @@ func (f *fakeDocker) Run(ctx context.Context, args []string, stdin []byte) ([]by
 		if f.upBlock {
 			<-ctx.Done()
 			return nil, nil, ctx.Err()
+		}
+		if out := dockercli.Output(ctx); out != nil && f.upOut != nil {
+			for _, l := range f.upOut(argAfter(args, "--file")) {
+				out("stderr", l)
+			}
 		}
 		if f.upErr != nil && n > f.upErrAfter {
 			return nil, nil, f.upErr
@@ -194,6 +216,28 @@ func (f *fakeDocker) Run(ctx context.Context, args []string, stdin []byte) ([]by
 		}
 	case has(args, "exec") && strings.Contains(joined, "release.yaml"):
 		return []byte("version: \"4.7.6\"\nedition: \"Community\"\n"), nil, nil
+	case has(args, "logs") && has(args, "--follow"):
+		service := args[len(args)-1]
+		f.mu.Lock()
+		f.followers++
+		f.followed++
+		f.followedServices = append(f.followedServices, service)
+		f.mu.Unlock()
+		defer func() {
+			f.mu.Lock()
+			f.followers--
+			f.mu.Unlock()
+		}()
+		if out := dockercli.Output(ctx); out != nil && f.followOut != nil {
+			// そのサービスの行だけを出す（docker compose logs <service> と同じ）
+			for _, l := range f.followOut(argAfter(args, "--file")) {
+				if svc, _ := dockercli.SplitLogPrefix(l, ""); svc == service {
+					out("stdout", l)
+				}
+			}
+		}
+		<-ctx.Done()
+		return nil, nil, ctx.Err()
 	case has(args, "logs"):
 		return []byte(args[len(args)-1] + " log line\n"), nil, nil
 	}
@@ -244,6 +288,7 @@ type fakeTenant struct {
 	heartbeats int
 	hbErr      error
 	done       chan struct{}
+	logLines   []joblog.Line // AppendLogs で受け取った行
 }
 
 func newFakeTenant(jobs ...*clients.Job) *fakeTenant {
@@ -304,6 +349,16 @@ func (t *fakeTenant) Fail(ctx context.Context, l clients.Lease, f clients.Failur
 
 func (t *fakeTenant) Release(ctx context.Context, l clients.Lease) error {
 	return t.finish("release", l, func() { t.released = append(t.released, l.JobID) })
+}
+
+func (t *fakeTenant) AppendLogs(ctx context.Context, l clients.Lease, lines []joblog.Line) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.current[l.JobID] != l.LeaseID {
+		return fmt.Errorf("%w: job_not_owned", clients.ErrLockLost) // rejected には数えない（報告ではないため）
+	}
+	t.logLines = append(t.logLines, lines...)
+	return nil
 }
 
 type fakeNotifier struct {

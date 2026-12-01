@@ -42,7 +42,8 @@ HEADSCALE_IMAGE := $(shell cat $(HEADSCALE_IMAGE_FILE) 2>/dev/null)
 DB_INIT := deploy/mysql/init/01-databases.sh
 
 .PHONY: help netbox-image mcp-image headscale-image dev-up dev-down dev-logs dev-reset prod-up prod-down prod-logs print-dns \
-	print-web-dns e2e guard-dev guard-prod guard-edge guard-firewall guard-prod-config guard-otel-dev guard-otel-prod check-telemetry
+	print-web-dns e2e guard-dev guard-prod guard-edge guard-firewall guard-prod-config guard-otel-dev guard-otel-prod check-telemetry \
+	check-shared
 
 help: ## 使える操作の一覧
 	@grep -E '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | sed -e 's/:.*## /\t/'
@@ -73,6 +74,42 @@ check-telemetry: ## 各サービスの internal/telemetry の中身が同じこ�
 	done; \
 	[ "$$bad" = 0 ] || { echo "  同じ中身にそろえてから実行してください（片方を直したら全部に写す）" >&2; exit 1; }
 
+# 構築ジョブのログの部品（docs/job-log-design.md）のうち、NaaS と HaaS の 2 つのモジュールに同じ中身で置いているもの。
+# モジュールをまたいで import しない決まりのため写しを置いている。import に書くモジュールのパス（services/haas-tenant/ と
+# services/tenant/、services/haas-provisioner/ と services/provisioner/）だけは違ってよいので、HaaS 側のパスを NaaS 側に
+# 読み替えてから比べる（joblogs.go は state と textutil を import するため、このままでは同一にできない）。
+# 対象を足すときは、モジュールの中の同じパスに置くものは SHARED_TENANT_FILES か SHARED_PROVISIONER_FILES に、
+# 名前の違うもの（マイグレーションなど）は SHARED_FILES_EXTRA に「NaaS 側:HaaS 側」の組で、ディレクトリごとなら
+# SHARED_DIRS に足す（中のファイルを全部、_test.go も含めて同じ名前どうしで比べる）
+SHARED_TENANT_FILES := \
+	internal/textutil/line.go internal/textutil/line_test.go \
+	internal/service/joblogs.go internal/service/joblogs_test.go \
+	internal/httpapi/joblogs.go \
+	internal/integration/joblogs_test.go
+SHARED_PROVISIONER_FILES := \
+	internal/dockercli/output.go internal/dockercli/output_test.go \
+	internal/worker/joblog_shared.go internal/worker/joblog_follow_test.go
+SHARED_FILES_EXTRA := \
+	tenant/internal/db/migrations/008_job_runs.sql:haas-tenant/internal/db/migrations/004_job_runs.sql
+SHARED_DIRS := provisioner/internal/joblog:haas-provisioner/internal/joblog
+SHARED_FILES := $(foreach f,$(SHARED_TENANT_FILES),tenant/$(f):haas-tenant/$(f)) \
+	$(foreach f,$(SHARED_PROVISIONER_FILES),provisioner/$(f):haas-provisioner/$(f)) $(SHARED_FILES_EXTRA)
+
+check-shared: ## NaaS と HaaS のモジュールに写して置いている部品（ジョブのログ）の中身が同じことを確かめる
+	@bad=0; pairs="$(SHARED_FILES)"; \
+	for d in $(SHARED_DIRS); do a=services/$${d%%:*}; b=services/$${d#*:}; \
+	  if [ ! -d "$$a" ] || [ ! -d "$$b" ]; then echo "エラー: $$a か $$b がありません" >&2; bad=1; continue; fi; \
+	  for f in $$( (ls "$$a"; ls "$$b") | sort -u); do pairs="$$pairs $${d%%:*}/$$f:$${d#*:}/$$f"; done; \
+	done; \
+	for p in $$pairs; do a=services/$${p%%:*}; b=services/$${p#*:}; \
+	  if [ ! -f "$$a" ] || [ ! -f "$$b" ]; then echo "エラー: $$a か $$b がありません" >&2; bad=1; continue; fi; \
+	  if ! sed -e 's#services/haas-tenant/#services/tenant/#g' -e 's#services/haas-provisioner/#services/provisioner/#g' "$$b" | \
+	      diff -q "$$a" - >/dev/null; then \
+	    echo "エラー: $$b が $$a と違います（モジュールのパスは読み替えて比べています）" >&2; bad=1; \
+	  fi; \
+	done; \
+	[ "$$bad" = 0 ] || { echo "  同じ中身にそろえてから実行してください（片方を直したらもう片方に写す）" >&2; exit 1; }
+
 # 網 edge が IPv6 を持たない古い形で残っていれば止める。そのまま up すると、compose は網を作り直そうとして
 # Traefik を止め、つながっているコンテナがあるので網を消せずに失敗する（Traefik は止まったままになる）
 guard-edge:
@@ -100,7 +137,7 @@ guard-dev:
 guard-otel-dev:
 	@case "$(DEV_OTEL)" in true|false) ;; *) echo "エラー: OTEL_ENABLED は true か false にしてください（いまは $(DEV_OTEL)）" >&2; exit 1 ;; esac
 
-dev-up: guard-dev guard-otel-dev check-telemetry guard-edge mcp-image headscale-image ## 開発環境を起動する（platform-dev → naas-dev。OTEL_ENABLED=true で Collector も）
+dev-up: guard-dev guard-otel-dev check-telemetry check-shared guard-edge mcp-image headscale-image ## 開発環境を起動する（platform-dev → naas-dev。OTEL_ENABLED=true で Collector も）
 	deploy/gen-secrets.sh ./secrets/dev
 	$(DEV_PLATFORM) up -d --wait
 	$(DEV) up -d --wait mysql
@@ -180,7 +217,7 @@ guard-otel-prod:
 	  $(otel_validate_prod) || { echo "エラー: 本番用の Collector の設定（deploy/otel/config.yaml、exporters.prod.yaml）が通りません。上の表示を見て直す" >&2; exit 1; }; \
 	fi
 
-prod-up: guard-prod guard-otel-prod check-telemetry guard-prod-config guard-edge guard-firewall mcp-image headscale-image ## 本番を起動・更新する（イメージ → 秘密 → platform → MySQL の DB → naas）
+prod-up: guard-prod guard-otel-prod check-telemetry check-shared guard-prod-config guard-edge guard-firewall mcp-image headscale-image ## 本番を起動・更新する（イメージ → 秘密 → platform → MySQL の DB → naas）
 	@test -s secrets/cf_dns_api_token || { echo "エラー: secrets/cf_dns_api_token がありません（docs/operations.md）" >&2; exit 1; }
 	@docker image inspect $(NETBOX_IMAGE) >/dev/null 2>&1 || $(MAKE) netbox-image
 	deploy/gen-secrets.sh ./secrets

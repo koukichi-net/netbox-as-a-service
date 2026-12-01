@@ -32,6 +32,7 @@ type Config struct {
 	ExtendDays          int // 1 回の延長で延びる日数
 	ExtendWindowDays    int // 所有者が延長できるのは残りがこの日数以下のとき
 	ExpiryCheckInterval time.Duration
+	JobLogRetentionDays int    // ジョブが終わってからログを残す日数（片付けは EXPIRY_CHECK_INTERVAL ごと）
 	UserPortalURL       string // 期限の通知メールに載せるポータルの URL（省略可）
 	AdminNotifyEmail    string
 	AdminPortalURL      string
@@ -119,6 +120,7 @@ func load(env getenv, readFile func(string) ([]byte, error)) (Config, error) {
 	c.InstanceTTLDays = positive("INSTANCE_TTL_DAYS", 60)
 	c.ExtendDays = positive("EXTEND_DAYS", 30)
 	c.ExtendWindowDays = positive("EXTEND_WINDOW_DAYS", 10)
+	c.JobLogRetentionDays = positive("JOB_LOG_RETENTION_DAYS", 30)
 	if c.ExtendWindowDays >= c.InstanceTTLDays {
 		errs = append(errs, errors.New("EXTEND_WINDOW_DAYS は INSTANCE_TTL_DAYS より小さくしてください"))
 	}

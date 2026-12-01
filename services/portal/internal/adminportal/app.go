@@ -60,6 +60,10 @@ func (a *App) router() *web.Router {
 	rt.Handle("POST /instances/{id}/retry", a.retry)
 	rt.Handle("POST /instances/{id}/delete", a.delete)
 	rt.Handle("POST /instances/{id}/extend", a.extend)
+	rt.Handle("GET /jobs", a.jobsQueue)
+	rt.Handle("GET /jobs/status", a.jobsQueueStatus)
+	rt.Handle("GET /jobs/{id}", a.job)
+	rt.Handle("GET /jobs/{id}/logs/status", a.jobLogStatus)
 	rt.Handle("GET /users", a.users)
 	rt.Handle("POST /users/{id}/disabled", a.setDisabled)
 	rt.Handle("POST /users/{id}/admin", a.setAdmin)
@@ -213,6 +217,7 @@ func (a *App) renderInstance(w http.ResponseWriter, r *http.Request, status int,
 	data["Events"] = events
 	data["Full"] = st.Capacity.Max > 0 && st.Capacity.Used >= st.Capacity.Max
 	data["Queue"] = st.Queue
+	data["JobHistory"] = a.jobHistory(r, a.Tenant, *inst, "/jobs/")
 	a.Render(w, r, status, "instance", p)
 }
 

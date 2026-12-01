@@ -1,0 +1,37 @@
+{{define "content"}}{{$j := .Data.Job}}{{$v := .Data.View}}
+<nav class="crumbs" aria-label="現在地"><a href="{{.Data.InstanceURL}}">{{template "icon-back"}}{{with .Data.Instance}}{{host .}}{{else}}インスタンス{{end}}</a></nav>
+<div class="inst-head">
+  <h1 class="inst-title">{{jobType $j.Type}}のログ</h1>
+  {{template "jobstate" $j.Status}}
+</div>
+
+<section class="panel">
+  <dl class="job-meta" data-testid="job-meta">
+    <div class="job-meta-wide"><dt>インスタンス</dt><dd>{{with .Data.Instance}}<a class="rowlink" href="{{$.Data.InstanceURL}}">{{template "fqdn" .}}</a>{{else}}<a class="mono break" href="{{.Data.InstanceURL}}">{{$j.InstanceID}}</a>{{end}}</dd></div>
+    <div><dt>受付</dt><dd class="mono">{{$v.Created}}</dd></div>
+    <div><dt>開始</dt><dd class="mono" data-job-field="started">{{$v.Started}}</dd></div>
+    <div><dt>終了</dt><dd class="mono" data-job-field="finished">{{$v.Finished}}</dd></div>
+    <div><dt>かかった時間</dt><dd class="mono" data-job-field="duration">{{$v.Duration}}</dd></div>
+    <div><dt>試行</dt><dd data-job-field="attempts">{{$v.Attempts}}</dd></div>
+    <div class="job-meta-id"><dt>ジョブ ID</dt><dd class="mono break">{{$j.ID}}</dd></div>
+  </dl>
+</section>
+
+<section class="panel joblog section-gap" data-testid="joblog">
+  <div class="panel-head">
+    <h2 class="panel-title">ログ <span class="joblog-count mono" data-log-count>{{num .Data.Count}} 行</span></h2>
+    <label class="joblog-toggle"><input type="checkbox" id="show-container" checked>コンテナのログを表示する</label>
+  </div>
+  <div class="joblog-box" tabindex="0" role="region" aria-label="ログの本文" data-log-box{{if .Data.Follow}} data-log-url="{{.Data.StatusURL}}" data-log-after="{{.Data.After}}" data-log-attempt="{{.Data.Attempt}}"{{if .Data.More}} data-log-more{{end}}{{end}}>
+    <ol class="log" data-log-list>{{range .Data.Lines}}{{template "log-line" .}}{{end}}</ol>
+    <p class="log-empty" data-log-empty{{if .Data.Lines}} hidden{{end}}>{{if $v.Done}}このジョブのログはありません{{else}}まだログはありません。ジョブが進むと、ここに出ます。{{end}}</p>
+  </div>
+  <div class="joblog-foot">
+    {{if .Data.Follow}}
+    <p class="poll-note" data-log-note data-msg-poll="2 秒ごとに続きを読んでいます" data-msg-error="続きを読めませんでした。2 秒後にもう一度試します。" data-msg-stopped="続きを読めませんでした。画面を開き直してください。" data-msg-done="ジョブが終わりました" hidden><span class="led led-busy is-blink" aria-hidden="true"></span><span data-log-note-text>2 秒ごとに続きを読んでいます</span></p>
+    <noscript><p class="hint">{{if .Data.More}}ここまでの {{num .Data.Count}} 行を表示しています。残りの行は JavaScript を有効にすると読み込みます{{else}}続きは画面を開き直すと出ます{{end}}</p></noscript>
+    {{end}}
+    <button type="button" class="btn btn-secondary btn-sm joblog-jump" data-log-jump hidden>いちばん下へ移動する</button>
+  </div>
+</section>
+{{end}}

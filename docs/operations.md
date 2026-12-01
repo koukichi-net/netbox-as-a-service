@@ -151,6 +151,8 @@ make prod-up      # 変わったサービスだけ作り直される
 ```
 
 - `deploy/env/prod.env.example` に項目が増えていたら `prod.env` にも足す（`diff deploy/env/prod.env.example deploy/env/prod.env`）
+  - `JOB_LOG_RETENTION_DAYS`（NaaS）と `HAAS_JOB_LOG_RETENTION_DAYS`（HaaS）：構築ジョブのログを、ジョブが終わってから残す日数。省けば 30。1 以上（0 や負の値では tenant / haas-tenant が起動しない）。短くすると、次の片付け（5 分ごと）で期間を過ぎたログが消える
+- `make prod-up`（と `make dev-up`）が「services/haas-… が services/… と違います」で止まったら、6 章の「`make prod-up` が check-shared で止まる」
 - `deploy/firewall.sh` が変わっていたら、`make prod-up` の前に `sudo deploy/firewall.sh install` でファイアウォールを入れ直す（入れ直さないと `make prod-up` が止まる）
 - NetBox のイメージを新しくする：`make netbox-image`（同じ土台とカタログなら組み直さない。`REBUILD=1 make netbox-image` で組み直す）。既存のテナントは記録したイメージのまま動き、新しく構築するテナントから新しいイメージを使う
 - 止めるときは `make prod-down`（データとテナントは残る。テナントの NetBox は動き続ける）
@@ -344,7 +346,7 @@ trivy（修正版のあるもの、HIGH 以上）で残るのは、公式イメ�
 | テナントの NetBox のページの読み込みが終わらない | 静的ファイルの一部が返っていない。テナントの `compose.yaml`（`STATE_DIR` の下）に小さな `GRANIAN_BACKPRESSURE` が入っていないか（`docs/design.md` 6 章）。provisioner の `NETBOX_WEB_BACKPRESSURE` を外す。既存のテナントの compose は、次の reconfigure（プラグインの変更）か provision のときに今の設定で作り直される |
 | ログインで「しばらく時間をおいてください」 | auth の回数の上限（`RATE_LIMIT_*`。IPv6 は /64 ごと）。Traefik の後ろなので `TRUSTED_PROXIES`（198.18.18.2/32、fd00:198:18:18::2/128）が効いているか。auth のログの `remote` が Traefik のアドレスになっていないか |
 | IPv6 でだけつながらない・429 が多い | `docker network inspect edge -f '{{.EnableIPv6}}'` が true か、`docker port platform-traefik-1` に `[::]:443` があるか（2.1）。Traefik のアクセスログの `ClientHost` が `fd00:198:18:18::1` なら docker-proxy を通っていて、全員が同じ接続元に見えている |
-| 構築が終わらない・失敗する | 管理者ポータルのインスタンスの履歴と `last_error`。`docker logs naas-provisioner-1`。`docker ps -a --filter label=io.naas.tenant=<id>` |
+| 構築が終わらない・失敗する | 管理者ポータルのジョブのログ：インスタンスの詳細（`/instances/<id>`）のジョブの履歴で「ログを見る」（順番待ちの画面 `/jobs` からも行ける）。段階の始まりと終わり、docker compose の出力、テナントのコンテナのログが時刻順に出て、動いている間は 2 秒おきに増える。エラーの行は「エラー」の印が付く。release や再試行で取り直したところには「ここから次の実行」の区切りが入る。見られるのは管理者だけ（利用者ポータルには出ない）。秘密の値は provisioner が送る前に `***` に伏せている。ジョブが終わってから 30 日（`JOB_LOG_RETENTION_DAYS`）で消える。1 回の実行は 5000 行までで、超えたぶんは捨てて「ログの上限に達した」の行が残る。それでも分からなければ、インスタンスの履歴と `last_error`。`docker logs naas-provisioner-1`。`docker ps -a --filter label=io.naas.tenant=<id>` |
 | テナントの URL が 404 | `docker exec platform-traefik-1 ls /dynamic` に `tenant-<id>.yml` があるか |
 | テナントの `/mcp` が 404 | MCP サーバーが無効（インスタンスの `mcp_enabled`）か、Traefik の設定に `tenant-<id>_mcp` のルーターが無い（`docker exec platform-traefik-1 cat /dynamic/tenant-<id>.yml`）。有効にした直後なら reconfigure が終わるのを待つ |
 | テナントの `/mcp` が 401 | トークンが付いていない、または NetBox が受け付けないトークン（無効、期限切れ、Allowed IPs の外）。NetBox から見た接続元は利用者の端末ではなく、テナントの網の MCP サーバーのアドレスなので、Allowed IPs を利用者の端末のアドレスで絞ったトークンは使えない |
@@ -353,6 +355,7 @@ trivy（修正版のあるもの、HIGH 以上）で残るのは、公式イメ�
 | メールが届かない | 管理者ポータルの「メール」（notifier の送信履歴）。`docker logs platform-mailserver-1` の `status=deferred` / `bounced`（`docs/mail.md` 9 章） |
 | 容量の上限で承認できない | `MAX_TOTAL_INSTANCES`（prod.env）。`docker stats` でメモリを見て決める（MCP サーバーを動かすテナントは約 0.1 GiB 多い） |
 | メモリ不足で落ちる | `docker inspect -f '{{.State.OOMKilled}}' <コンテナ>`。各サービスの `mem_limit` |
+| `make prod-up`（`make dev-up`）が check-shared で止まる（「services/haas-… が services/… と違います」） | NaaS と HaaS のモジュールに写して置いている部品（構築ジョブのログ。対象はルートの `Makefile` の `SHARED_*`）の片方だけが直っている。何も起動する前に止まるので、動いているものは変わっていない。`diff services/tenant/<パス> services/haas-tenant/<パス>`（provisioner なら `services/provisioner/` と `services/haas-provisioner/`）で違いを見て、直したほうの中身をもう片方に写す。import のモジュールのパス（`services/tenant/` と `services/haas-tenant/` など）だけは違ってよい（読み替えて比べている）。写したら各サービスで `go test ./...` を通してから、`make check-shared` で確かめてやり直す。本番のサーバーの上では直さない（手元で直して git に入れてから `git pull`） |
 | HaaS で起きたこと | 7.5 |
 
 ログはすべて `docker logs <コンテナ>`（json-file、10MB × 5 で回る）。
@@ -405,7 +408,7 @@ Traefik v3.7.20 で、`haas-tenant-headers` と同じミドルウェアを付け
 3. 設定：`diff deploy/env/prod.env.example deploy/env/prod.env` で増えた HaaS の項目を `prod.env` に足す。
    `HAAS_BASE_DOMAIN`、`HAAS_USER_PORTAL_URL`、`HAAS_ALLOWED_URL_HOSTS` は必須。足りないと、`make prod-up` は何も変える前（Traefik や mysql を作り直す前）に止まる。
    `HAAS_MAIL_FROM` は省ける（省くと notifier の既定の `Headscale as a Service <haas-admin@iikanzi.com>` になる）。書くなら `MAIL_FROM` と同じ `@iikanzi.com` のアドレスにする（DKIM の署名ドメイン。違うと notifier が起動時に注意をログに出す）。
-   `HAAS_MAX_INSTANCES_PER_USER`、`HAAS_MAX_TOTAL_INSTANCES`、`HAAS_INSTANCE_TTL_DAYS`、`HAAS_EXTEND_DAYS`、`HAAS_EXTEND_WINDOW_DAYS` は省けば既定値（3、50、60、30、10）
+   `HAAS_MAX_INSTANCES_PER_USER`、`HAAS_MAX_TOTAL_INSTANCES`、`HAAS_INSTANCE_TTL_DAYS`、`HAAS_EXTEND_DAYS`、`HAAS_EXTEND_WINDOW_DAYS`、`HAAS_JOB_LOG_RETENTION_DAYS` は省けば既定値（3、50、60、30、10、30）
 4. ファイアウォールを入れ直す：`sudo deploy/firewall.sh install`、続けて `sudo deploy/firewall.sh status` で `NAAS-FW` に `haas-tedge`、`198.18.32.0/20`、`198.18.20.3` の行があることを確かめる。
    入れ直さないと、次の `make prod-up` は止まる
 5. 起動：`make prod-up`。これは HaaS の秘密を `secrets/` に足し（既存のファイルは作り直さない）、Headscale のイメージを取り、`platform` → MySQL（DB `haas_tenant` とユーザーを足す）→ `naas` の順に起動する
@@ -437,7 +440,7 @@ DB `haas_tenant`、`secrets/` の HaaS の秘密、ボリューム `naas_haas-pr
 |---|---|
 | `haas.iikanzi.com` が開けない・証明書のエラー | DNS の A と AAAA（7.2 の 1）。Traefik のログの `Unable to obtain ACME certificate`。`docker exec platform-traefik-1 cat /dynamic/haas.yml` でファイルが読めるか（traefik-config のログ：`docker logs naas-traefik-config-1`） |
 | ログインで「ログイン先が見つからない」・redirect_uri のエラー | `deploy/auth/clients.prod.yaml` の `haas-user-portal` と、auth に秘密 `oidc_haas_user_portal_secret` が渡っているか。clients のファイルを直したら auth を作り直す |
-| 構築が終わらない・失敗する | 管理者ポータルの HaaS のインスタンスの履歴と `last_error`。`docker logs naas-haas-provisioner-1`。`docker ps -a --filter label=io.haas.tenant=<id>` と `docker logs haas-t-<id>-headscale-1` |
+| 構築が終わらない・失敗する | 管理者ポータルのジョブのログ：HaaS のインスタンスの詳細（`/haas/instances/<id>`）のジョブの履歴で「ログを見る」（順番待ちの画面 `/haas/jobs` からも行ける）。見方は NaaS と同じ（6 章の同じ行）。見られるのは管理者だけ。ジョブが終わってから 30 日（`HAAS_JOB_LOG_RETENTION_DAYS`）で消える。それでも分からなければ、インスタンスの履歴と `last_error`。`docker logs naas-haas-provisioner-1`。`docker ps -a --filter label=io.haas.tenant=<id>` と `docker logs haas-t-<id>-headscale-1` |
 | Headscale が起動しない | Headscale は起動のときに DERP の一覧（`controlplane.tailscale.com`）が取れないと止まる。外向きの 443 が通っているか。OIDC の設定を変えた直後なら、発行元に届かないと起動に失敗し、設定は前の値に戻る（インスタンスの履歴） |
 | テナントの URL が 404 | `docker exec platform-traefik-1 ls /dynamic` に `haas-tenant-<id>.yml` があるか |
 | `tailscale up` がつながらない | `curl -s -o /dev/null -w '%{http_code}\n' https://<id>.haas.iikanzi.com/health` が 200 か。Cloudflare のプロキシが「DNS only」になっているか（プロキシを通すと接続の切り替えが通らない）。Traefik のアクセスログ（パスは残さない）で、ルーター `haas-tenant-<id>@file` の要求に 101 が出ているか |

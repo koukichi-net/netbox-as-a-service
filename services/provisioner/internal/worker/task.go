@@ -15,6 +15,7 @@ import (
 
 	"github.com/koukichi-net/netbox-as-a-service/services/provisioner/internal/clients"
 	"github.com/koukichi-net/netbox-as-a-service/services/provisioner/internal/dockercli"
+	"github.com/koukichi-net/netbox-as-a-service/services/provisioner/internal/joblog"
 	"github.com/koukichi-net/netbox-as-a-service/services/provisioner/internal/stack"
 	"github.com/koukichi-net/netbox-as-a-service/services/provisioner/internal/telemetry"
 )
@@ -27,11 +28,13 @@ type task struct {
 	job *clients.Job
 	id  string
 	log *slog.Logger
+	rec *joblog.Recorder // ジョブのログ（nil なら記録しない）
 
-	secrets *stack.Secrets
-	admin   *stack.AdminState
-	image   *stack.ImageRecord
-	subnet  string // 空ならこの仕組みより前に作ったテナント（網の設定を描かない）
+	secrets   *stack.Secrets
+	admin     *stack.AdminState
+	image     *stack.ImageRecord
+	subnet    string    // 空ならこの仕組みより前に作ったテナント（網の設定を描かない）
+	logsSince time.Time // compose up を始めた時刻（コンテナのログを、これより後から追う）
 }
 
 func (t *task) redact(s string) string {
@@ -65,12 +68,14 @@ func (t *task) provision(ctx context.Context) (clients.Result, error) {
 		return clients.Result{}, fmt.Errorf("secrets: %w", err)
 	}
 	t.secrets = sec
+	t.rec.AddSecrets(sec.Values()...)
 	if created {
 		t.log.Info("secrets generated")
 	}
 	if t.admin, err = t.w.Store.EnsureAdmin(t.id); err != nil {
 		return clients.Result{}, fmt.Errorf("admin state: %w", err)
 	}
+	t.rec.AddSecrets(t.admin.Password)
 
 	// 2〜3. イメージと網のアドレス（どちらも一度決めたら変えない）
 	if err := t.ensureImage(ctx); err != nil {
@@ -170,6 +175,7 @@ func (t *task) reconfigure(ctx context.Context) (clients.Result, error) {
 	if t.secrets, err = t.w.Store.LoadSecrets(t.id); err != nil {
 		return clients.Result{}, permanent("load secrets: %v", err)
 	}
+	t.rec.AddSecrets(t.secrets.Values()...)
 	// 1. 今の構成（プラグインと MCP サーバーの有無）を控える（巻き戻しに使う）
 	prev, err := t.w.Store.ConfigInCompose(t.id)
 	if err != nil {
@@ -206,14 +212,17 @@ func (t *task) rollback(ctx context.Context, prev *stack.StackConfig, cause erro
 	ctx, end := stage(ctx, "rollback")
 	defer end(&err)
 	if ctx.Err() != nil {
+		joblog.Warn(ctx, "ジョブが止められたので、前の構成には戻さない")
 		return cause
 	}
 	desc := fmt.Sprintf("[%s], mcp=%t", strings.Join(prev.Plugins, ","), prev.MCPEnabled)
 	t.log.Warn("reconfigure failed; rolling back", "plugins", strings.Join(prev.Plugins, ","), "mcp", prev.MCPEnabled, "error", t.redact(cause.Error()))
+	joblog.Warn(ctx, "reconfigure が失敗したので、前の構成（プラグイン "+desc+"）に戻す")
 	if _, err := t.up(ctx, prev.Plugins, prev.MCPEnabled); err != nil {
 		return errors.Join(cause, fmt.Errorf("rollback to %s also failed: %w", desc, err))
 	}
 	t.log.Info("rolled back to the previous configuration")
+	joblog.Info(ctx, "前の構成に戻した")
 	return rolledBackError{fmt.Errorf("%w (rolled back to the previous configuration: %s)", cause, desc)}
 }
 
@@ -226,17 +235,23 @@ func (t *task) destroy(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	dctx, cancel := context.WithTimeout(ctx, downTimeout)
-	downErr := t.compose(file).Down(dctx)
+	// ジョブのログでは、コンテナを消すところを段階 down として記録する（span は作らない）
+	logCtx, endLog := logStage(ctx, "down")
+	dctx, cancel := context.WithTimeout(logCtx, downTimeout)
+	downErr := t.compose(file).Down(composeOutput(dctx))
 	cancel()
 	if downErr != nil {
 		t.log.Warn("compose down failed; removing leftovers by label", "error", t.redact(downErr.Error()))
+		joblog.Warn(logCtx, "docker compose down が失敗したので、ラベルで残りを消す")
 	}
 	lctx, cancel := context.WithTimeout(ctx, downTimeout)
 	defer cancel()
 	if err := dockercli.RemoveLeftovers(lctx, t.w.Docker, stack.ProjectName(t.id)); err != nil {
-		return errors.Join(downErr, fmt.Errorf("remove leftovers: %w", err))
+		err = errors.Join(downErr, fmt.Errorf("remove leftovers: %w", err))
+		endLog(err)
+		return err
 	}
+	endLog(nil)
 	// 網のアドレスとイメージの記録もここで消える（解放）
 	if err := t.w.Store.Remove(t.id); err != nil {
 		return fmt.Errorf("remove state: %w", err)
@@ -381,8 +396,10 @@ func (t *task) up(ctx context.Context, plugins []string, mcp bool) (_ dockercli.
 
 	baseline := t.restartCounts(ctx, c)
 	t.log.Info("compose up", "plugins", strings.Join(plugins, ","), "mcp", mcp, "image", t.image.Display())
+	joblog.Info(ctx, fmt.Sprintf("docker compose up（プラグイン [%s]、mcp=%t、イメージ %s）", strings.Join(plugins, ","), mcp, t.image.Display()))
+	t.logsSince = time.Now()
 	uctx, cancel := context.WithTimeout(ctx, upTimeout)
-	err = c.Up(uctx)
+	err = c.Up(composeOutput(uctx))
 	cancel()
 	if err != nil {
 		return c, t.withLogs(ctx, c, fmt.Errorf("compose up: %w", err))
@@ -411,11 +428,20 @@ func (t *task) withLogs(ctx context.Context, c dockercli.Compose, err error) err
 	}
 	lctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), logsTimeout)
 	defer cancel()
-	logs := strings.TrimSpace(c.Logs(lctx, service, 25))
-	if logs == "" {
+	// ログはこのジョブで作ったか起動し直したコンテナの、up を始めてからのものだけ（普段のログを残さない）
+	if !startedSince(lctx, c, service, t.logsSince) {
+		joblog.Info(ctx, service+" のコンテナはこのジョブで作り直しも起動し直しもしていないので、ログの末尾は付けない")
 		return err
 	}
-	return fmt.Errorf("%w\n--- %s logs ---\n%s", err, service, logs)
+	raw := strings.TrimSpace(c.Logs(lctx, service, 25, t.logsSince))
+	if raw == "" {
+		return err
+	}
+	// エラー文には時刻を付けない（これまでの見た目）。ジョブのログには docker の時刻で記録する
+	logs, lines := splitTailLogs(raw, c.Project, service, true)
+	block := fmt.Sprintf("\n--- %s logs ---\n%s", service, logs)
+	recordAttachedLogs(ctx, service, lines, block)
+	return fmt.Errorf("%w%s", err, block)
 }
 
 // serviceError は、どのサービスが原因で待つのをやめたかを持つエラー（withLogs がそのサービスのログを付ける）。
@@ -464,6 +490,9 @@ func containerIDs(states []dockercli.ServiceState) []string {
 func (t *task) waitHealthy(ctx context.Context, c dockercli.Compose, baseline map[string]int, mcp bool) (err error) {
 	ctx, end := stage(ctx, "wait_healthy")
 	defer end(&err)
+	// 待つ間、このジョブで作ったか起動し直したコンテナのログを追って記録する（段階が終わったら必ず止める）
+	follower := startLogFollower(ctx, c, t.logsSince)
+	defer follower.stop()
 	interval := 5 * time.Second
 	if t.w.pollInterval > 0 {
 		interval = t.w.pollInterval
@@ -480,6 +509,7 @@ func (t *task) waitHealthy(ctx context.Context, c dockercli.Compose, baseline ma
 		}
 		cancel()
 		if err == nil {
+			follower.update(states, inspected)
 			status, done, ferr := evaluateHealth(states, inspected, baseline, mcp)
 			if ferr != nil {
 				return ferr

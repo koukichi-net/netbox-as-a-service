@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"time"
 
+	"github.com/koukichi-net/netbox-as-a-service/services/haas-provisioner/internal/joblog"
 	"github.com/koukichi-net/netbox-as-a-service/services/haas-provisioner/internal/telemetry"
 )
 
@@ -41,7 +42,9 @@ func newBase(peer, baseURL, token string) base {
 
 func (b base) do(ctx context.Context, method, path string, in, out any) (int, error) {
 	var body io.Reader
-	if in != nil {
+	if raw, ok := in.(rawJSON); ok {
+		body = bytes.NewReader(raw)
+	} else if in != nil {
 		buf, err := json.Marshal(in)
 		if err != nil {
 			return 0, err
@@ -224,6 +227,21 @@ func (t *Tenant) Release(ctx context.Context, l Lease) error {
 	_, err := t.do(ctx, http.MethodPost, l.path("release"), l.body(nil), nil)
 	return lockLost(err)
 }
+
+// AppendLogs はジョブのログの行を足す（docs/job-log-design.md 3.1）。409（リースが合わない）は ErrLockLost を包んで返す。
+// 呼び出し側は ctx に telemetry.Untraced を付ける（2 秒おきに続くので span を作らない）。
+// 本文は < > & をエスケープしない JSON にする（tenant は送られた JSON の大きさで 256KiB を数え、記録係も同じ形で数える）。
+func (t *Tenant) AppendLogs(ctx context.Context, l Lease, lines []joblog.Line) error {
+	body, err := joblog.EncodeJSON(l.body(map[string]any{"lines": lines}))
+	if err != nil {
+		return err
+	}
+	_, err = t.do(ctx, http.MethodPost, l.path("logs"), rawJSON(body), nil)
+	return lockLost(err)
+}
+
+// rawJSON は、組み終えた JSON をそのまま送る本文。
+type rawJSON []byte
 
 func lockLost(err error) error {
 	var ae *APIError

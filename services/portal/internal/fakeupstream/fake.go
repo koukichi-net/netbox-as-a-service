@@ -246,6 +246,8 @@ type Fake struct {
 	Events     map[string][]Event
 	Plugins    []Plugin
 	Messages   []Message
+	// Jobs は構築ジョブとそのログ（jobs.go）。
+	Jobs JobBook
 	// AuthLastAdminGuard が真なら、auth の管理 API が最後の有効な管理者を守る（409 last_admin）。
 	AuthLastAdminGuard bool
 	// FailNext は「メソッド パターン」（例 "PUT /v1/users/:id/groups"）に一度だけ返すエラー（テスト用）。
@@ -261,7 +263,7 @@ type Fake struct {
 func New(tokens Tokens, baseDomain, issuer string) *Fake {
 	f := &Fake{
 		Tokens: tokens, BaseDomain: baseDomain, Scheme: "https",
-		Users: map[string]*User{}, Instances: map[string]*Instance{}, Events: map[string][]Event{},
+		Users: map[string]*User{}, Instances: map[string]*Instance{}, Events: map[string][]Event{}, Jobs: JobBook{},
 		AuthLastAdminGuard: true, FailNext: map[string]FakeError{},
 	}
 	f.initOIDC(issuer)
@@ -528,6 +530,16 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.transition(w, parts, r.Method, in)
 	case "GET /v1/stats":
 		f.stats(w)
+	case "GET /v1/jobs/:id/logs":
+		f.Jobs.grow(time.Now())
+		f.Jobs.serveLogs(w, r, parts[2])
+	case "GET /v1/instances/:id/jobs":
+		if _, ok := f.Instances[parts[2]]; !ok {
+			writeErr(w, 404, "not_found", "インスタンスが見つかりません", nil)
+			return
+		}
+		f.Jobs.grow(time.Now())
+		f.Jobs.serveInstanceJobs(w, r, parts[2])
 
 	// notifier
 	case "GET /v1/messages":
@@ -552,7 +564,7 @@ func (f *Fake) control(w http.ResponseWriter, r *http.Request) {
 		f.Mu(func() { f.MaxTotal = n })
 	case "/_fake/reset":
 		f.Mu(func() {
-			f.Users, f.Instances, f.Events = map[string]*User{}, map[string]*Instance{}, map[string][]Event{}
+			f.Users, f.Instances, f.Events, f.Jobs = map[string]*User{}, map[string]*Instance{}, map[string][]Event{}, JobBook{}
 			f.Plugins, f.Messages = nil, nil
 		})
 		f.Seed()
@@ -585,7 +597,7 @@ func pattern(parts []string) []string {
 	out := slices.Clone(parts)
 	if len(out) >= 3 {
 		switch out[1] {
-		case "users", "instances", "netbox-ids":
+		case "users", "instances", "netbox-ids", "jobs":
 			out[2] = ":id"
 		}
 	}

@@ -28,6 +28,7 @@ func TestLoad(t *testing.T) {
 		"EXTEND_DAYS":             "15",
 		"EXTEND_WINDOW_DAYS":      "7",
 		"EXPIRY_CHECK_INTERVAL":   "1m",
+		"JOB_LOG_RETENTION_DAYS":  "7",
 		"USER_PORTAL_URL":         "https://naas.example.com/",
 		"BASE_DOMAIN":             "Naas.Example.com.",
 		"PLUGIN_CATALOG_FILE":     "/etc/naas/catalog.yaml",
@@ -44,7 +45,7 @@ func TestLoad(t *testing.T) {
 		c.PublicScheme != "http" || c.MaxInstancesPerUser != 5 || c.AdminNotifyEmail != "ops@example.com" ||
 		c.ProvisionerAPIToken != "p" || c.UserPortalAPIToken != "u" || c.AdminPortalAPIToken != "a" || c.MaxTotalInstances != 40 || c.MaxRunningJobs != 3 ||
 		c.InstanceTTLDays != 90 || c.ExtendDays != 15 || c.ExtendWindowDays != 7 || c.ExpiryCheckInterval != time.Minute ||
-		c.UserPortalURL != "https://naas.example.com" {
+		c.UserPortalURL != "https://naas.example.com" || c.JobLogRetentionDays != 7 {
 		t.Errorf("設定が違う: %+v", c)
 	}
 	if w := c.SharedTokens(); len(w) != 0 {
@@ -56,7 +57,8 @@ func TestLoad(t *testing.T) {
 		"BASE_DOMAIN": "d", "PLUGIN_CATALOG_FILE": "f",
 	}), read)
 	if err != nil || c.PublicScheme != "https" || c.MaxInstancesPerUser != 3 || c.MaxTotalInstances != 0 || c.MaxRunningJobs != 1 || c.ListenAddr != ":8080" ||
-		c.InstanceTTLDays != 60 || c.ExtendDays != 30 || c.ExtendWindowDays != 10 || c.ExpiryCheckInterval != 5*time.Minute || c.UserPortalURL != "" {
+		c.InstanceTTLDays != 60 || c.ExtendDays != 30 || c.ExtendWindowDays != 10 || c.ExpiryCheckInterval != 5*time.Minute || c.UserPortalURL != "" ||
+		c.JobLogRetentionDays != 30 {
 		t.Errorf("既定値が違う: %+v %v", c, err)
 	}
 	if w := c.SharedTokens(); len(w) != 1 || w[0] != "USER_PORTAL_API_TOKEN=ADMIN_PORTAL_API_TOKEN" {
@@ -72,6 +74,7 @@ func TestLoad(t *testing.T) {
 		{"DB_DSN": "x", "ADMIN_PORTAL_API_TOKEN": "a", "EXTEND_DAYS": "0", "BASE_DOMAIN": "d", "PLUGIN_CATALOG_FILE": "f"},
 		{"DB_DSN": "x", "ADMIN_PORTAL_API_TOKEN": "a", "EXTEND_WINDOW_DAYS": "60", "BASE_DOMAIN": "d", "PLUGIN_CATALOG_FILE": "f"},
 		{"DB_DSN": "x", "ADMIN_PORTAL_API_TOKEN": "a", "EXPIRY_CHECK_INTERVAL": "soon", "BASE_DOMAIN": "d", "PLUGIN_CATALOG_FILE": "f"},
+		{"DB_DSN": "x", "ADMIN_PORTAL_API_TOKEN": "a", "JOB_LOG_RETENTION_DAYS": "0", "BASE_DOMAIN": "d", "PLUGIN_CATALOG_FILE": "f"},
 	} {
 		if _, err := load(envOf(env), read); err == nil {
 			t.Errorf("エラーにならない: %v", env)

@@ -1,0 +1,50 @@
+{{/* 構築ジョブの部品（docs/job-log-design.md 5 章） */}}
+
+{{/* ジョブの状態。引数は状態の文字列。ログの画面では、終わったときに JS が中身を差し替える */}}
+{{define "jobstate"}}{{$s := jobStatus .}}<span class="state state-{{$s.Tone}}{{if $s.Busy}} is-busy{{end}}" data-job-status="{{.}}"><span class="led led-{{$s.Tone}}" aria-hidden="true"></span><span data-job-label>{{$s.Label}}</span></span>{{end}}
+
+{{/* ログの 1 行。本文は必ず文字として入れる（html/template が自動でエスケープする）。
+   実行（claim のたびに増える番号）が変わる行の前には「ここから次の実行」の区切りを入れる。番号は出さない
+   （再試行の回数とは別の数になりうるため）。画面の JS（app.js の logLine）も同じ形で作る */}}
+{{define "log-line"}}{{if .NewAttempt}}<li class="log-attempt" data-attempt="{{.Attempt}}"><span>ここから次の実行</span></li>{{end}}<li class="log-line{{if .Container}} is-container{{end}}{{with .Kind}} is-{{.}}{{end}}"><span class="log-time">{{.Time}}</span><span class="log-stage">{{.Stage}}</span><span class="log-src">{{.Source}}</span><span class="log-msg">{{with .Tag}}<span class="log-tag">{{.}}</span>{{end}}{{.Message}}</span></li>{{end}}
+
+{{/* インスタンスの詳細に出すジョブの履歴。引数は Jobs、Err、Base（ログの画面の URL の頭）、Current、Full */}}
+{{define "job-history"}}{{$base := .Base}}{{$cur := ""}}{{with .Current}}{{$cur = .ID}}{{end}}
+<section class="panel section-gap" data-testid="job-history">
+  <div class="panel-head">
+    <h2 class="panel-title">ジョブ</h2>
+    {{if or (gt (len .Jobs) 1) (and .Jobs (not .Current))}}<span class="panel-meta">新しい順{{if .Full}}、最新の {{len .Jobs}} 件{{end}}</span>{{end}}
+  </div>
+  {{if .Err}}<p class="muted">ジョブの一覧を読めませんでした。しばらくしてから、画面を開き直してください。</p>
+  {{else if .Jobs}}
+  {{with .Current}}
+  <div class="job-live" data-testid="job-current">
+    <span class="led led-{{(jobStatus .Status).Tone}}{{if eq .Status "running"}} is-blink{{end}}" aria-hidden="true"></span>
+    <div class="job-live-main">
+      <p class="job-live-title">{{jobType .Type}}のジョブが{{if eq .Status "running"}}実行中です{{else}}順番を待っています{{end}}</p>
+      <p class="job-live-meta mono">{{if .StartedAt}}開始 {{whenp .StartedAt}} · 経過 {{jobDuration .}}{{else}}受付 {{when .CreatedAt}}{{end}}</p>
+    </div>
+    <a class="btn btn-primary btn-sm" href="{{$base}}{{.ID}}">ログを見る</a>
+  </div>
+  {{end}}
+  {{if or (gt (len .Jobs) 1) (not .Current)}}
+  <div class="table-wrap table-flat">
+  <table class="table table-stack">
+    <thead><tr><th scope="col">種類</th><th scope="col">状態</th><th scope="col">開始</th><th scope="col">かかった時間</th><th scope="col"><span class="sr-only">ログ</span></th></tr></thead>
+    <tbody>
+    {{range .Jobs}}{{if ne .ID $cur}}
+    <tr>
+      <td data-label="種類"><span>{{jobType .Type}}{{if gt .Attempts 1}}<span class="muted small">（{{.Attempts}} 回目）</span>{{end}}</span></td>
+      <td data-label="状態" class="nowrap">{{template "jobstate" .Status}}</td>
+      <td data-label="開始" class="mono nowrap">{{whenp .StartedAt}}</td>
+      <td data-label="かかった時間" class="mono nowrap">{{jobDuration .}}</td>
+      <td class="cell-action"><a class="btn btn-quiet btn-sm" href="{{$base}}{{.ID}}">ログを見る</a></td>
+    </tr>
+    {{end}}{{end}}
+    </tbody>
+  </table>
+  </div>
+  {{end}}
+  {{else}}<p class="muted">ジョブはまだありません</p>{{end}}
+</section>
+{{end}}

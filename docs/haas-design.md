@@ -195,6 +195,7 @@ NaaS の tenant から、プラグインと MCP を除き、設定を足した�
 | `GET /v1/instances`、`GET /v1/instances/{id}` | user、admin | NaaS と同じ絞り込みとページ送り |
 | `DELETE /v1/instances/{id}`、`POST .../extend` | user、admin | NaaS と同じ |
 | `GET .../events`、`POST .../approve`、`/reject`、`/retry`、`GET /v1/stats` | admin | NaaS と同じ |
+| `GET /v1/instances/{id}/jobs` | admin | ジョブの一覧（新しい順）。NaaS と同じ形（design.md 5 章の `job_info`） |
 | `GET /v1/instances/{id}/settings` | user、admin | `{settings}`（シークレットは `client_secret_set`） |
 | `PUT /v1/instances/{id}/settings` | user、admin | `{actor_id, actor_role, settings}`。全体の置き換え（省いた項目は既定値）。検査して保存し、reconfigure を積む（状態は `updating`）。`running` のときだけ。中身が今と同じなら何も積まない。前の変更の受け付けから `SETTINGS_MIN_INTERVAL`（既定 30 秒）は 429 |
 | `POST /v1/instances/{id}/reconfigure` | user、admin | 「接続を直す」。settings を変えずに reconfigure を積む（運営用の API キーの作り直し）。履歴の種類は `repair_requested`。回数の制限は settings と共通 |
@@ -202,6 +203,8 @@ NaaS の tenant から、プラグインと MCP を除き、設定を足した�
 | `GET /v1/instances/{id}/config` | user、admin | 書き出した `config.yaml`（`text/yaml`） |
 | `GET /v1/instances/{id}/control` | control | 問い合わせの `actor_id`、`actor_role` で持ち主かを確かめ、`{headscale_id, status, base_url, api_key, api_key_prefix}` を返す。`running` と `updating` 以外は 409 |
 | `POST /v1/jobs/claim` など | jobs | NaaS と同じ。ジョブの `instance` に `headscale_id`、`fqdn`、`user_config` を入れる。complete の `result` は `{headscale_version, headscale_image, api_key?}` |
+| `POST /v1/jobs/{id}/logs` | jobs | 構築ジョブのログを足す。NaaS と同じ（docs/job-log-design.md 3 章） |
+| `GET /v1/jobs/{id}/logs` | admin | 構築ジョブのログを読む。NaaS と同じ。`/v1/jobs/*` のうち、これだけは jobs のトークンに通さない |
 
 instance の応答の項目：`id, headscale_id, fqdn, url, owner_id, owner_email, owner_name, status, note, reject_reason, headscale_version, headscale_image, last_error, approved_by, created_at, updated_at, deleted_at, failed_job_type, queue_position, expires_at, extendable, extendable_from, ttl_days, extend_days, extend_window_days, delete_reason, last_rollback_at`。
 
@@ -209,7 +212,9 @@ instance の応答の項目：`id, headscale_id, fqdn, url, owner_id, owner_emai
 
 状態機械は NaaS と同じ。イベント名 `ChangePlugins` は `ChangeSettings` にする（履歴の種類は `settings_changed`）。
 
-環境変数：NaaS の tenant のものから `PLUGIN_CATALOG_FILE` を除き、`BASE_DOMAIN`、`PUBLIC_SCHEME`、`PUBLIC_PORT`、`CONTROL_API_TOKEN_FILE`、`DATA_KEY_FILE`、`TENANT_INTERNAL_URL_TEMPLATE`（既定 `http://haas-t-%s-headscale:8080`）を足す。既定の上限は `MAX_TOTAL_INSTANCES=50`、`MAX_INSTANCES_PER_USER=3`。メールのテンプレート名は `haas_` で始める。
+表 `jobs` の `started_at`、`finished_at`、`runs` と表 `job_logs` は NaaS と同じ（マイグレーション 003 と 004）。release は NaaS と同じく `attempts` を 1 戻し、`runs`（ジョブのログの `attempt`。何回目の実行か）は戻さない。
+
+環境変数：NaaS の tenant のもの（`JOB_LOG_RETENTION_DAYS` を含む）から `PLUGIN_CATALOG_FILE` を除き、`BASE_DOMAIN`、`PUBLIC_SCHEME`、`PUBLIC_PORT`、`CONTROL_API_TOKEN_FILE`、`DATA_KEY_FILE`、`TENANT_INTERNAL_URL_TEMPLATE`（既定 `http://haas-t-%s-headscale:8080`）を足す。既定の上限は `MAX_TOTAL_INSTANCES=50`、`MAX_INSTANCES_PER_USER=3`。メールのテンプレート名は `haas_` で始める。
 
 ### 5.2 haas-control の API
 

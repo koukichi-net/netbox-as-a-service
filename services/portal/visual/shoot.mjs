@@ -42,6 +42,11 @@ const H = {
   branch: "01JHINST0000000BRANCHVPNXX", old: "01JHINST0000000000OLDMESHX", gone: "01JHINST000000000GONEMESHX",
   pending: "01JHINST000000000LABTAILXX",
 };
+// 構築ジョブ（fakeupstream/jobs_seed.go）
+const J = {
+  osaka: "01JJOB000000000000OSAKARUN", branch: "01JJOB0000000000BRANCHWAIT", edge: "01JJOB000000000000EDGEFAIL",
+  kobe: "01JJOB00000000000KOBEBIGXX", hedge: "01JHJOB00000000000EDGERUNX", hold: "01JHJOB0000000000OLDFAILXX",
+};
 const HO = `/instances/${H.office}`;
 const SAMPLE_YAML = `server_url: https://old.example.com
 listen_addr: 0.0.0.0:443
@@ -186,6 +191,23 @@ const screens = [
   { name: "admin-plugins", base: ADMIN, path: "/plugins", as: "admin" },
   { name: "admin-mail", base: ADMIN, path: "/mail", as: "admin" },
   { name: "admin-404", base: ADMIN, path: "/nope", as: "admin" },
+  { name: "admin-jobs", base: ADMIN, path: "/jobs", as: "admin" },
+  // 構築ジョブのログ（動いているものは、続きを 1 回読んで足したところを撮る）
+  { name: "admin-joblog-running", base: ADMIN, path: `/jobs/${J.osaka}`, as: "admin", act: waitLogPoll },
+  { name: "admin-joblog-failed", base: ADMIN, path: `/jobs/${J.edge}`, as: "admin" },
+  { name: "admin-joblog-reading", base: ADMIN, path: `/jobs/${J.edge}`, as: "admin", act: async (p) => {
+      // ホイールで上へ戻って読んでいるところ（実行の区切りが見え、いちばん下へ移るボタンが出る）
+      await p.locator("[data-log-box]").hover();
+      await p.mouse.wheel(0, -100000);
+      await p.locator("[data-log-jump]").waitFor();
+      await p.evaluate(() => window.scrollTo(0, 0)); // 枠へ移るときに動いた画面の位置を戻す（左の帯がずれて写らないように）
+    } },
+  { name: "admin-joblog-steps", base: ADMIN, path: `/jobs/${J.edge}`, as: "admin", act: async (p) => {
+      // コンテナのログを隠したところ
+      await p.uncheck("#show-container");
+    } },
+  { name: "admin-joblog-big", base: ADMIN, path: `/jobs/${J.kobe}`, as: "admin" },
+  { name: "admin-joblog-queued", base: ADMIN, path: `/jobs/${J.branch}`, as: "admin" },
 
   { name: "haas-home", base: HAAS, path: "/", as: "anon" },
   { name: "haas-instances", base: HAAS, path: "/instances", as: "haas" },
@@ -261,7 +283,15 @@ const screens = [
   { name: "haas-admin-rolled-back", base: HADMIN, path: `/haas/instances/${H.dev}`, as: "hadmin" },
   { name: "haas-admin-jobs", base: HADMIN, path: "/haas/jobs", as: "hadmin" },
   { name: "haas-admin-users", base: HADMIN, path: "/users", as: "hadmin" },
+  { name: "haas-admin-joblog-running", base: HADMIN, path: `/haas/jobs/${J.hedge}`, as: "hadmin", act: waitLogPoll },
+  { name: "haas-admin-joblog-failed", base: HADMIN, path: `/haas/jobs/${J.hold}`, as: "hadmin" },
 ];
+
+// ログの画面が続きを読み始め、1 回ぶん足すのを待つ
+async function waitLogPoll(p) {
+  await p.locator("[data-log-note]:not([hidden])").waitFor();
+  await p.waitForTimeout(2600);
+}
 
 async function submit(p) {
   await Promise.all([p.waitForNavigation(), p.locator('main form button[type="submit"]').last().click()]);

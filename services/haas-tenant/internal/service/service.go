@@ -36,6 +36,7 @@ type Config struct {
 	MailEnabled         bool          // NOTIFIER_URL があるときだけ依頼を積む
 	LockDuration        time.Duration // ジョブのロック期間（既定 2 分）
 	MaxAttempts         int           // retryable な失敗を queued に戻す上限（既定 3）
+	JobLogRetentionDays int           // ジョブが終わってからログを残す日数（既定 30）
 
 	// TenantInternalURLTemplate はテナントの Headscale の内部 URL（%s に headscale_id。既定 http://haas-t-%s-headscale:8080）
 	TenantInternalURLTemplate string
@@ -58,6 +59,8 @@ type Service struct {
 	ids  *idGen
 	kick Kicker
 	log  *slog.Logger
+
+	purge jobLogPurge // ジョブのログの片付けの進み
 }
 
 type Option func(*Service)
@@ -94,6 +97,9 @@ func New(db *sql.DB, box *secretbox.Box, cfg Config, opts ...Option) *Service {
 	}
 	if cfg.TenantInternalURLTemplate == "" {
 		cfg.TenantInternalURLTemplate = DefaultTenantInternalURLTemplate
+	}
+	if cfg.JobLogRetentionDays <= 0 {
+		cfg.JobLogRetentionDays = DefaultJobLogRetentionDays
 	}
 	s := &Service{db: db, box: box, cfg: cfg, now: time.Now, ids: newIDGen(), log: slog.Default()}
 	for _, o := range opts {

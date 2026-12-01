@@ -19,7 +19,7 @@ func TestEmbeddedMigrations(t *testing.T) {
 		t.Fatal(err)
 	}
 	// HaaS は 1 から作り直した（001 にまとめ、002 から足していく）
-	if len(ms) != 2 || ms[0].version != 1 || ms[1].version != 2 {
+	if len(ms) != 4 || ms[0].version != 1 || ms[1].version != 2 || ms[2].version != 3 || ms[3].version != 4 {
 		t.Fatalf("migrations: %+v", ms)
 	}
 	stmts := splitStatements(ms[0].sql)

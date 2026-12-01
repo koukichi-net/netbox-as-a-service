@@ -34,7 +34,7 @@ func (h *HaaS) Reset() {
 	h.Mu(func() {
 		h.Instances, h.Events, h.HS = map[string]*HInstance{}, map[string][]Event{}, map[string]*Headscale{}
 		h.Unreachable, h.OperatorKeyRejected, h.lastChange = map[string]bool{}, map[string]bool{}, map[string]time.Time{}
-		h.FailNext, h.Calls = map[string]FakeError{}, nil
+		h.FailNext, h.Calls, h.Jobs = map[string]FakeError{}, nil, JobBook{}
 	})
 	h.Seed()
 }
@@ -145,4 +145,5 @@ func (h *HaaS) Seed() {
 	add(HPending, "lab-tail", "pending", struct{ id, email, name string }{"01JUSER00000000000000SUZUKI", "suzuki.r@example.jp", "鈴木 亮"}, 5*time.Hour, func(i *HInstance) {
 		i.Note = "研究室の検証用の tailnet として使います。"
 	})
+	h.Mu(func() { h.seedJobs(now) })
 }

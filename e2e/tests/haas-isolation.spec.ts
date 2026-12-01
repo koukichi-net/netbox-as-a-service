@@ -88,8 +88,15 @@ test.describe("NaaS と HaaS で同じ ID", () => {
     // NaaS の構築が終わるのを待つ
     await expect
       .poll(async () => {
-        await page.goto(`${USER_URL}/instances/${naasInst}`);
-        const s = await statusBadge(page).getAttribute("data-status");
+        // 処理中の画面は自分でも読み直すので、遷移がぶつかったら次の回でやり直す（flow-b の waitStatus と同じ）
+        let s: string | null;
+        try {
+          await page.goto(`${USER_URL}/instances/${naasInst}`);
+          s = await statusBadge(page).getAttribute("data-status", { timeout: 5_000 });
+        } catch (e) {
+          if (/interrupted by another navigation|Execution context was destroyed|Timeout/.test(String(e))) return "retry";
+          throw e;
+        }
         if (s === "failed") throw new Error("NaaS の構築に失敗しました");
         return s;
       }, { timeout: 20 * MIN, intervals: [5_000, 10_000] })

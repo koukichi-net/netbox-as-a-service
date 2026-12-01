@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -72,5 +73,21 @@ func TestSetPluginsAndMCPOmitsNilPlugins(t *testing.T) {
 	}
 	if ps, ok := bodies[1]["plugins"].([]any); !ok || len(ps) != 0 || bodies[1]["mcp_enabled"] != false {
 		t.Errorf("empty plugins: %v", bodies[1])
+	}
+}
+
+// Job と JobLogLine の項目の名前は、設計書（docs/job-log-design.md 3.2、3.4）と同じ。
+func TestJobFieldNames(t *testing.T) {
+	if got := strings.Join(jsonTags(Job{}), ","); got != "attempts,created_at,finished_at,id,instance_id,started_at,status,type" {
+		t.Errorf("Job: %s", got)
+	}
+	if got := strings.Join(jsonTags(JobLogLine{}), ","); got != "attempt,level,message,seq,source,stage,stream,ts" {
+		t.Errorf("JobLogLine: %s", got)
+	}
+	if got := JobLogPath("01J/X", -1, 500); got != "/v1/jobs/01J%2FX/logs?after=0&limit=500" {
+		t.Errorf("path: %s", got)
+	}
+	if got := InstanceJobsPath("01JI", 20); got != "/v1/instances/01JI/jobs?limit=20" {
+		t.Errorf("path: %s", got)
 	}
 }

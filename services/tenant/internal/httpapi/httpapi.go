@@ -72,6 +72,7 @@ func New(svc *service.Service, tokens Tokens, log *slog.Logger) http.Handler {
 	mux.HandleFunc("GET /v1/instances", a.auth(user, a.listInstances))
 	mux.HandleFunc("GET /v1/instances/{id}", a.auth(user, a.getInstance))
 	mux.HandleFunc("GET /v1/instances/{id}/events", a.auth(admin, a.listEvents))
+	mux.HandleFunc("GET /v1/instances/{id}/jobs", a.auth(admin, a.listJobs))
 	mux.HandleFunc("POST /v1/instances/{id}/approve", a.auth(admin, a.approve))
 	mux.HandleFunc("POST /v1/instances/{id}/reject", a.auth(admin, a.reject))
 	mux.HandleFunc("POST /v1/instances/{id}/retry", a.auth(admin, a.retry))
@@ -84,12 +85,15 @@ func New(svc *service.Service, tokens Tokens, log *slog.Logger) http.Handler {
 	mux.HandleFunc("POST /v1/jobs/{id}/complete", a.auth(jobs, a.complete))
 	mux.HandleFunc("POST /v1/jobs/{id}/fail", a.auth(jobs, a.fail))
 	mux.HandleFunc("POST /v1/jobs/{id}/release", a.auth(jobs, a.release))
+	mux.HandleFunc("POST /v1/jobs/{id}/logs", a.auth(jobs, a.appendLogs))
+	// ジョブのログを読むのは admin-portal だけ（/v1/jobs/* のうち、これだけは provisioner に通さない）
+	mux.HandleFunc("GET /v1/jobs/{id}/logs", a.auth(admin, a.jobLogs))
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "パスが見つかりません", nil)
 	})
-	// span を作らない要求：ヘルスチェック、provisioner が数秒おきに呼ぶ claim と heartbeat、どの経路にも合わない要求
+	// span を作らない要求：ヘルスチェック、provisioner が数秒おきに呼ぶ claim、heartbeat、ログの送信、どの経路にも合わない要求
 	return telemetry.HTTPHandler(mux, a.logRequests(mux), telemetry.SkipPatterns(
-		"GET /healthz", "GET /readyz", "POST /v1/jobs/claim", "POST /v1/jobs/{id}/heartbeat", "/"))
+		"GET /healthz", "GET /readyz", "POST /v1/jobs/claim", "POST /v1/jobs/{id}/heartbeat", "POST /v1/jobs/{id}/logs", "/"))
 }
 
 // ---- 共通 ----
@@ -119,9 +123,9 @@ func (a *API) logRequests(next http.Handler) http.Handler {
 		if errors.Is(r.Context().Err(), context.Canceled) {
 			status = statusClientClosed
 		}
-		// ジョブの claim は 3 秒おきに来るので、取れなかったときは debug にする
+		// ジョブの claim は 3 秒おき、ログの送信は 2 秒おきに来るので、取れなかった claim と受け付けたログは debug にする
 		level := slog.LevelInfo
-		if status == http.StatusNoContent && r.URL.Path == "/v1/jobs/claim" {
+		if status == http.StatusNoContent && (r.URL.Path == "/v1/jobs/claim" || isLogPost(r)) {
 			level = slog.LevelDebug
 		}
 		a.log.Log(context.WithoutCancel(r.Context()), level, "request", "method", r.Method, "path", r.URL.Path, "status", status,
@@ -202,7 +206,12 @@ func (a *API) respondError(w http.ResponseWriter, r *http.Request, err error) {
 
 // decode は JSON の本文を読む。本文が空なら v はそのまま（DELETE で本文を付けない呼び出しのため）。
 func decode(w http.ResponseWriter, r *http.Request, v any) bool {
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+	return decodeMax(w, r, v, 1<<20)
+}
+
+// decodeMax は decode と同じだが、本文の大きさの上限を limit バイトにする。
+func decodeMax(w http.ResponseWriter, r *http.Request, v any, limit int64) bool {
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
 	var tooLarge *http.MaxBytesError
 	switch {
 	case errors.As(err, &tooLarge):

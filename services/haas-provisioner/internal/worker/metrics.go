@@ -33,9 +33,13 @@ func jobKind(t string) string {
 	return "other"
 }
 
-// stage は構築の段階（イメージ、起動、起動を待つ、など）を、ジョブのトレースの子の span にする。
-// 返した関数を、名前付きの戻り値 err を渡して defer で呼ぶ。
+// stage は構築の段階（イメージ、起動、起動を待つ、など）を、ジョブのトレースの子の span にし、
+// 始まりと終わりをジョブのログに記録する（logStage）。返した関数を、名前付きの戻り値 err を渡して defer で呼ぶ。
 func stage(ctx context.Context, name string) (context.Context, func(*error)) {
 	ctx, span := telemetry.StartSpan(ctx, "stage "+name)
-	return ctx, func(err *error) { telemetry.End(span, *err) }
+	ctx, endLog := logStage(ctx, name)
+	return ctx, func(err *error) {
+		endLog(*err)
+		telemetry.End(span, *err)
+	}
 }

@@ -13,6 +13,7 @@
   <form method="post" action="/instances/{{$i.ID}}/retry" class="actions">
     {{template "csrf" .}}
     <button type="submit" class="btn btn-primary">再試行する</button>
+    {{with .Data.JobHistory.Failed}}<a class="btn btn-secondary" href="/jobs/{{.ID}}" data-testid="failed-job-log">失敗したジョブのログを見る</a>{{end}}
   </form>
 </section>
 {{else if eq $i.Status "pending"}}
@@ -59,6 +60,8 @@
 {{end}}
 
 {{if showsExpiry $i}}{{template "expiry-panel" dict "I" $i "CSRF" .CSRF "Admin" true}}{{end}}
+
+{{template "job-history" .Data.JobHistory}}
 
 <div class="cols">
   <section class="panel">

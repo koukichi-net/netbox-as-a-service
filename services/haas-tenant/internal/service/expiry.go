@@ -140,13 +140,21 @@ func daysLeft(remaining time.Duration) int {
 	return int((remaining + day - 1) / day)
 }
 
-// RunExpiry は interval ごとに ExpireOnce を呼ぶ。ctx が終わると戻る。
+// RunExpiry は interval ごとに ExpireOnce と、ジョブのログの片付け（PurgeJobLogs）を呼ぶ。ctx が終わると戻る。
 func (s *Service) RunExpiry(ctx context.Context, interval time.Duration) {
 	t := time.NewTicker(interval)
 	defer t.Stop()
 	for {
 		if err := s.ExpireOnce(ctx); err != nil && ctx.Err() == nil {
 			s.log.Error("有効期限の処理に失敗", "err", err)
+		}
+		// 途中で止まっても（エラー、ctx の取り消し）、それまでに消した数は残す。取り消しはエラーにしない
+		n, err := s.PurgeJobLogs(ctx)
+		if n > 0 {
+			s.log.Info("期間を過ぎたジョブのログを消しました", "jobs", n, "retention_days", s.cfg.JobLogRetentionDays)
+		}
+		if err != nil && ctx.Err() == nil {
+			s.log.Error("ジョブのログの片付けに失敗", "err", err)
 		}
 		select {
 		case <-ctx.Done():

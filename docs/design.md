@@ -122,7 +122,10 @@ pending ──承認──► approved ──claim──► provisioning ──�
   - `mcp_enabled` は、テナントの NetBox MCP サーバー（6 章「MCP サーバー」）を動かすか。`previous_mcp_enabled` は、変更したときの変更前の値（巻き戻しに使う。変更中でなければ NULL）。
     マイグレーション 006 で足した。既存の行は 0（無効）のままにし、構成を勝手に変えない（利用者がインスタンスの画面で有効にする）。新しい申請の既定は有効
   - `expires_at` は有効期限、`expiry_notice_stage` は送った期限の通知（残り日数のしきい値。0 は未通知）、`delete_reason` は削除の理由（下の instance の説明）、`last_rollback_at` は reconfigure を最後に巻き戻した時刻
-- `jobs(id, instance_id, type ENUM('provision','reconfigure','destroy'), status ENUM('queued','running','succeeded','failed'), attempts, worker_id, lease_id, locked_until, run_after, error, created_at, updated_at)`
+- `jobs(id, instance_id, type ENUM('provision','reconfigure','destroy'), status ENUM('queued','running','succeeded','failed'), attempts, runs, worker_id, lease_id, locked_until, run_after, started_at, finished_at, error, created_at, updated_at)`
+  - `started_at` は最初に取り出された（claim された）時刻、`finished_at` は succeeded か failed になった時刻（マイグレーション 007 で足した。前からあるジョブには履歴と updated_at から入れた）
+  - `attempts` は試行の回数（再試行の判定と画面の「N 回目」に使う。release で 1 戻す）。`runs` は実行の回数（claim のたびに 1 増やし、release でも戻さない。ジョブのログの `attempt` に入れる。API には出さない）。マイグレーション 008 で足し、前からあるジョブは attempts で埋めた
+- `job_logs(job_id, seq, attempt, ts, stage, stream, source, level, message)`：構築ジョブのログ（docs/job-log-design.md 2 章。主キーは job_id と seq、索引は job_id と attempt）
 - `instance_events(id, instance_id, actor_id, actor_role, type, detail JSON, created_at)`
 - 利用者や操作者の ID を入れる列（owner_id、approved_by、actor_id、worker_id）はどれも 64 文字までにそろえる
 
@@ -153,9 +156,9 @@ tenant は呼び出し元ごとに別のトークンを受け付け、トーク�
 
 | 環境変数 | 呼び出し元 | 通す経路 |
 |---|---|---|
-| `PROVISIONER_API_TOKEN` | provisioner | `/v1/jobs/*` だけ |
+| `PROVISIONER_API_TOKEN` | provisioner | `/v1/jobs/*` だけ（`GET /v1/jobs/{id}/logs` を除く） |
 | `USER_PORTAL_API_TOKEN` | user-portal | `GET /v1/plugins`、`GET /v1/netbox-ids/{netbox_id}/availability`、`POST /v1/instances`、`GET /v1/instances`（`owner_id` が必須）、`GET /v1/instances/{id}`、`PUT /v1/instances/{id}/plugins`、`POST /v1/instances/{id}/extend`、`DELETE /v1/instances/{id}` |
-| `ADMIN_PORTAL_API_TOKEN` | admin-portal | `/v1/jobs/*` 以外のすべて |
+| `ADMIN_PORTAL_API_TOKEN` | admin-portal | `/v1/jobs/*` 以外のすべてと、`GET /v1/jobs/{id}/logs` |
 
 - どのトークンにも合わなければ 401 `unauthorized`、合ったトークンにその経路が許されていなければ 403 `forbidden`
 - `USER_PORTAL_API_TOKEN` では、`actor_role` は `user` だけを受け付ける（`admin` を名乗ったら 403 `forbidden`）
@@ -172,6 +175,7 @@ tenant は呼び出し元ごとに別のトークンを受け付け、トーク�
 | GET /v1/instances?owner_id=&status=&q=&sort=&page=&per_page= | | 一覧（既定では deleted を含めない。`status=deleted` で取れる）。`sort` は `created_at_desc`（既定）か `created_at_asc`（同じ時刻は id で同じ向き） | 422（sort が不正なら fields.sort。user-portal のトークンで owner_id がない） |
 | GET /v1/instances/{id} | | `{instance}` | 404 |
 | GET /v1/instances/{id}/events?limit= | | `{items:[event]}`。新しいものから `limit` 件（既定 100、最大 500）を古い順に並べて返す | 404 |
+| GET /v1/instances/{id}/jobs?limit= | | `{items:[job_info]}`。ジョブを新しい順（created_at, id の降順）に `limit` 件（既定 50、最大 200）。admin-portal のトークンだけ | 404、422 |
 | POST /v1/instances/{id}/approve | actor_id, actor_role | 200。provision ジョブを積む | 403 forbidden、409 invalid_state、409 capacity_exceeded |
 | POST /v1/instances/{id}/reject | actor_id, actor_role, reason | 200。利用者にメール | 403 forbidden、409 invalid_state |
 | POST /v1/instances/{id}/retry | actor_id, actor_role | 200。failed のときだけ | 403 forbidden、409 invalid_state |
@@ -184,6 +188,8 @@ tenant は呼び出し元ごとに別のトークンを受け付け、トーク�
 | POST /v1/jobs/{id}/complete | worker_id, lease_id, result `{netbox_version, netbox_image}` | 204 | 409 job_not_owned、409 invalid_state |
 | POST /v1/jobs/{id}/fail | worker_id, lease_id, error, retryable, rolled_back | 204 | 409 job_not_owned、409 invalid_state |
 | POST /v1/jobs/{id}/release | worker_id, lease_id | 204。ジョブを queued に戻し、attempts を 1 戻す（provisioner の正常停止で使う） | 409 job_not_owned、409 invalid_state |
+| POST /v1/jobs/{id}/logs | worker_id, lease_id, lines[`{ts, stage, stream, source, level, message}`] | 204。ログの行を足す（下の「ジョブのログ」） | 404、409 job_not_owned、409 invalid_state、413 body_too_large、413 too_many_lines、422 |
+| GET /v1/jobs/{id}/logs?after=&limit= | | `{job:job_info, lines:[{seq, attempt, ts, stage, stream, source, level, message}], next_after, more}`。admin-portal のトークンだけ | 404、422 |
 
 操作者（actor_id と actor_role）の決まり：
 
@@ -208,6 +214,21 @@ portal や provisioner（instance_ready のメール）は、日数を自分の�
 `queue_position` は、そのインスタンスに queued（まだ取り出されていない）のジョブがあるとき、claim と同じ順（created_at, id）で並べた queued のジョブの中での順番（自分を含めて数え、先頭が 1）。
 run_after が先のジョブ（再試行の待ち）も数える。queued のジョブがなければ（running のジョブだけ、またはジョブがない）null。
 `job` は `{id, type, attempts, lease_id, instance:{…上と同じ…}}`。
+`job_info` は `{id, type, status, instance_id, created_at, started_at, finished_at, attempts}`。`started_at` は最初に取り出された時刻（再試行で取り出し直しても変えない。まだなら null）、
+`finished_at` は succeeded か failed になった時刻（それまでは null。再試行を待って queued に戻っている間も null）。
+
+ジョブのログ（docs/job-log-design.md 3 章。細部は 3.4）：
+- 書くのは provisioner（`POST /v1/jobs/{id}/logs`）。リースの判定は heartbeat と同じ。1 回に 200 行、本文 256KiB まで（超えたら 413）。
+  `stream` は `step` か `container`、`level` は `info`・`warn`・`error`（空は `info`。container の行は `info` にする）、`ts` は RFC 3339（空ならサーバーの時刻）。それ以外は 422
+- tenant はジョブの行ロックを取って `seq`（1 から。実行をまたいで通し）を振り、何回目の実行か（`jobs.runs`）を `attempt` に入れる。制御文字と ANSI のエスケープを除き、`stage` 32・`source` 64・`message` 2000 バイトで切る。
+  1 回の実行（job_id と attempt の組）につき 5000 行まで。実行ごとに、最初に超えたときだけ上限の知らせの行（その実行の 5001 行目、`level=warn`）を足し、その実行ではそれ以降は何も足さずに 204。
+  release で中断して取り直したときは、attempts は 1 戻るが runs は増えるので、再開後の行は新しい実行として別の 5000 行の枠に入る
+- 読むのは admin-portal（`GET /v1/jobs/{id}/logs`）。`seq` が `after`（既定 0）より大きい行を `limit`（既定 500、最大 1000）行まで、`seq` の昇順で返す。
+  `message` の合計が 1MiB を超える手前でも打ち切る（最低 1 行）。`ts` は RFC 3339（UTC、ミリ秒まで）、`attempt` は行が何回目の実行のものか。
+  `next_after` は返した最後の行の `seq`（行が無ければ `after`）、`more` はまだ後ろに行があるか。JSON の `<` `>` `&` は置き換えずに出す
+- 片付け：`EXPIRY_CHECK_INTERVAL` ごとに、終わってから（`finished_at` から）`JOB_LOG_RETENTION_DAYS`（既定 30）日を過ぎたジョブのログを消す。インスタンスを消しても、期間内は残す。
+  前の回に消し終えた時刻を下限にして `finished_at` の索引で 100 件ずつ引き、1 回の DELETE は 1000 行まで
+- provisioner が 2 秒ごと（50 行たまればその前）に呼ぶので、`POST /v1/jobs/{id}/logs` には span を作らず、受け付けた（204）ときのアクセスログは debug にする
 
 ジョブの扱い：
 - claim は `queued` で `run_after` を過ぎたもの、または `running` で `locked_until` を過ぎたもの（取り直し）を、作った順（created_at, id）に 1 件、排他的に取る。ジョブの種類による優先はない。ロックは 2 分で、heartbeat のたびに延ばす
@@ -219,7 +240,7 @@ run_after が先のジョブ（再試行の待ち）も数える。queued のジ
   - reconfigure で `rolled_back` が真なら、再試行はしない。plugins を `previous_plugins` に、`mcp_enabled` を `previous_mcp_enabled` に戻し、instance を running に戻して、`last_error` と履歴（`reconfigure_rolled_back`。detail に restored_mcp_enabled・failed_mcp_enabled も入れる）を残す
   - それ以外で `retryable` が真かつ attempts が 3 未満なら、queued に戻し、`run_after` を `now + backoff(attempts)`（1 回目の失敗のあと 30 秒、2 回目のあと 2 分、それ以降 5 分）にする
   - それ以外はジョブと instance を failed にして `last_error` と `last_failed_job_id` を残す
-- release：ジョブを queued に戻し（worker_id、lease_id、locked_until を消す）、attempts を 1 戻す。instance の状態は変えない
+- release：ジョブを queued に戻し（worker_id、lease_id、locked_until を消す）、attempts を 1 戻す（runs は戻さない）。instance の状態は変えない
 - 所有者の確認は portal も行う（`owner_id` が自分のものだけを操作させる）。tenant も上の「操作者の決まり」で検査する
 
 notifier への依頼：
@@ -254,7 +275,7 @@ notifier への依頼：
 
 `DB_DSN`、`PROVISIONER_API_TOKEN`、`USER_PORTAL_API_TOKEN`、`ADMIN_PORTAL_API_TOKEN`、`INTERNAL_API_TOKEN`（notifier を呼ぶときに使う）、`NOTIFIER_URL`、`BASE_DOMAIN`、`PUBLIC_SCHEME`（http か https）、`PUBLIC_PORT`（省略可。開発時の 8080 など）、
 `PLUGIN_CATALOG_FILE`、`MAX_INSTANCES_PER_USER`、`MAX_TOTAL_INSTANCES`（既定 0 = 無制限）、`MAX_RUNNING_JOBS`（既定 1。1 以上）、`INSTANCE_TTL_DAYS`（既定 60）、`EXTEND_DAYS`（既定 30）、`EXTEND_WINDOW_DAYS`（既定 10。INSTANCE_TTL_DAYS より小さく）、
-`EXPIRY_CHECK_INTERVAL`（既定 5m）、`USER_PORTAL_URL`（省略可。期限の通知メールに載せる）、`ADMIN_NOTIFY_EMAIL`（省略可）、`ADMIN_PORTAL_URL`
+`EXPIRY_CHECK_INTERVAL`（既定 5m）、`JOB_LOG_RETENTION_DAYS`（既定 30。1 以上）、`USER_PORTAL_URL`（省略可。期限の通知メールに載せる）、`ADMIN_NOTIFY_EMAIL`（省略可）、`ADMIN_PORTAL_URL`
 
 ## 6. provisioner
 

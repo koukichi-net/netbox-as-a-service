@@ -46,6 +46,7 @@ func TestLoad(t *testing.T) {
 		"EXTEND_DAYS":                  "15",
 		"EXTEND_WINDOW_DAYS":           "7",
 		"EXPIRY_CHECK_INTERVAL":        "1m",
+		"JOB_LOG_RETENTION_DAYS":       "7",
 		"USER_PORTAL_URL":              "https://haas.example.com/",
 		"BASE_DOMAIN":                  "Haas.Example.com.",
 		"NOTIFIER_URL":                 "http://notifier:8080/",
@@ -69,7 +70,7 @@ func TestLoad(t *testing.T) {
 		c.InstanceTTLDays != 90 || c.ExtendDays != 15 || c.ExtendWindowDays != 7 || c.ExpiryCheckInterval != time.Minute ||
 		c.UserPortalURL != "https://haas.example.com" || len(c.DataKey) != 32 || c.DataKey[31] != 0x1f ||
 		c.TenantInternalURLTemplate != "http://hs-%s:8080" || len(c.TrustedProxies) != 1 || c.TrustedProxies[0] != "198.18.21.2/32" ||
-		!c.AllowHTTPIssuer || c.SettingsMinInterval != 0 {
+		!c.AllowHTTPIssuer || c.SettingsMinInterval != 0 || c.JobLogRetentionDays != 7 {
 		t.Errorf("設定が違う: %+v", c)
 	}
 	if w := c.SharedTokens(); len(w) != 0 {
@@ -83,7 +84,7 @@ func TestLoad(t *testing.T) {
 	if err != nil || c.PublicScheme != "https" || c.MaxInstancesPerUser != 3 || c.MaxTotalInstances != 50 || c.MaxRunningJobs != 1 || c.ListenAddr != ":8080" ||
 		c.InstanceTTLDays != 60 || c.ExtendDays != 30 || c.ExtendWindowDays != 10 || c.ExpiryCheckInterval != 5*time.Minute || c.UserPortalURL != "" ||
 		c.TenantInternalURLTemplate != "http://haas-t-%s-headscale:8080" || c.TrustedProxies[0] != "198.18.20.2/32" || c.AllowHTTPIssuer ||
-		c.SettingsMinInterval != 30*time.Second {
+		c.SettingsMinInterval != 30*time.Second || c.JobLogRetentionDays != 30 {
 		t.Errorf("既定値が違う: %+v %v", c, err)
 	}
 	if w := c.SharedTokens(); len(w) != 1 || w[0] != "ADMIN_PORTAL_API_TOKEN=CONTROL_API_TOKEN" {
@@ -102,6 +103,7 @@ func TestLoad(t *testing.T) {
 		"EXTEND_DAYS が 0":                           base(map[string]string{"EXTEND_DAYS": "0"}),
 		"EXTEND_WINDOW_DAYS が TTL 以上":               base(map[string]string{"EXTEND_WINDOW_DAYS": "60"}),
 		"EXPIRY_CHECK_INTERVAL が不正":                 base(map[string]string{"EXPIRY_CHECK_INTERVAL": "soon"}),
+		"JOB_LOG_RETENTION_DAYS が 0":                base(map[string]string{"JOB_LOG_RETENTION_DAYS": "0"}),
 		"DATA_KEY_FILE がない":                         base(map[string]string{"DATA_KEY_FILE": "-"}),
 		"DATA_KEY_FILE が読めない":                       base(map[string]string{"DATA_KEY_FILE": "/nope"}),
 		"DATA_KEY_FILE が短い":                         base(map[string]string{"DATA_KEY_FILE": "/run/secrets/short"}),

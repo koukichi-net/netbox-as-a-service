@@ -165,8 +165,10 @@ func (s *Service) ClaimJob(ctx context.Context, worker string) (*Job, error) {
 				return err
 			}
 			lease := newLeaseID()
-			if _, err := tx.ExecContext(ctx, `UPDATE jobs SET status = 'running', worker_id = ?, lease_id = ?, attempts = attempts + 1,
-				locked_until = ?, updated_at = ? WHERE id = ?`, worker, lease, now.Add(s.cfg.LockDuration), now, j.ID); err != nil {
+			// started_at は最初に取り出した時刻（取り出し直しでは変えない）。runs は実行の回数（release でも戻さない）
+			if _, err := tx.ExecContext(ctx, `UPDATE jobs SET status = 'running', worker_id = ?, lease_id = ?, attempts = attempts + 1, runs = runs + 1,
+				locked_until = ?, started_at = COALESCE(started_at, ?), updated_at = ? WHERE id = ?`,
+				worker, lease, now.Add(s.cfg.LockDuration), now, now, j.ID); err != nil {
 				return err
 			}
 			if in, err = s.getInstance(ctx, tx, j.instanceID, false); err != nil {
@@ -186,8 +188,8 @@ func (s *Service) ClaimJob(ctx context.Context, worker string) (*Job, error) {
 
 // failJobRow はジョブを failed にする。lease_id は残す（同じ持ち主の送り直しには invalid_state を返すため）。
 func (s *Service) failJobRow(ctx context.Context, tx *sql.Tx, jobID, msg string, now time.Time) error {
-	_, err := tx.ExecContext(ctx, `UPDATE jobs SET status = 'failed', locked_until = NULL, error = ?, updated_at = ?
-		WHERE id = ?`, msg, now, jobID)
+	_, err := tx.ExecContext(ctx, `UPDATE jobs SET status = 'failed', locked_until = NULL, error = ?, finished_at = ?, updated_at = ?
+		WHERE id = ?`, msg, now, now, jobID)
 	return err
 }
 
@@ -272,8 +274,8 @@ func (s *Service) CompleteJob(ctx context.Context, jobID string, rep JobReport, 
 		}
 		now := s.Now()
 		// 成功済みの送り直しを見分けられるよう、lease_id は残す
-		if _, err := tx.ExecContext(ctx, `UPDATE jobs SET status = 'succeeded', locked_until = NULL, error = NULL, updated_at = ?
-			WHERE id = ?`, now, j.id); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE jobs SET status = 'succeeded', locked_until = NULL, error = NULL, finished_at = ?, updated_at = ?
+			WHERE id = ?`, now, now, j.id); err != nil {
 			return err
 		}
 		in, err := s.getInstance(ctx, tx, j.instanceID, true)

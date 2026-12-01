@@ -14,6 +14,7 @@ import (
 
 	"github.com/koukichi-net/netbox-as-a-service/services/haas-provisioner/internal/clients"
 	"github.com/koukichi-net/netbox-as-a-service/services/haas-provisioner/internal/dockercli"
+	"github.com/koukichi-net/netbox-as-a-service/services/haas-provisioner/internal/joblog"
 	"github.com/koukichi-net/netbox-as-a-service/services/haas-provisioner/internal/stack"
 	"github.com/koukichi-net/netbox-as-a-service/services/haas-provisioner/internal/telemetry"
 )
@@ -36,12 +37,27 @@ type task struct {
 	id  string
 	log *slog.Logger
 
-	image   *stack.ImageRecord
-	subnet  string
-	secrets []string // エラー文から伏せ字にする値（OIDC のクライアントシークレット、API キー）
+	image     *stack.ImageRecord
+	subnet    string
+	secrets   []string         // エラー文から伏せ字にする値（OIDC のクライアントシークレット、API キー）
+	rec       *joblog.Recorder // ジョブのログ（nil なら記録しない）
+	logsSince time.Time        // compose up を始めた時刻（コンテナのログを、これより後から追う）
 }
 
 func (t *task) redact(s string) string { return newRedactor(t.secrets...)(s) }
+
+// addSecrets は、エラー文とジョブのログで伏せる運営側の値（API キー）を足す。
+func (t *task) addSecrets(values ...string) {
+	t.secrets = append(t.secrets, values...)
+	t.rec.AddSecrets(values...)
+}
+
+// addUserSecrets は、エラー文とジョブのログで伏せる利用者の値（OIDC のクライアントシークレットなど）を足す。
+// ジョブのログでは、外から来た行にだけ掛ける（joblog.Recorder.AddUserSecrets）。
+func (t *task) addUserSecrets(values ...string) {
+	t.secrets = append(t.secrets, values...)
+	t.rec.AddUserSecrets(values...)
+}
 
 func (t *task) compose(file string) dockercli.Compose {
 	return dockercli.Compose{R: t.w.Docker, Project: stack.ProjectName(t.id), File: file}
@@ -53,7 +69,7 @@ func (t *task) userConfig() (map[string]any, error) {
 	if err != nil {
 		return nil, permanent("%v", err)
 	}
-	t.secrets = append(t.secrets, stack.SecretValues(user)...)
+	t.addUserSecrets(stack.SecretValues(user)...)
 	return user, nil
 }
 
@@ -230,9 +246,11 @@ func (t *task) rollback(ctx context.Context, prev []byte, cause error) (err erro
 	ctx, end := stage(ctx, "rollback")
 	defer end(&err)
 	if ctx.Err() != nil {
+		joblog.Warn(ctx, "ジョブが止められたので、前の設定には戻さない")
 		return cause
 	}
 	t.log.Warn("reconfigure failed; rolling back to the previous config", "error", t.redact(cause.Error()))
+	joblog.Warn(ctx, "reconfigure が失敗したので、前の config.yaml に戻す")
 	_, err = t.up(ctx, prev)
 	if err == nil {
 		err = t.route(ctx)
@@ -241,6 +259,7 @@ func (t *task) rollback(ctx context.Context, prev []byte, cause error) (err erro
 		return errors.Join(cause, fmt.Errorf("rollback to the previous config also failed: %w", err))
 	}
 	t.log.Info("rolled back to the previous config")
+	joblog.Info(ctx, "前の設定に戻した")
 	return rolledBackError{fmt.Errorf("%w (rolled back to the previous configuration)", cause)}
 }
 
@@ -254,11 +273,14 @@ func (t *task) destroy(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	dctx, cancel := context.WithTimeout(ctx, downTimeout)
-	downErr := t.compose(file).Down(dctx)
+	// ジョブのログでは、コンテナを消すところを段階 down として記録する（span は作らない）
+	logCtx, endLog := logStage(ctx, "down")
+	dctx, cancel := context.WithTimeout(logCtx, downTimeout)
+	downErr := t.compose(file).Down(composeOutput(dctx))
 	cancel()
 	if downErr != nil {
 		t.log.Warn("compose down failed; removing leftovers by label", "error", t.redact(downErr.Error()))
+		joblog.Warn(logCtx, "docker compose down が失敗したので、ラベルで残りを消す")
 	}
 	lctx, cancel := context.WithTimeout(ctx, downTimeout)
 	defer cancel()
@@ -266,8 +288,11 @@ func (t *task) destroy(ctx context.Context) error {
 		dockercli.RemoveLeftovers(lctx, t.w.Docker, stack.ProjectName(t.id)),
 		dockercli.RemoveByLabel(lctx, t.w.Docker, stack.TenantLabel+"="+t.id),
 	); err != nil {
-		return errors.Join(downErr, fmt.Errorf("remove leftovers: %w", err))
+		err = errors.Join(downErr, fmt.Errorf("remove leftovers: %w", err))
+		endLog(err)
+		return err
 	}
+	endLog(nil)
 	// 網のアドレス、イメージ、API キーの記録もここで消える（解放）
 	if err := t.w.Store.Remove(t.id); err != nil {
 		return fmt.Errorf("remove state: %w", err)
@@ -341,8 +366,9 @@ func (t *task) inspectOrPull(ctx context.Context, ref string) (*dockercli.ImageI
 		return nil, fmt.Errorf("inspect headscale image: %w", err)
 	}
 	t.log.Info("headscale image not present; pulling", "image", ref)
+	joblog.Info(ctx, "headscale のイメージが手元に無いので取得する（"+ref+"）")
 	pctx, cancel := context.WithTimeout(ctx, pullTimeout)
-	err = dockercli.PullImage(pctx, t.w.Docker, ref)
+	err = dockercli.PullImage(composeOutput(pctx), t.w.Docker, ref)
 	cancel()
 	if err != nil {
 		return nil, fmt.Errorf("pull headscale image: %w", err)
@@ -409,8 +435,10 @@ func (t *task) up(ctx context.Context, configBody []byte) (_ dockercli.Compose, 
 
 	baseline := t.restartCounts(ctx, c)
 	t.log.Info("compose up", "image", t.image.Display(), "config_sha256", hash[:12])
+	joblog.Info(ctx, fmt.Sprintf("docker compose up（イメージ %s、config_sha256 %s）", t.image.Display(), hash[:12]))
+	t.logsSince = time.Now()
 	uctx, cancel := context.WithTimeout(ctx, upTimeout)
-	err = c.Up(uctx)
+	err = c.Up(composeOutput(uctx))
 	cancel()
 	if err != nil {
 		return c, t.withLogs(ctx, c, fmt.Errorf("compose up: %w", err))
@@ -431,11 +459,20 @@ func (t *task) withLogs(ctx context.Context, c dockercli.Compose, err error) err
 	}
 	lctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), logsTimeout)
 	defer cancel()
-	logs := strings.TrimSpace(c.Logs(lctx, stack.HeadscaleService, 20))
-	if logs == "" {
+	// ログはこのジョブで作ったか起動し直したコンテナの、up を始めてからのものだけ（普段のログを残さない）
+	if !startedSince(lctx, c, stack.HeadscaleService, t.logsSince) {
+		joblog.Info(ctx, stack.HeadscaleService+" のコンテナはこのジョブで作り直しも起動し直しもしていないので、ログの末尾は付けない")
 		return err
 	}
-	return fmt.Errorf("%w\n--- %s logs ---\n%s", err, stack.HeadscaleService, logs)
+	raw := strings.TrimSpace(c.Logs(lctx, stack.HeadscaleService, 20, t.logsSince))
+	if raw == "" {
+		return err
+	}
+	// エラー文には時刻を付けない（これまでの見た目）。ジョブのログには docker の時刻で記録する
+	logs, lines := splitTailLogs(raw, c.Project, stack.HeadscaleService, false)
+	block := fmt.Sprintf("\n--- %s logs ---\n%s", stack.HeadscaleService, logs)
+	recordAttachedLogs(ctx, stack.HeadscaleService, lines, block)
+	return fmt.Errorf("%w%s", err, block)
 }
 
 // restartCounts は今あるコンテナの再起動の回数を読む（up のあとで増えたかを見るため）。
@@ -472,6 +509,9 @@ func containerIDs(states []dockercli.ServiceState) []string {
 func (t *task) waitHealthy(ctx context.Context, c dockercli.Compose, baseline map[string]int, hash string) (err error) {
 	ctx, end := stage(ctx, "wait_healthy")
 	defer end(&err)
+	// 待つ間、このジョブで作ったか起動し直したコンテナのログを追って記録する（段階が終わったら必ず止める）
+	follower := startLogFollower(ctx, c, t.logsSince)
+	defer follower.stop()
 	interval := 2 * time.Second
 	if t.w.pollInterval > 0 {
 		interval = t.w.pollInterval
@@ -488,6 +528,7 @@ func (t *task) waitHealthy(ctx context.Context, c dockercli.Compose, baseline ma
 		}
 		cancel()
 		if err == nil {
+			follower.update(states, inspected)
 			status, done, ferr := evaluateHealth(states, inspected, baseline, hash)
 			if ferr != nil {
 				return ferr
@@ -565,7 +606,8 @@ func (t *task) ensureAPIKey(ctx context.Context, c dockercli.Compose) (_ *stack.
 	rec, err := t.w.Store.LoadAPIKey(t.id)
 	switch {
 	case err == nil:
-		t.secrets = append(t.secrets, rec.Key)
+		t.addSecrets(rec.Key)
+		t.rec.AddSecrets(apiKeySecrets(rec.Key)...)
 		ok, err := t.apiKeyValid(ctx, c, rec)
 		if err != nil {
 			return nil, err
@@ -597,7 +639,8 @@ func (t *task) ensureAPIKey(ctx context.Context, c dockercli.Compose) (_ *stack.
 		// 出力にキーが含まれているかもしれないので、中身は出さない
 		return nil, fmt.Errorf("create api key: unexpected output (%d bytes)", len(out))
 	}
-	t.secrets = append(t.secrets, key)
+	t.addSecrets(key)
+	t.rec.AddSecrets(apiKeySecrets(key)...)
 	rec = &stack.APIKeyRecord{Key: key, Prefix: m[1], CreatedAt: now, ExpiresAt: now.Add(apiKeyLifetime), StalePrefixes: stale}
 	if err := t.w.Store.SaveAPIKey(t.id, rec); err != nil {
 		return nil, fmt.Errorf("save api key: %w", err)

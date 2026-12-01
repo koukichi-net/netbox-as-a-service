@@ -821,6 +821,80 @@ textarea.code-input { font-size: 13px; line-height: 1.6; tab-size: 2; }
 .product-switch a:focus-visible { outline-color: #9cc0f7; }
 .product-switch .count { padding: 4px 6px; }
 
+/* ---------- 構築ジョブ（管理者ポータル） ---------- */
+/* ジョブの履歴とログの画面。ログは等幅で 1 行に「時刻、段階、出どころ、本文」。5000 行でも重くならないよう、
+   画面の外の行は描かない（content-visibility）。段階の区切り、警告、エラーは文字の印（.log-tag）でも見分ける */
+
+/* 詳細に出す、動いているか順番を待っているジョブ */
+.job-live {
+  display: flex; align-items: center; gap: 12px;
+  padding: 12px 16px; margin-bottom: 16px;
+  background: var(--sunken); border: 1px solid var(--line-strong); border-radius: 10px;
+}
+.job-live:last-child { margin-bottom: 0; }
+.job-live-main { flex: 1; min-width: 0; }
+.job-live-title { font-size: 14px; font-weight: 500; line-height: 1.5; }
+.job-live-meta { font-size: 12px; color: var(--text-3); }
+.job-live .btn { flex: none; }
+.table-flat { box-shadow: none; }
+
+/* ログの画面の上のジョブの項目 */
+.job-meta { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px 24px; }
+.job-meta-wide { grid-column: span 2; }
+.job-meta dt { font-size: 12px; color: var(--text-3); line-height: 1.5; }
+.job-meta dd { font-size: 14px; margin-top: 2px; min-width: 0; }
+.job-meta dd.mono { font-size: 13px; }
+
+/* ログ */
+.joblog .panel-head { margin-bottom: 12px; }
+.joblog-count { font-size: 13px; font-weight: 400; color: var(--text-3); margin-left: 8px; }
+.joblog-toggle { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text-2); cursor: pointer; }
+.joblog-box {
+  height: min(70vh, 720px); overflow: auto; overscroll-behavior: contain; overflow-anchor: none; padding: 8px 0;
+  background: var(--sunken); border: 1px solid var(--line); border-radius: 8px;
+}
+.joblog-box:focus-visible { outline-offset: 0; border-radius: 8px; }
+.log { font-family: var(--mono); font-size: 12.5px; line-height: 20px; font-variant-numeric: tabular-nums; letter-spacing: 0; }
+.log-line {
+  display: grid; grid-template-columns: 64px 104px 96px minmax(0, 1fr); gap: 0 12px; padding: 0 16px;
+  content-visibility: auto; contain-intrinsic-size: auto 20px;
+}
+.log-time, .log-src { color: var(--text-3); }
+.log-stage { color: var(--text-2); }
+.log-stage, .log-src { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.log-msg { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.log-tag {
+  display: inline-block; margin-right: 8px; padding: 0 4px; vertical-align: 1px;
+  font-family: var(--sans); font-size: 11px; font-weight: 500; line-height: 16px; color: var(--text-2);
+  border: 1px solid var(--line-strong); border-radius: 4px;
+}
+.log-line.is-start { margin-top: 8px; padding-top: 4px; border-top: 1px solid var(--line); }
+.log-line.is-start:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
+.log-line.is-start .log-msg, .log-line.is-end .log-msg { font-weight: 500; }
+.log-line.is-warn { background: var(--wait-tint); }
+.log-line.is-warn .log-tag { color: var(--wait-ink); border-color: var(--wait-line); }
+.log-line.is-error { background: var(--bad-tint); }
+.log-line.is-error .log-msg { color: var(--bad-ink); }
+.log-line.is-error .log-tag { color: var(--bad-ink); border-color: var(--bad-line); }
+/* テナントのコンテナのログ（stream=container）は、本文の左に縦の線を引いて provisioner の行と見分ける */
+.log-line.is-container .log-msg { padding-left: 10px; box-shadow: inset 2px 0 0 var(--line-strong); }
+/* 試行の区切り（試行の回数が変わる行の前） */
+.log-attempt {
+  display: flex; align-items: center; gap: 12px; margin: 12px 0 4px; padding: 0 16px;
+  font-size: 12px; font-weight: 500; line-height: 20px; color: var(--text-2);
+}
+.log-attempt::after { content: ""; flex: 1; border-top: 1px dashed var(--line-strong); }
+.log-attempt:first-child { margin-top: 4px; }
+.log-attempt + .log-line.is-start { margin-top: 0; padding-top: 0; border-top: 0; }
+/* 「コンテナのログを表示する」を外したら、コンテナの行を隠す（JS が無くても効く） */
+.joblog:has(#show-container:not(:checked)) .log-line.is-container { display: none; }
+.log-empty { padding: 32px 16px; text-align: center; font-size: 14px; color: var(--text-3); }
+.joblog-foot { display: flex; align-items: center; flex-wrap: wrap; gap: 0 12px; }
+.joblog-foot .poll-note, .joblog-foot .hint { margin-top: 12px; }
+.joblog-jump { margin: 12px 0 0 auto; }
+/* .btn や .poll-note の display より、hidden を優先する（JS が出し入れする） */
+.joblog [hidden] { display: none; }
+
 /* ---------- 画面幅ごとの調整 ---------- */
 
 @media (max-width: 960px) {
@@ -923,4 +997,24 @@ textarea.code-input { font-size: 13px; line-height: 1.6; tab-size: 2; }
   .secret { flex-direction: column; align-items: stretch; }
   .secret .btn { align-self: flex-start; }
   .sub-head { font-size: 18px; }
+
+  .job-live { flex-wrap: wrap; }
+  .job-live .btn { width: 100%; }
+  .table-stack td.cell-action { display: block; text-align: left; }
+  .table-stack td.cell-action::before { content: none; }
+  .job-meta { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 16px; }
+  .job-meta-wide, .job-meta-id { grid-column: 1 / -1; }
+  .joblog-box { height: 70vh; }
+  /* 狭い画面では 1 行を 2 段にする（上に時刻、段階、出どころ、下に本文） */
+  .log-line {
+    grid-template-columns: max-content max-content minmax(0, 1fr); grid-template-areas: "time stage src" "msg msg msg";
+    gap: 0 8px; padding: 4px 12px; contain-intrinsic-size: auto 40px;
+  }
+  .log-time { grid-area: time; }
+  .log-stage { grid-area: stage; }
+  .log-src { grid-area: src; }
+  .log-msg { grid-area: msg; }
+  .log-time, .log-stage, .log-src { font-size: 11px; line-height: 16px; }
+  .log-line.is-start { margin-top: 4px; }
+  .log-attempt { padding: 0 12px; }
 }

@@ -116,6 +116,20 @@ func TestTokenRoutes(t *testing.T) {
 		{"POST", "/v1/instances/x/extend", "ptok", `{"actor_id":"u1"}`, 403, "forbidden"},
 		{"POST", "/v1/instances/x/extend", "utok", `{"actor_id":"u1"}`, 403, "forbidden"},
 		{"POST", "/v1/instances/x/extend", "utok", `{"actor_id":"u1","actor_role":"admin"}`, 403, "forbidden"},
+		// ジョブのログ：書くのは provisioner だけ、読むのは admin-portal だけ
+		{"POST", "/v1/jobs/x/logs", "utok", `{}`, 403, "forbidden"},
+		{"POST", "/v1/jobs/x/logs", "atok", `{}`, 403, "forbidden"},
+		{"POST", "/v1/jobs/x/logs", "ptok", `{"worker_id":"w","lines":[]}`, 422, "validation_failed"}, // lease_id がない
+		{"POST", "/v1/jobs/x/logs", "ptok", `{"worker_id":"w","lease_id":"l","lines":[{"stream":"stdout"}]}`, 422, "validation_failed"},
+		{"GET", "/v1/jobs/x/logs", "utok", "", 403, "forbidden"},
+		{"GET", "/v1/jobs/x/logs", "ptok", "", 403, "forbidden"},
+		{"GET", "/v1/jobs/x/logs?after=-1", "atok", "", 422, "validation_failed"},
+		{"GET", "/v1/jobs/x/logs?after=x", "atok", "", 422, "validation_failed"},
+		{"GET", "/v1/jobs/x/logs?limit=0", "atok", "", 422, "validation_failed"},
+		{"GET", "/v1/jobs/x/logs?limit=1001", "atok", "", 422, "validation_failed"},
+		{"GET", "/v1/instances/x/jobs", "utok", "", 403, "forbidden"},
+		{"GET", "/v1/instances/x/jobs", "ptok", "", 403, "forbidden"},
+		{"GET", "/v1/instances/x/jobs?limit=201", "atok", "", 422, "validation_failed"},
 	}
 	for _, c := range cases {
 		rec, out := doBody(h, c.method, c.path, "Bearer "+c.tok, c.body)
@@ -153,6 +167,21 @@ func TestDecodeErrors(t *testing.T) {
 	}
 	if rec, out := doBody(h, "POST", "/v1/instances", "Bearer atok", `{"x":`); rec.Code != 400 || code(out) != "invalid_json" {
 		t.Errorf("壊れた JSON: %d %v", rec.Code, out)
+	}
+}
+
+// ログの送信の大きさの上限（256KiB、200 行）。DB に届く前に 413 を返す
+func TestLogPostLimits(t *testing.T) {
+	h := newTestHandler(t, testTokens)
+	line := `{"stage":"up","stream":"step","message":"m"}`
+	lines := strings.TrimSuffix(strings.Repeat(line+",", 201), ",")
+	body := `{"worker_id":"w","lease_id":"l","lines":[` + lines + `]}`
+	if rec, out := doBody(h, "POST", "/v1/jobs/x/logs", "Bearer ptok", body); rec.Code != 413 || code(out) != "too_many_lines" {
+		t.Errorf("201 行: %d %v", rec.Code, out)
+	}
+	big := `{"worker_id":"w","lease_id":"l","lines":[{"stream":"step","message":"` + strings.Repeat("a", 256<<10) + `"}]}`
+	if rec, out := doBody(h, "POST", "/v1/jobs/x/logs", "Bearer ptok", big); rec.Code != 413 || code(out) != "body_too_large" {
+		t.Errorf("256KiB を超える本文: %d %v", rec.Code, out)
 	}
 }
 

@@ -7,7 +7,11 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
+
+	"github.com/koukichi-net/netbox-as-a-service/services/provisioner/internal/joblog"
 )
 
 func TestClaimShapes(t *testing.T) {
@@ -122,5 +126,44 @@ func TestFailAndNotifyBodies(t *testing.T) {
 	}
 	if got["_path"] != "/v1/messages" || got["template"] != "instance_ready" || got["idempotency_key"] != "k" {
 		t.Errorf("notify body = %v", got)
+	}
+}
+
+// AppendLogs は docs/job-log-design.md 3.1 の形で送り、409 を ErrLockLost にする。
+func TestAppendLogs(t *testing.T) {
+	status := http.StatusNoContent
+	var raw string
+	var got map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/jobs/j%2F1/logs" && r.URL.RawPath != "/v1/jobs/j%2F1/logs" {
+			http.Error(w, "bad path "+r.URL.Path, 400)
+			return
+		}
+		b, _ := io.ReadAll(r.Body)
+		raw = string(b)
+		json.Unmarshal(b, &got)
+		w.WriteHeader(status)
+	}))
+	defer srv.Close()
+	tc := NewTenant(srv.URL, "tok")
+	l := Lease{JobID: "j/1", WorkerID: "w1", LeaseID: "L1"}
+	ts := time.Date(2026, 12, 1, 1, 2, 3, 456_000_000, time.UTC)
+	lines := []joblog.Line{{TS: ts, Stage: "up", Stream: "step", Source: "compose", Level: "info", Message: "Container x Started"}}
+	if err := tc.AppendLogs(context.Background(), l, lines); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := json.Marshal(got)
+	want := `{"lease_id":"L1","lines":[{"level":"info","message":"Container x Started","source":"compose","stage":"up","stream":"step","ts":"2026-12-01T01:02:03.456Z"}],"worker_id":"w1"}`
+	if string(b) != want {
+		t.Errorf("body = %s", b)
+	}
+	// < > & はエスケープしない（tenant は送られた JSON の大きさで上限を数える）
+	html := []joblog.Line{{TS: ts, Stage: "wait_healthy", Stream: "container", Source: "netbox", Level: "info", Message: "<b>&amp;</b>"}}
+	if err := tc.AppendLogs(context.Background(), l, html); err != nil || !strings.Contains(raw, `"message":"<b>&amp;</b>"`) {
+		t.Errorf("body = %s (%v)", raw, err)
+	}
+	status = http.StatusConflict
+	if err := tc.AppendLogs(context.Background(), l, lines); !errors.Is(err, ErrLockLost) {
+		t.Errorf("409: %v", err)
 	}
 }

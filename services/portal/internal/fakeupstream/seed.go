@@ -160,6 +160,8 @@ func (f *Fake) Seed() {
 	})
 	add("01JINST00000000000IXLABXYZ", "ix-lab", "pending", yamamoto, 40*time.Minute, []string{"netbox_bgp"}, nil)
 
+	f.Mu(func() { f.seedJobs(now) })
+
 	sent := func(d time.Duration) *time.Time { t := ago(d); return &t }
 	next := now.Add(7 * time.Minute)
 	f.Messages = []Message{

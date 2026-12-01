@@ -104,6 +104,8 @@ func (a *App) haasRoutes(rt *web.Router) {
 	rt.Handle("POST /haas/instances/{id}/repair", a.haasRepair)
 	rt.Handle("GET /haas/jobs", a.haasJobs)
 	rt.Handle("GET /haas/jobs/status", a.haasJobsStatus)
+	rt.Handle("GET /haas/jobs/{id}", a.haasJob)
+	rt.Handle("GET /haas/jobs/{id}/logs/status", a.haasJobLogStatus)
 }
 
 // --- 承認待ち ---
@@ -220,7 +222,8 @@ func (a *App) renderHaaSInstance(w http.ResponseWriter, r *http.Request, status 
 	p.Data = map[string]any{
 		"Instance": inst, "I": inst.Instance, "CanDelete": canDelete, "RolledBack": web.RolledBack(inst.Instance), "Base": "/haas",
 		"Events": events, "Full": st.Capacity.Max > 0 && st.Capacity.Used >= st.Capacity.Max, "Queue": st.Queue,
-		"Summary": a.haasSummary(r, inst),
+		"Summary":    a.haasSummary(r, inst),
+		"JobHistory": a.jobHistory(r, a.HaaS.Tenant, inst.Instance, "/haas/jobs/"),
 	}
 	if web.IsBusy(inst.Status) {
 		p.PollURL = "/haas/instances/" + inst.ID + "/status"
@@ -356,7 +359,7 @@ func (a *App) haasJobs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p, st := a.haasPage(w, r, "順番待ち（Headscale）", "haas-jobs")
-	p.Data = map[string]any{"Items": items, "Queue": st.Queue, "Total": len(items)}
+	p.Data = map[string]any{"Items": items, "Queue": st.Queue, "Total": len(items), "Latest": a.latestJobs(r, a.HaaS.Tenant, haasapi.Commons(items))}
 	if len(items) > 0 {
 		p.PollURL, p.PollSig = "/haas/jobs/status", web.PollSig(haasapi.Commons(items))
 	}
