@@ -602,15 +602,22 @@ deploy/otel/measure.sh estimate <1 の 10 分のバイト> <2 のバイト> <1 �
 - 急ぐとき（設定を変えずに、外への送信だけをすぐ止める）：`docker stop naas-otel-collector-1`。サービスはそのまま動く（送信の失敗は警告としてログに出る）。`OTEL_ENABLED=true` のままだと、次の `make prod-up` でまた起動する
 - キーを使えなくする：New Relic の「API keys」でキーを無効にする。サーバーのファイルは、無効にしてから `rm secrets/newrelic_license_key`（`OTEL_ENABLED=true` のままだと `make prod-up` が止まる）
 
-### 8.6 New Relic 側で取り込み量のアラートを設定する
+### 8.6 New Relic 側のアラート
 
-無料枠（月 100GB）を超えないよう、今月の取り込み量が 50GB に達したら通知する。New Relic の画面で行う（サーバーでの作業は無い）：
+Alert policy「NaaS / HaaS 本番」に、次の条件を作ってある。通知は、同じ名前の Workflow から New Relic のモバイルアプリへ送る（開いたときと閉じたとき）。サーバーでの作業は無い。
 
-1. 「Alerts」→「Alert Conditions」→「New alert condition」→「Write your own query」（NRQL のアラート条件）
-2. クエリー：`FROM NrMTDConsumption SELECT latest(GigabytesIngested) WHERE productLine = 'DataPlatform'`
-3. しきい値：Static、「Critical」を `above 50`。集計の方法は New Relic の文書の推奨どおり「Event timer」にする（この値は 1 時間に 1 回しか更新されないため）
-4. 通知先（メールなど）のある Alert policy に入れて保存する
-5. 早めに気づくなら、同じ条件で `above 10`（目安の上限）の「Warning」も足す
+| 条件 | Critical | Warning |
+|---|---|---|
+| 取り込み量が多い（今月の GB） | 50 を超える | 10 を超える |
+| サービスからデータが届かない | 送っているサービスが 10 分のあいだ 12 未満。全部止まったときは、信号が 15 分途切れたことで開く | |
+| 5xx が出ている | 5 分に 5 件を超える | |
+| 失敗の状態のインスタンスがある（NaaS、HaaS で 1 つずつ） | 1 つ以上が 5 分続く | |
+| ディスクの使用率が高い（`/`） | 85% を超えて 15 分 | 75% を超えて 15 分 |
+| 証明書の期限が近い | 残り 14 日未満 | |
+
+- 取り込み量の条件は `FROM NrMTDConsumption SELECT latest(GigabytesIngested) WHERE productLine = 'DataPlatform'`。この値は 1 時間に 1 回しか更新されないので、集計の方法は「Event timer」にしてある。無料枠は月 100GB。
+- サービスを足したり減らしたりしたら、「サービスからデータが届かない」のしきい値（12）を直す。
+- 通知を受けるには、New Relic のモバイルアプリに同じ利用者でログインし、端末の通知を許可しておく。通知先を足すときは、Workflow「NaaS / HaaS 本番」に足す。
 
 ### 8.7 障害の見方
 
