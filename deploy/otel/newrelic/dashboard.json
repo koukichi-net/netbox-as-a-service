@@ -1,0 +1,1096 @@
+{
+ "name": "NaaS / HaaS 本番",
+ "description": "103.202.216.12 の NaaS と HaaS（OpenTelemetry）。定義はリポジトリの deploy/otel/newrelic/ にある",
+ "permissions": "PUBLIC_READ_WRITE",
+ "pages": [
+  {
+   "name": "全体",
+   "widgets": [
+    {
+     "title": "動いているインスタンス（NaaS）",
+     "visualization": {
+      "id": "viz.billboard"
+     },
+     "layout": {
+      "column": 1,
+      "row": 1,
+      "width": 2,
+      "height": 2
+     },
+     "rawConfiguration": {
+      "nrqlQueries": [
+       {
+        "accountIds": [
+         0
+        ],
+        "query": "FROM Metric SELECT latest(naas.instances) AS 'running' WHERE state = 'running' SINCE 10 minutes ago"
+       }
+      ]
+     }
+    },
+    {
+     "title": "動いているインスタンス（HaaS）",
+     "visualization": {
+      "id": "viz.billboard"
+     },
+     "layout": {
+      "column": 3,
+      "row": 1,
+      "width": 2,
+      "height": 2
+     },
+     "rawConfiguration": {
+      "nrqlQueries": [
+       {
+        "accountIds": [
+         0
+        ],
+        "query": "FROM Metric SELECT latest(haas.instances) AS 'running' WHERE state = 'running' SINCE 10 minutes ago"
+       }
+      ]
+     }
+    },
+    {
+     "title": "失敗の状態のインスタンス",
+     "visualization": {
+      "id": "viz.billboard"
+     },
+     "layout": {
+      "column": 5,
+      "row": 1,
+      "width": 2,
+      "height": 2
+     },
+     "rawConfiguration": {
+      "nrqlQueries": [
+       {
+        "accountIds": [
+         0
+        ],
+        "query": "FROM Metric SELECT latest(naas.instances) AS 'NaaS', latest(haas.instances) AS 'HaaS' WHERE state = 'failed' SINCE 10 minutes ago"
+       }
+      ],
+      "thresholds": [
+       {
+        "alertSeverity": "CRITICAL",
+        "value": 1
+       }
+      ]
+     }
+    },
+    {
+     "title": "順番待ち・処理中のジョブ",
+     "visualization": {
+      "id": "viz.billboard"
+     },
+     "layout": {
+      "column": 7,
+      "row": 1,
+      "width": 3,
+      "height": 2
+     },
+     "rawConfiguration": {
+      "nrqlQueries": [
+       {
+        "accountIds": [
+         0
+        ],
+        "query": "FROM Metric SELECT latest(naas.jobs) AS 'NaaS', latest(haas.jobs) AS 'HaaS' FACET status SINCE 10 minutes ago"
+       }
+      ]
+     }
+    },
+    {
+     "title": "データが届いているサービスの数（直近 5 分）",
+     "visualization": {
+      "id": "viz.billboard"
+     },
+     "layout": {
+      "column": 10,
+      "row": 1,
+      "width": 3,
+      "height": 2
+     },
+     "rawConfiguration": {
+      "nrqlQueries": [
+       {
+        "accountIds": [
+         0
+        ],
+        "query": "FROM Metric SELECT uniqueCount(service.name) AS 'サービス' WHERE deployment.environment.name = 'prod' SINCE 5 minutes ago"
+       }
+      ],
+      "thresholds": [
+       {
+        "alertSeverity": "CRITICAL",
+        "value": 11
+       }
+      ]
+     }
+    },
+    {
+     "title": "リクエスト数（1 分あたり、サービス別。healthz と claim を除く）",
+     "visualization": {
+      "id": "viz.line"
+     },
+     "layout": {
+      "column": 1,
+      "row": 3,
+      "width": 6,
+      "height": 3
+     },
+     "rawConfiguration": {
+      "nrqlQueries": [
+       {
+        "accountIds": [
+         0
+        ],
+        "query": "FROM Metric SELECT rate(count(http.server.request.duration), 1 minute) WHERE http.route NOT IN ('/healthz','/readyz','/v1/jobs/claim') FACET service.name TIMESERIES AUTO"
+       }
+      ]
+     }
+    },
+    {
+     "title": "5xx の数（サービス・経路別）",
+     "visualization": {
+      "id": "viz.line"
+     },
+     "layout": {
+      "column": 7,
+      "row": 3,
+      "width": 6,
+      "height": 3
+     },
+     "rawConfiguration": {
+      "nrqlQueries": [
+       {
+        "accountIds": [
+         0
+        ],
+        "query": "FROM Metric SELECT count(http.server.request.duration) WHERE http.response.status_code >= 500 FACET service.name, http.route TIMESERIES AUTO"
+       }
+      ]
+     }
+    },
+    {
+     "title": "応答時間 p95（秒、サービス別）",
+     "visualization": {
+      "id": "viz.line"
+     },
+     "layout": {
+      "column": 1,
+      "row": 6,
+      "width": 6,
+      "height": 3
+     },
+     "rawConfiguration": {
+      "nrqlQueries": [
+       {
+        "accountIds": [
+         0
+        ],
+        "query": "FROM Metric SELECT percentile(http.server.request.duration, 95) WHERE http.route NOT IN ('/healthz','/readyz','/v1/jobs/claim') FACET service.name TIMESERIES AUTO"
+       }
+      ]
+     }
+    },
+    {
+     "title": "サービス間の呼び出し（1 分あたり、結果別）",
+     "visualization": {
+      "id": "viz.line"
+     },
+     "layout": {
+      "column": 7,
+      "row": 6,
+      "width": 6,
+      "height": 3
+     },
+     "rawConfiguration": {
+      "nrqlQueries": [
+       {
+        "accountIds": [
+         0
+        ],
+        "query": "FROM Metric SELECT rate(count(http.client.request.duration), 1 minute) FACET service.name, peer.service, outcome TIMESERIES AUTO"
+       }
+      ]
+     }
+    },
+    {
+     "title": "インスタンスの状態（NaaS）",
+     "visualization": {
+      "id": "viz.bar"
+     },
+     "layout": {
+      "column": 1,
+      "row": 9,
+      "width": 3,
+      "height": 3
+     },
+     "rawConfiguration": {
+      "nrqlQueries": [
+       {
+        "accountIds": [
+         0
+        ],
+        "query": "FROM Metric SELECT latest(naas.instances) FACET state SINCE 10 minutes ago"
+       }
+      ]
+     }
+    },
+    {
+     "title": "インスタンスの状態（HaaS）",
+     "visualization": {
+      "id": "viz.bar"
+     },
+     "layout": {
+      "column": 4,
+      "row": 9,
+      "width": 3,
+      "height": 3
+     },
+     "rawConfiguration": {
+      "nrqlQueries": [
+       {
+        "accountIds": [
+         0
+        ],
+        "query": "FROM Metric SELECT latest(haas.instances) FACET state SINCE 10 minutes ago"
+       }
+      ]
+     }
+    },
+    {
+     "title": "経路別の件数と応答時間（直近 1 時間）",
+     "visualization": {
+      "id": "viz.table"
+     },
+     "layout": {
+      "column": 7,
+      "row": 9,
+      "width": 6,
+      "height": 3
+     },
+     "rawConfiguration": {
+      "nrqlQueries": [
+       {
+        "accountIds": [
+         0
+        ],
+        "query": "FROM Metric SELECT count(http.server.request.duration) AS '件数', average(http.server.request.duration) AS '平均（秒）', percentile(http.server.request.duration, 95) AS 'p95（秒）' WHERE http.route NOT IN ('/healthz','/readyz','/v1/jobs/claim') FACET service.name, http.route, http.response.status_code SINCE 1 hour ago LIMIT 100"
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "name": "構築ジョブ",
+   "widgets": [
+    {
+     "title": "",
+     "visualization": {
+      "id": "viz.markdown"
+     },
+     "layout": {
+      "column": 1,
+      "row": 1,
+      "width": 12,
+      "height": 1
+     },
+     "rawConfiguration": {
+      "text": "構築・変更・削除のジョブ。ジョブのトレースは全件を残している（job.kind の付いた span）。各行のログは管理者ポータルの「ログを見る」で読む。"
+     }
+    },
+    {
+     "title": "ジョブの件数（種類別）",
+     "visualization": {
+      "id": "viz.bar"
+     },
+     "layout": {
+      "column": 1,
+      "row": 2,
+      "width": 4,
+      "height": 3
+     },
+     "rawConfiguration": {
+      "nrqlQueries": [
+       {
+        "accountIds": [
+         0
+        ],
+        "query": "FROM Span SELECT count(*) WHERE name LIKE 'job %' FACET service.name, job.kind SINCE 7 days ago"
+       }
+      ]
+     }
+    },
+    {
+     "title": "失敗したジョブ（7 日）",
+     "visualization": {
+      "id": "viz.billboard"
+     },
+     "layout": {
+      "column": 5,
+      "row": 2,
+      "width": 2,
+      "height": 3
+     },
+     "rawConfiguration": {
+      "nrqlQueries": [
+       {
+        "accountIds": [
+         0
+        ],
+        "query": "FROM Span SELECT count(*) AS '失敗' WHERE name LIKE 'job %' AND otel.status_code = 'ERROR' SINCE 7 days ago"
+       }
+      ],
+      "thresholds": [
+       {
+        "alertSeverity": "CRITICAL",
+        "value": 1
+       }
+      ]
+     }
+    },
+    {
+     "title": "ジョブの所要時間（秒。平均と最大）",
+     "visualization": {
+      "id": "viz.table"
+     },
+     "layout": {
+      "column": 7,
+      "row": 2,
+      "width": 6,
+      "height": 3
+     },
+     "rawConfiguration": {
+      "nrqlQueries": [
+       {
+        "accountIds": [
+         0
+        ],
+        "query": "FROM Span SELECT count(*) AS '件数', average(duration.ms)/1000 AS '平均（秒）', max(duration.ms)/1000 AS '最大（秒）' WHERE name LIKE 'job %' FACET service.name, job.kind SINCE 7 days ago"
+       }
+      ]
+     }
+    },
+    {
+     "title": "段階ごとの所要時間（秒、平均）",
+     "visualization": {
+      "id": "viz.bar"
+     },
+     "layout": {
+      "column": 1,
+      "row": 5,
+      "width": 6,
+      "height": 3
+     },
+     "rawConfiguration": {
+      "nrqlQueries": [
+       {
+        "accountIds": [
+         0
+        ],
+        "query": "FROM Span SELECT average(duration.ms)/1000 WHERE name LIKE 'stage %' FACET service.name, name SINCE 7 days ago LIMIT 50"
+       }
+      ]
+     }
+    },
+    {
+     "title": "ジョブの所要時間の推移（秒）",
+     "visualization": {
+      "id": "viz.line"
+     },
+     "layout": {
+      "column": 7,
+      "row": 5,
+      "width": 6,
+      "height": 3
+     },
+     "rawConfiguration": {
+      "nrqlQueries": [
+       {
+        "accountIds": [
+         0
+        ],
+        "query": "FROM Span SELECT max(duration.ms)/1000 WHERE name LIKE 'job %' FACET service.name, job.kind TIMESERIES AUTO SINCE 7 days ago"
+       }
+      ]
+     }
+    },
+    {
+     "title": "最近のジョブ",
+     "visualization": {
+      "id": "viz.table"
+     },
+     "layout": {
+      "column": 1,
+      "row": 8,
+      "width": 12,
+      "height": 4
+     },
+     "rawConfiguration": {
+      "nrqlQueries": [
+       {
+        "accountIds": [
+         0
+        ],
+        "query": "FROM Span SELECT timestamp, service.name, job.kind, job.id, instance.id, duration.ms/1000 AS '秒', otel.status_code, trace.id WHERE name LIKE 'job %' SINCE 7 days ago LIMIT 100"
+       }
+      ]
+     }
+    },
+    {
+     "title": "エラーになった span（7 日）",
+     "visualization": {
+      "id": "viz.table"
+     },
+     "layout": {
+      "column": 1,
+      "row": 12,
+      "width": 12,
+      "height": 3
+     },
+     "rawConfiguration": {
+      "nrqlQueries": [
+       {
+        "accountIds": [
+         0
+        ],
+        "query": "FROM Span SELECT timestamp, service.name, name, job.kind, job.id, error.type, otel.status_description, trace.id WHERE otel.status_code = 'ERROR' SINCE 7 days ago LIMIT 100"
+       }
+      ]
+     }
+    },
+    {
+     "title": "順番待ち・処理中のジョブの推移",
+     "visualization": {
+      "id": "viz.line"
+     },
+     "layout": {
+      "column": 1,
+      "row": 15,
+      "width": 12,
+      "height": 3
+     },
+     "rawConfiguration": {
+      "nrqlQueries": [
+       {
+        "accountIds": [
+         0
+        ],
+        "query": "FROM Metric SELECT latest(naas.jobs) AS 'NaaS', latest(haas.jobs) AS 'HaaS' FACET status TIMESERIES AUTO"
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "name": "Traefik",
+   "widgets": [
+    {
+     "title": "リクエスト数（1 分あたり、入口・ステータス別）",
+     "visualization": {
+      "id": "viz.line"
+     },
+     "layout": {
+      "column": 1,
+      "row": 1,
+      "width": 6,
+      "height": 3
+     },
+     "rawConfiguration": {
+      "nrqlQueries": [
+       {
+        "accountIds": [
+         0
+        ],
+        "query": "FROM Metric SELECT rate(sum(traefik_entrypoint_requests_total), 1 minute) FACET entrypoint, code TIMESERIES AUTO"
+       }
+      ]
+     }
+    },
+    {
+     "title": "応答時間 p95（秒、入口別）",
+     "visualization": {
+      "id": "viz.line"
+     },
+     "layout": {
+      "column": 7,
+      "row": 1,
+      "width": 6,
+      "height": 3
+     },
+     "rawConfiguration": {
+      "nrqlQueries": [
+       {
+        "accountIds": [
+         0
+        ],
+        "query": "FROM Metric SELECT percentile(traefik_entrypoint_request_duration_seconds, 95) FACET entrypoint TIMESERIES AUTO"
+       }
+      ]
+     }
+    },
+    {
+     "title": "開いている接続",
+     "visualization": {
+      "id": "viz.line"
+     },
+     "layout": {
+      "column": 1,
+      "row": 4,
+      "width": 4,
+      "height": 3
+     },
+     "rawConfiguration": {
+      "nrqlQueries": [
+       {
+        "accountIds": [
+         0
+        ],
+        "query": "FROM Metric SELECT latest(traefik_open_connections) FACET entrypoint TIMESERIES AUTO"
+       }
+      ]
+     }
+    },
+    {
+     "title": "5xx（1 分あたり）",
+     "visualization": {
+      "id": "viz.line"
+     },
+     "layout": {
+      "column": 5,
+      "row": 4,
+      "width": 4,
+      "height": 3
+     },
+     "rawConfiguration": {
+      "nrqlQueries": [
+       {
+        "accountIds": [
+         0
+        ],
+        "query": "FROM Metric SELECT rate(sum(traefik_entrypoint_requests_total), 1 minute) WHERE code = '5xx' FACET entrypoint TIMESERIES AUTO"
+       }
+      ]
+     }
+    },
+    {
+     "title": "設定の読み込み（最後が成功なら 1）",
+     "visualization": {
+      "id": "viz.billboard"
+     },
+     "layout": {
+      "column": 9,
+      "row": 4,
+      "width": 2,
+      "height": 3
+     },
+     "rawConfiguration": {
+      "nrqlQueries": [
+       {
+        "accountIds": [
+         0
+        ],
+        "query": "FROM Metric SELECT latest(traefik_config_last_reload_success) AS '成功' SINCE 10 minutes ago"
+       }
+      ],
+      "thresholds": [
+       {
+        "alertSeverity": "CRITICAL",
+        "value": 0
+       }
+      ]
+     }
+    },
+    {
+     "title": "設定の読み込み回数",
+     "visualization": {
+      "id": "viz.billboard"
+     },
+     "layout": {
+      "column": 11,
+      "row": 4,
+      "width": 2,
+      "height": 3
+     },
+     "rawConfiguration": {
+      "nrqlQueries": [
+       {
+        "accountIds": [
+         0
+        ],
+        "query": "FROM Metric SELECT sum(traefik_config_reloads_total) AS '回' SINCE 1 day ago"
+       }
+      ]
+     }
+    },
+    {
+     "title": "証明書の残り日数",
+     "visualization": {
+      "id": "viz.table"
+     },
+     "layout": {
+      "column": 1,
+      "row": 7,
+      "width": 6,
+      "height": 3
+     },
+     "rawConfiguration": {
+      "nrqlQueries": [
+       {
+        "accountIds": [
+         0
+        ],
+        "query": "FROM Metric SELECT (latest(traefik_tls_certs_not_after) - aggregationendtime()/1000)/86400 AS '残り日数' FACET cn SINCE 10 minutes ago"
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "name": "ホスト",
+   "widgets": [
+    {
+     "title": "CPU の使用率（%、状態別。idle を除く）",
+     "visualization": {
+      "id": "viz.area"
+     },
+     "layout": {
+      "column": 1,
+      "row": 1,
+      "width": 6,
+      "height": 3
+     },
+     "rawConfiguration": {
+      "nrqlQueries": [
+       {
+        "accountIds": [
+         0
+        ],
+        "query": "FROM Metric SELECT rate(sum(system.cpu.time), 1 second) / 4 * 100 WHERE state != 'idle' FACET state TIMESERIES AUTO"
+       }
+      ]
+     }
+    },
+    {
+     "title": "ロードアベレージ",
+     "visualization": {
+      "id": "viz.line"
+     },
+     "layout": {
+      "column": 7,
+      "row": 1,
+      "width": 6,
+      "height": 3
+     },
+     "rawConfiguration": {
+      "nrqlQueries": [
+       {
+        "accountIds": [
+         0
+        ],
+        "query": "FROM Metric SELECT latest(`system.cpu.load_average.1m`) AS '1 分', latest(`system.cpu.load_average.5m`) AS '5 分', latest(`system.cpu.load_average.15m`) AS '15 分' TIMESERIES AUTO"
+       }
+      ]
+     }
+    },
+    {
+     "title": "メモリ（GiB、状態別）",
+     "visualization": {
+      "id": "viz.area"
+     },
+     "layout": {
+      "column": 1,
+      "row": 4,
+      "width": 6,
+      "height": 3
+     },
+     "rawConfiguration": {
+      "nrqlQueries": [
+       {
+        "accountIds": [
+         0
+        ],
+        "query": "FROM Metric SELECT latest(system.memory.usage)/1073741824 FACET state TIMESERIES AUTO"
+       }
+      ]
+     }
+    },
+    {
+     "title": "ディスクの使用率（%）",
+     "visualization": {
+      "id": "viz.billboard"
+     },
+     "layout": {
+      "column": 7,
+      "row": 4,
+      "width": 3,
+      "height": 3
+     },
+     "rawConfiguration": {
+      "nrqlQueries": [
+       {
+        "accountIds": [
+         0
+        ],
+        "query": "FROM Metric SELECT filter(latest(system.filesystem.usage), WHERE state = 'used') / (filter(latest(system.filesystem.usage), WHERE state = 'used') + filter(latest(system.filesystem.usage), WHERE state = 'free')) * 100 AS '使用率 %' FACET mountpoint SINCE 10 minutes ago"
+       }
+      ],
+      "thresholds": [
+       {
+        "alertSeverity": "WARNING",
+        "value": 70
+       },
+       {
+        "alertSeverity": "CRITICAL",
+        "value": 85
+       }
+      ]
+     }
+    },
+    {
+     "title": "ディスクの使用量（GiB）",
+     "visualization": {
+      "id": "viz.line"
+     },
+     "layout": {
+      "column": 10,
+      "row": 4,
+      "width": 3,
+      "height": 3
+     },
+     "rawConfiguration": {
+      "nrqlQueries": [
+       {
+        "accountIds": [
+         0
+        ],
+        "query": "FROM Metric SELECT latest(system.filesystem.usage)/1073741824 WHERE state = 'used' FACET mountpoint TIMESERIES AUTO SINCE 7 days ago"
+       }
+      ]
+     }
+    },
+    {
+     "title": "ディスクの読み書き（バイト/秒）",
+     "visualization": {
+      "id": "viz.line"
+     },
+     "layout": {
+      "column": 1,
+      "row": 7,
+      "width": 6,
+      "height": 3
+     },
+     "rawConfiguration": {
+      "nrqlQueries": [
+       {
+        "accountIds": [
+         0
+        ],
+        "query": "FROM Metric SELECT rate(sum(system.disk.io), 1 second) FACET device, direction TIMESERIES AUTO"
+       }
+      ]
+     }
+    },
+    {
+     "title": "ネットワーク（バイト/秒）",
+     "visualization": {
+      "id": "viz.line"
+     },
+     "layout": {
+      "column": 7,
+      "row": 7,
+      "width": 6,
+      "height": 3
+     },
+     "rawConfiguration": {
+      "nrqlQueries": [
+       {
+        "accountIds": [
+         0
+        ],
+        "query": "FROM Metric SELECT rate(sum(system.network.io), 1 second) FACET device, direction TIMESERIES AUTO"
+       }
+      ]
+     }
+    },
+    {
+     "title": "ネットワークのエラーと破棄（件）",
+     "visualization": {
+      "id": "viz.line"
+     },
+     "layout": {
+      "column": 1,
+      "row": 10,
+      "width": 6,
+      "height": 3
+     },
+     "rawConfiguration": {
+      "nrqlQueries": [
+       {
+        "accountIds": [
+         0
+        ],
+        "query": "FROM Metric SELECT sum(system.network.errors) AS 'エラー', sum(system.network.dropped) AS '破棄' FACET direction TIMESERIES AUTO"
+       }
+      ]
+     }
+    },
+    {
+     "title": "goroutine の数（サービス別）",
+     "visualization": {
+      "id": "viz.line"
+     },
+     "layout": {
+      "column": 7,
+      "row": 10,
+      "width": 6,
+      "height": 3
+     },
+     "rawConfiguration": {
+      "nrqlQueries": [
+       {
+        "accountIds": [
+         0
+        ],
+        "query": "FROM Metric SELECT latest(go.goroutine.count) FACET service.name TIMESERIES AUTO"
+       }
+      ]
+     }
+    },
+    {
+     "title": "Go のメモリ（MiB、サービス別）",
+     "visualization": {
+      "id": "viz.line"
+     },
+     "layout": {
+      "column": 1,
+      "row": 13,
+      "width": 12,
+      "height": 3
+     },
+     "rawConfiguration": {
+      "nrqlQueries": [
+       {
+        "accountIds": [
+         0
+        ],
+        "query": "FROM Metric SELECT sum(go.memory.used)/1048576 FACET service.name TIMESERIES AUTO"
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "name": "取り込み量",
+   "widgets": [
+    {
+     "title": "",
+     "visualization": {
+      "id": "viz.markdown"
+     },
+     "layout": {
+      "column": 1,
+      "row": 1,
+      "width": 12,
+      "height": 1
+     },
+     "rawConfiguration": {
+      "text": "無料枠は月 100GB。見積もりは月 約 2.8GB（docs/otel-design.md）。増えたときは docs/operations.md 8 章。"
+     }
+    },
+    {
+     "title": "今月の取り込み量（GB）",
+     "visualization": {
+      "id": "viz.billboard"
+     },
+     "layout": {
+      "column": 1,
+      "row": 2,
+      "width": 3,
+      "height": 3
+     },
+     "rawConfiguration": {
+      "nrqlQueries": [
+       {
+        "accountIds": [
+         0
+        ],
+        "query": "FROM NrConsumption SELECT sum(GigabytesIngested) AS '今月 GB' WHERE productLine = 'DataPlatform' SINCE this month"
+       }
+      ],
+      "thresholds": [
+       {
+        "alertSeverity": "WARNING",
+        "value": 50
+       },
+       {
+        "alertSeverity": "CRITICAL",
+        "value": 80
+       }
+      ]
+     }
+    },
+    {
+     "title": "直近 24 時間（GB）と 30 日換算",
+     "visualization": {
+      "id": "viz.billboard"
+     },
+     "layout": {
+      "column": 4,
+      "row": 2,
+      "width": 4,
+      "height": 3
+     },
+     "rawConfiguration": {
+      "nrqlQueries": [
+       {
+        "accountIds": [
+         0
+        ],
+        "query": "FROM NrConsumption SELECT sum(GigabytesIngested) AS '24 時間 GB', sum(GigabytesIngested)*30 AS '30 日換算 GB' WHERE productLine = 'DataPlatform' SINCE 24 hours ago"
+       }
+      ]
+     }
+    },
+    {
+     "title": "種類別（7 日、GB）",
+     "visualization": {
+      "id": "viz.pie"
+     },
+     "layout": {
+      "column": 8,
+      "row": 2,
+      "width": 5,
+      "height": 3
+     },
+     "rawConfiguration": {
+      "nrqlQueries": [
+       {
+        "accountIds": [
+         0
+        ],
+        "query": "FROM NrConsumption SELECT sum(GigabytesIngested) WHERE productLine = 'DataPlatform' FACET usageMetric SINCE 7 days ago"
+       }
+      ]
+     }
+    },
+    {
+     "title": "1 日ごとの取り込み量（GB、種類別）",
+     "visualization": {
+      "id": "viz.stacked-bar"
+     },
+     "layout": {
+      "column": 1,
+      "row": 5,
+      "width": 12,
+      "height": 3
+     },
+     "rawConfiguration": {
+      "nrqlQueries": [
+       {
+        "accountIds": [
+         0
+        ],
+        "query": "FROM NrConsumption SELECT sum(GigabytesIngested) WHERE productLine = 'DataPlatform' FACET usageMetric TIMESERIES 1 day SINCE 30 days ago"
+       }
+      ]
+     }
+    },
+    {
+     "title": "メトリクスの点の数（サービス別、1 時間）",
+     "visualization": {
+      "id": "viz.bar"
+     },
+     "layout": {
+      "column": 1,
+      "row": 8,
+      "width": 4,
+      "height": 3
+     },
+     "rawConfiguration": {
+      "nrqlQueries": [
+       {
+        "accountIds": [
+         0
+        ],
+        "query": "FROM Metric SELECT count(*) WHERE deployment.environment.name = 'prod' FACET service.name SINCE 1 hour ago LIMIT 30"
+       }
+      ]
+     }
+    },
+    {
+     "title": "メトリクスの系列の数（サービス別）",
+     "visualization": {
+      "id": "viz.bar"
+     },
+     "layout": {
+      "column": 5,
+      "row": 8,
+      "width": 4,
+      "height": 3
+     },
+     "rawConfiguration": {
+      "nrqlQueries": [
+       {
+        "accountIds": [
+         0
+        ],
+        "query": "FROM Metric SELECT cardinality() WHERE deployment.environment.name = 'prod' FACET service.name SINCE 1 hour ago LIMIT 30"
+       }
+      ]
+     }
+    },
+    {
+     "title": "span とログの件数（1 日）",
+     "visualization": {
+      "id": "viz.billboard"
+     },
+     "layout": {
+      "column": 9,
+      "row": 8,
+      "width": 4,
+      "height": 3
+     },
+     "rawConfiguration": {
+      "nrqlQueries": [
+       {
+        "accountIds": [
+         0
+        ],
+        "query": "SELECT count(*) FROM Span, Log FACET eventType() SINCE 1 day ago"
+       }
+      ]
+     }
+    },
+    {
+     "title": "Collector が送った数（1 分あたり）",
+     "visualization": {
+      "id": "viz.line"
+     },
+     "layout": {
+      "column": 1,
+      "row": 11,
+      "width": 12,
+      "height": 3
+     },
+     "rawConfiguration": {
+      "nrqlQueries": [
+       {
+        "accountIds": [
+         0
+        ],
+        "query": "FROM Metric SELECT rate(sum(otelcol_exporter_sent_metric_points), 1 minute) AS 'メトリクスの点', rate(sum(otelcol_exporter_sent_spans), 1 minute) AS 'span' TIMESERIES AUTO"
+       }
+      ]
+     }
+    }
+   ]
+  }
+ ]
+}

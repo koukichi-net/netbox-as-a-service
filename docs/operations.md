@@ -533,6 +533,18 @@ New Relic の無料枠は月 100GB。目安は月 10GB 以下（設計の 1 章�
 - make を通さずに設定を読み直させるときは `docker restart naas-otel-collector-1`（バインドマウントは起動のたびにつなぎ直されるので、`git pull` でファイルが置き換わっていても新しい中身を読む）
 - `docker compose ... up -d` だけでは、設定のファイルが変わっても Collector は作り直されない（ラベルの値が変わらないため）
 
+New Relic の画面では、ダッシュボード「NaaS / HaaS 本番」で見る。ページは 5 つある。
+
+| ページ | 見るもの |
+|---|---|
+| 全体 | 動いているインスタンスの数、順番待ちのジョブ、リクエスト数、5xx、応答時間、サービス間の呼び出し |
+| 構築ジョブ | ジョブの件数と所要時間、段階ごとの所要時間、失敗したジョブ、エラーになった span |
+| Traefik | 入口ごとのリクエスト数と応答時間、5xx、設定の読み込み、証明書の残り日数 |
+| ホスト | CPU、メモリ、ディスク、ネットワーク、サービスごとの goroutine とメモリ |
+| 取り込み量 | 今月の取り込み量、30 日換算、種類別、サービスごとの点と系列の数 |
+
+定義は `deploy/otel/newrelic/dashboard.json` にある（`accountIds` は 0 にしてある）。作り直すときは、0 を自分のアカウント ID に置き換えて、New Relic の「Import dashboard」に貼る。
+
 ### 8.4 量の見積もり（開発環境で測る）
 
 設計の 8 章の方法。開発環境の Collector は New Relic の代わりにボリューム `naas-dev_otel-output` のファイル（OTLP の JSON）へ書く。`deploy/otel/measure.sh` がその増え方を測る。
