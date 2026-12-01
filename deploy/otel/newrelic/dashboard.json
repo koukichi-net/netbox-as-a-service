@@ -487,6 +487,290 @@
    ]
   },
   {
+   "name": "ボトルネック",
+   "widgets": [
+    {
+     "title": "",
+     "visualization": {
+      "id": "viz.markdown"
+     },
+     "layout": {
+      "column": 1,
+      "row": 1,
+      "width": 12,
+      "height": 1
+     },
+     "rawConfiguration": {
+      "text": "トレースから、どこで時間を使っているかを見る。残っているのは、エラー、500ms を超えた要求、構築ジョブの全部と、それ以外の 5%。span の名前の一覧は docs/otel-design.md 3.2。trace.id を New Relic の Distributed tracing で検索すると、1 件の内訳が見える。"
+     }
+    },
+    {
+     "title": "遅い要求とジョブ（トレースの根の span。長い順）",
+     "visualization": {
+      "id": "viz.table"
+     },
+     "layout": {
+      "column": 1,
+      "row": 2,
+      "width": 12,
+      "height": 4
+     },
+     "rawConfiguration": {
+      "nrqlQueries": [
+       {
+        "accountIds": [
+         0
+        ],
+        "query": "FROM Span SELECT max(duration.ms) AS 'ms', latest(timestamp) AS '時刻' WHERE parent.id IS NULL FACET service.name, name, trace.id SINCE 1 day ago LIMIT 50"
+       }
+      ]
+     }
+    },
+    {
+     "title": "合計の時間が多い span（サービス・名前別、ms）",
+     "visualization": {
+      "id": "viz.bar"
+     },
+     "layout": {
+      "column": 1,
+      "row": 6,
+      "width": 6,
+      "height": 4
+     },
+     "rawConfiguration": {
+      "nrqlQueries": [
+       {
+        "accountIds": [
+         0
+        ],
+        "query": "FROM Span SELECT sum(duration.ms) WHERE name NOT LIKE 'job %' AND name NOT LIKE 'stage %' FACET service.name, name SINCE 1 day ago LIMIT 30"
+       }
+      ]
+     }
+    },
+    {
+     "title": "span ごとの件数と時間（ms）",
+     "visualization": {
+      "id": "viz.table"
+     },
+     "layout": {
+      "column": 7,
+      "row": 6,
+      "width": 6,
+      "height": 4
+     },
+     "rawConfiguration": {
+      "nrqlQueries": [
+       {
+        "accountIds": [
+         0
+        ],
+        "query": "FROM Span SELECT count(*) AS '件数', average(duration.ms) AS '平均', percentile(duration.ms, 95) AS 'p95', max(duration.ms) AS '最大' FACET service.name, name SINCE 1 day ago LIMIT 200"
+       }
+      ]
+     }
+    },
+    {
+     "title": "DB の問い合わせ（ms と行数）",
+     "visualization": {
+      "id": "viz.table"
+     },
+     "layout": {
+      "column": 1,
+      "row": 10,
+      "width": 8,
+      "height": 4
+     },
+     "rawConfiguration": {
+      "nrqlQueries": [
+       {
+        "accountIds": [
+         0
+        ],
+        "query": "FROM Span SELECT count(*) AS '件数', average(duration.ms) AS '平均', percentile(duration.ms, 95) AS 'p95', max(duration.ms) AS '最大', max(db.response.returned_rows) AS '最大の行数' WHERE db.system.name = 'mysql' FACET service.name, name SINCE 1 day ago LIMIT 200"
+       }
+      ]
+     }
+    },
+    {
+     "title": "1 トレースあたりの DB の問い合わせの数（多い順）",
+     "visualization": {
+      "id": "viz.table"
+     },
+     "layout": {
+      "column": 9,
+      "row": 10,
+      "width": 4,
+      "height": 4
+     },
+     "rawConfiguration": {
+      "nrqlQueries": [
+       {
+        "accountIds": [
+         0
+        ],
+        "query": "FROM Span SELECT count(*) AS '問い合わせの数', sum(duration.ms) AS '合計 ms' WHERE db.system.name = 'mysql' FACET trace.id, service.name SINCE 1 day ago LIMIT 30"
+       }
+      ]
+     }
+    },
+    {
+     "title": "外への呼び出し（サービス間、Headscale、SMTP、docker。ms）",
+     "visualization": {
+      "id": "viz.table"
+     },
+     "layout": {
+      "column": 1,
+      "row": 14,
+      "width": 6,
+      "height": 4
+     },
+     "rawConfiguration": {
+      "nrqlQueries": [
+       {
+        "accountIds": [
+         0
+        ],
+        "query": "FROM Span SELECT count(*) AS '件数', average(duration.ms) AS '平均', percentile(duration.ms, 95) AS 'p95', max(duration.ms) AS '最大' WHERE span.kind = 'client' AND db.system.name IS NULL FACET service.name, peer.service, name SINCE 1 day ago LIMIT 100"
+       }
+      ]
+     }
+    },
+    {
+     "title": "待ち（ロック、順番、再試行、起動の確認。ms）",
+     "visualization": {
+      "id": "viz.table"
+     },
+     "layout": {
+      "column": 7,
+      "row": 14,
+      "width": 6,
+      "height": 4
+     },
+     "rawConfiguration": {
+      "nrqlQueries": [
+       {
+        "accountIds": [
+         0
+        ],
+        "query": "FROM Span SELECT count(*) AS '件数', average(duration.ms) AS '平均', max(duration.ms) AS '最大' WHERE name LIKE '%wait%' FACET service.name, name SINCE 1 day ago LIMIT 50"
+       }
+      ]
+     }
+    },
+    {
+     "title": "パスワードの照合とハッシュ（ms）",
+     "visualization": {
+      "id": "viz.line"
+     },
+     "layout": {
+      "column": 1,
+      "row": 18,
+      "width": 4,
+      "height": 3
+     },
+     "rawConfiguration": {
+      "nrqlQueries": [
+       {
+        "accountIds": [
+         0
+        ],
+        "query": "FROM Span SELECT percentile(duration.ms, 50, 95) WHERE name IN ('password.verify','password.hash','password.wait') FACET name TIMESERIES AUTO SINCE 1 day ago"
+       }
+      ]
+     }
+    },
+    {
+     "title": "テンプレートの描画（ms、テンプレート別）",
+     "visualization": {
+      "id": "viz.table"
+     },
+     "layout": {
+      "column": 5,
+      "row": 18,
+      "width": 4,
+      "height": 3
+     },
+     "rawConfiguration": {
+      "nrqlQueries": [
+       {
+        "accountIds": [
+         0
+        ],
+        "query": "FROM Span SELECT count(*) AS '件数', average(duration.ms) AS '平均', max(duration.ms) AS '最大' WHERE name = 'template.render' FACET service.name, template.name SINCE 1 day ago LIMIT 100"
+       }
+      ]
+     }
+    },
+    {
+     "title": "Headscale の API（ms、種類別）",
+     "visualization": {
+      "id": "viz.table"
+     },
+     "layout": {
+      "column": 9,
+      "row": 18,
+      "width": 4,
+      "height": 3
+     },
+     "rawConfiguration": {
+      "nrqlQueries": [
+       {
+        "accountIds": [
+         0
+        ],
+        "query": "FROM Span SELECT count(*) AS '件数', average(duration.ms) AS '平均', percentile(duration.ms, 95) AS 'p95' WHERE name = 'headscale.api' FACET headscale.resource, http.request.method, headscale.outcome SINCE 1 day ago LIMIT 100"
+       }
+      ]
+     }
+    },
+    {
+     "title": "500ms を超えた span（新しい順）",
+     "visualization": {
+      "id": "viz.table"
+     },
+     "layout": {
+      "column": 1,
+      "row": 21,
+      "width": 12,
+      "height": 4
+     },
+     "rawConfiguration": {
+      "nrqlQueries": [
+       {
+        "accountIds": [
+         0
+        ],
+        "query": "FROM Span SELECT timestamp, service.name, name, duration.ms, job.kind, trace.id WHERE duration.ms > 500 AND name NOT LIKE 'job %' AND name NOT LIKE 'stage %' SINCE 1 day ago LIMIT 100"
+       }
+      ]
+     }
+    },
+    {
+     "title": "残っているトレースの数（1 時間ごと、サービス別）",
+     "visualization": {
+      "id": "viz.line"
+     },
+     "layout": {
+      "column": 1,
+      "row": 25,
+      "width": 12,
+      "height": 3
+     },
+     "rawConfiguration": {
+      "nrqlQueries": [
+       {
+        "accountIds": [
+         0
+        ],
+        "query": "FROM Span SELECT uniqueCount(trace.id) FACET service.name TIMESERIES 1 hour SINCE 2 days ago"
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
    "name": "Traefik",
    "widgets": [
     {
