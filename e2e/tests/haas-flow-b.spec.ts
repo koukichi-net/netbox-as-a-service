@@ -23,7 +23,7 @@ const policy = `{
 }
 `;
 
-test("HaaS 流れ B：構築して Tailscale のクライアントをつなぎ、設定を変えて削除する", async ({ page, browser, haasTrack, tailscale }) => {
+test("HaaS 流れ B：構築して Tailscale のクライアントをつなぎ、設定を変えて削除する", { tag: "@slow" }, async ({ page, browser, haasTrack, tailscale }) => {
   test.setTimeout(40 * MIN);
   const user = await signupVerified(page, "haasb");
   await haasLogin(page, user);

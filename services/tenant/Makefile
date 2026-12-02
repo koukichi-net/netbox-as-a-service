@@ -19,10 +19,10 @@ test:
 	go vet -tags integration ./...
 	go test ./...
 
-# 失敗しても必ずコンテナを消す
+# 失敗しても（MySQL の起動に失敗したときも）必ずコンテナを消す
 test-integration:
-	@$(MAKE) --no-print-directory mysql-up
 	@status=0; \
+	$(MAKE) --no-print-directory mysql-up && \
 	$(MAKE) --no-print-directory mysql-wait && \
 	TENANT_TEST_DSN='$(TEST_DSN)' go test -tags integration -count=1 -race $(TESTFLAGS) ./internal/integration/ ./internal/db/ || status=$$?; \
 	$(MAKE) --no-print-directory mysql-down; \

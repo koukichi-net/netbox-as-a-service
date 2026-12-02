@@ -11,6 +11,9 @@ deploy/env/prod.env
 # Node（e2e と画面の試験）
 node_modules/
 
+# make test の出力（.make/test）と、make dev-down が止めたテナントの記録（.make/dev-stopped-tenants）
+.make/
+
 # 試験の生成物。スクリーンショット（e2e/screenshots、services/*/visual/screenshots*）は残す
 e2e/test-results/
 e2e/playwright-report/

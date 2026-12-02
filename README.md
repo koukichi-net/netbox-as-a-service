@@ -35,9 +35,13 @@ Docker（compose v2.33 以降）と Node.js が要る。
 ```sh
 make netbox-image   # プラグイン入りの NetBox イメージを組む（初回は時間がかかる）
 make dev-up         # platform-dev と naas-dev を起動する（NaaS と HaaS。MCP サーバーと Headscale のイメージも先に取る）
-make e2e            # 結合試験（Playwright）
-make dev-down       # 止める（make dev-reset でデータごと消す）
+make test           # 単体試験と検査（Go の全モジュール、check-*、e2e の型検査。開発環境は要らない）
+make e2e-fast       # E2E（Playwright）のうち、長く待つもの（@slow）を除いたもの。ふだんはこれ
+make e2e            # E2E を全部（NetBox を構築するものなど @slow も）。コミットの前に
+make dev-down       # 止める（開発のテナントと otel-collector も止める。データは残す。make dev-reset でデータごと消す）
 ```
+
+いつ何を流すかと、CI（GitHub Actions）で流れるものは `docs/operations.md` の 9 章。
 
 | 画面 | URL |
 |---|---|

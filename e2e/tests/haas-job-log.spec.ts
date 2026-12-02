@@ -39,7 +39,7 @@ async function expectNoSecrets(page: Page, statusPath: string, secrets: Secret[]
 /** インスタンスの詳細で、前に無かったジョブのリンクが出るまで待つ。 */
 const newJobLink = (page: Page, id: string, before: string[]) => newJobLinkAt(page, `/haas/instances/${id}`, "/haas/jobs/", before);
 
-test("構築ジョブのログ（HaaS）：動いている間に行が増え、失敗した変更にエラーとロールバックが出て、秘密は出ない", async ({ page, browser, haasTrack }) => {
+test("構築ジョブのログ（HaaS）：動いている間に行が増え、失敗した変更にエラーとロールバックが出て、秘密は出ない", { tag: "@slow" }, async ({ page, browser, haasTrack }) => {
   test.setTimeout(45 * MIN);
   const user = await signupVerified(page, "hsjoblog");
   await haasLogin(page, user);
@@ -290,7 +290,7 @@ test("構築ジョブのログ（HaaS）：動いている間に行が増え、�
   }
 });
 
-test("構築ジョブのログ（HaaS）：順番待ちのあいだは「まだ始まっていません」、動き出すと開いたまま「1 回目」になる", async ({ page, browser, haasTrack }) => {
+test("構築ジョブのログ（HaaS）：順番待ちのあいだは「まだ始まっていません」、動き出すと開いたまま「1 回目」になる", { tag: "@slow" }, async ({ page, browser, haasTrack }) => {
   test.setTimeout(30 * MIN);
   const user = await signupVerified(page, "hsjobatt");
   await haasLogin(page, user);

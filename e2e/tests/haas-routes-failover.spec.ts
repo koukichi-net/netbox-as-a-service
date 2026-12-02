@@ -21,7 +21,7 @@ function note(type: string, description: string) {
   console.log(`[${type}] ${description}`);
 }
 
-test("HaaS 経路：主の端末が止まると待機の端末に切り替わり、受け入れる側の経路表に入る・消える", async ({ page, browser, haasTrack, tailscale }) => {
+test("HaaS 経路：主の端末が止まると待機の端末に切り替わり、受け入れる側の経路表に入る・消える", { tag: "@slow" }, async ({ page, browser, haasTrack, tailscale }) => {
   test.setTimeout(20 * MIN);
   const env = await routesInstance(page, browser, haasTrack, "hsfail");
   const { id, headscaleId, hs } = env;

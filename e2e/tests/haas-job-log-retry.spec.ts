@@ -42,7 +42,7 @@ async function stopWhenRunning(headscaleId: string, timeout: number): Promise<bo
 const SEP = "ここから次の実行";
 const sep = (page: Page) => page.locator("[data-log-list] .log-attempt");
 
-test("構築ジョブのログ（HaaS）：再試行したジョブに「ここから次の実行」の区切りが出て、試行の表示は「2 回目」になる", async ({ page, browser, haasTrack }) => {
+test("構築ジョブのログ（HaaS）：再試行したジョブに「ここから次の実行」の区切りが出て、試行の表示は「2 回目」になる", { tag: "@slow" }, async ({ page, browser, haasTrack }) => {
   test.setTimeout(20 * MIN);
   const user = await signupVerified(page, "hsjobretry");
   await haasLogin(page, user);
@@ -108,7 +108,7 @@ test("構築ジョブのログ（HaaS）：再試行したジョブに「ここ�
   }
 });
 
-test("構築ジョブのログ（HaaS）：provisioner を止めて返したジョブは、取り直したあとの行が別の実行になり、区切りが出て、試行の表示は増えない", async ({ page, browser, haasTrack }) => {
+test("構築ジョブのログ（HaaS）：provisioner を止めて返したジョブは、取り直したあとの行が別の実行になり、区切りが出て、試行の表示は増えない", { tag: "@slow" }, async ({ page, browser, haasTrack }) => {
   test.setTimeout(20 * MIN);
   const user = await signupVerified(page, "hsjobrel");
   await haasLogin(page, user);

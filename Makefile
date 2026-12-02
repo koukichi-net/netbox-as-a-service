@@ -42,8 +42,8 @@ HEADSCALE_IMAGE := $(shell cat $(HEADSCALE_IMAGE_FILE) 2>/dev/null)
 DB_INIT := deploy/mysql/init/01-databases.sh
 
 .PHONY: help netbox-image mcp-image headscale-image dev-up dev-down dev-logs dev-reset prod-up prod-down prod-logs print-dns \
-	print-web-dns e2e guard-dev guard-prod guard-edge guard-firewall guard-prod-config guard-otel-dev guard-otel-prod check-telemetry \
-	check-shared check-traefik
+	print-web-dns e2e e2e-fast e2e-slow e2e-deps guard-dev guard-dev-running guard-netbox-image guard-prod guard-edge guard-firewall \
+	guard-prod-config guard-otel-dev guard-otel-prod check-telemetry check-shared check-traefik test test-tsc
 
 help: ## 使える操作の一覧
 	@grep -E '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | sed -e 's/:.*## /\t/'
@@ -145,18 +145,33 @@ guard-dev:
 guard-otel-dev:
 	@case "$(DEV_OTEL)" in true|false) ;; *) echo "エラー: OTEL_ENABLED は true か false にしてください（いまは $(DEV_OTEL)）" >&2; exit 1 ;; esac
 
-dev-up: guard-dev guard-otel-dev check-telemetry check-shared check-traefik guard-edge mcp-image headscale-image ## 開発環境を起動する（platform-dev → naas-dev。OTEL_ENABLED=true で Collector も）
+dev-up: guard-dev guard-otel-dev check-telemetry check-shared check-traefik guard-edge mcp-image headscale-image ## 開発環境を起動する（platform-dev → naas-dev。OTEL_ENABLED=true で Collector も。make dev-down が止めたテナントも起動し直す）
 	deploy/gen-secrets.sh ./secrets/dev
 	$(DEV_PLATFORM) up -d --wait
 	$(DEV) up -d --wait mysql
 	$(DEV) exec -T mysql sh -s < $(DB_INIT)
 	$(DEV) up -d --build --wait
 	@$(call otel_cleanup,naas-dev,$(DEV_OTEL),$(DEV),otel-collector otel-output-init)
+	@sh deploy/dev-tenants.sh start
 	@docker image inspect $(NETBOX_IMAGE) >/dev/null 2>&1 || \
 	  echo "注意: $(NETBOX_IMAGE) がありません。テナントを構築するには make netbox-image を先に実行してください"
 
-dev-down: guard-dev ## 開発環境を止める（データは残す。テナントは動いたまま）
-	$(DEV) down
+# 止めるだけで、ボリュームとデータは消さない（down -v はしない）。
+# 1. naas-dev を down する。OTEL_ENABLED=true で起動した otel-collector も止めるよう、プロファイル otel を常に付ける。
+#    provisioner を先に止めるのは、残っている構築・削除のジョブが、このあと止めるテナントを起こし直さないようにするため
+# 2. 開発のテナント（naas-t-*、haas-t-*。見分け方は deploy/dev-tenants.sh）を docker stop で止め、止めたものを
+#    .make/dev-stopped-tenants に記録する（次の make dev-up が起動し直す）。前から止まっていたテナントはそのまま
+# 3. E2E が残した Tailscale のクライアントと中継のコンテナ（ラベル io.naas.e2e。途中で落ちた試験の残り）を止める
+# 4. platform-dev を down する（網 naas-tenant-edge / haas-tenant-edge はここで消えるので、2 の見分けにはまだ使える）
+DEV_DOWN := $(call otel_url,$(DEV_OTEL)) docker compose -p naas-dev --env-file $(DEV_ENV) -f compose.yaml -f compose.dev.yaml --profile otel
+
+dev-down: guard-dev ## 開発環境を止める（otel-collector と開発のテナントも止める。データは残し、テナントは次の make dev-up で起動し直す）
+	@# 先に naas-dev を down して provisioner を止める（残っている構築・削除のジョブが、止めたテナントを
+	@# compose up で起こし直さないように）。網 naas-tenant-edge / haas-tenant-edge は platform-dev のものなので、
+	@# テナントを見分けるときにはまだある
+	$(DEV_DOWN) down
+	@sh deploy/dev-tenants.sh stop
+	@c=$$(docker ps -q --filter label=io.naas.e2e); [ -z "$$c" ] || docker stop $$c >/dev/null
 	$(DEV_PLATFORM) down
 
 dev-logs: ## 開発環境のログを追う
@@ -173,7 +188,7 @@ dev-reset: guard-dev ## 開発環境をデータごと消す（NaaS と HaaS の
 guard-prod:
 	@for p in naas-dev platform-dev; do \
 	  if [ -n "$$(docker ps -q --filter label=com.docker.compose.project=$$p)" ]; then \
-	    echo "エラー: 開発環境（$$p）が動いています。make dev-down で止めてから実行してください" >&2; exit 1; \
+	    echo "エラー: 開発環境（$${p}）が動いています。make dev-down で止めてから実行してください" >&2; exit 1; \
 	  fi; \
 	done
 	@test -f $(PROD_ENV) || { echo "エラー: $(PROD_ENV) がありません（$(PROD_ENV).example を写して作る）" >&2; exit 1; }
@@ -259,6 +274,124 @@ print-web-dns: ## 入口（利用者、ID 基盤、テナント、HaaS、ドメ�
 	done
 
 # ---- 試験 ----
+# いつ何を流すかは docs/operations.md 9 章。ふだんは make test と make e2e-fast、コミットの前に make e2e、終わったら make dev-down。
 
-e2e: ## 開発環境に対して結合試験を流す（先に make netbox-image と make dev-up）
-	cd e2e && npm ci && npx playwright install chromium && npx playwright test
+# ---- 単体試験と検査（make test）----
+# services/ の Go の全モジュール（go.mod のあるディレクトリ）を並列に試す。モジュールごとに gofmt の検査、go vet（integration の
+# タグ付きも。結合試験のコードが組めることを確かめる）、go test -race ./...。あわせて check-shared、check-telemetry、
+# check-traefik と、e2e の型検査（tsc --noEmit）。
+# 出力は .make/test/<名前>.log にためて、終わった順に 1 行（ok / FAIL と秒数）だけ出し、最後に落ちたものの出力を全部出す
+# （並べても混ざらない）。どれかが落ちても残りは最後まで流す。go test は -count=1 を付けないので、Go のビルドとテストの
+# キャッシュが効く（変えていないパッケージは「(cached)」になる）。TEST_JOBS で同時に流す数を変えられる（既定は CPU の数）。
+# 1 つのモジュールだけなら make test-go-<モジュール>（例 make test-go-tenant。出力をそのまま出す。CI もこれを呼ぶ）
+GO_MODULES := $(sort $(patsubst services/%/go.mod,%,$(wildcard services/*/go.mod)))
+# モジュールごとのビルドタグ（Dockerfile と同じタグで試す）。auth は zitadel/oidc の内部の span を作らせない no_otel
+GO_TAGS_auth := no_otel
+go_tags = $(if $(GO_TAGS_$(1)),-tags "$(GO_TAGS_$(1))")
+TEST_OUT := .make/test
+TEST_JOBS ?= $(shell getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)
+TEST_STEPS := $(addprefix go-,$(GO_MODULES)) check-shared check-telemetry check-traefik tsc
+
+test: ## 単体試験と検査を全部、並列に流す（Go の全モジュールの gofmt・vet・test -race、check-*、e2e の tsc）
+	@rm -rf $(TEST_OUT) && mkdir -p $(TEST_OUT)
+	@echo "単体試験と検査（$(words $(TEST_STEPS)) 件、同時に $(TEST_JOBS) 件まで。出力は $(TEST_OUT)/）"
+	@s=$$(date +%s); $(MAKE) --no-print-directory -k -j $(TEST_JOBS) $(addprefix test-step-,$(TEST_STEPS)); \
+	fail=""; for n in $(TEST_STEPS); do \
+	  rc=$$(cat $(TEST_OUT)/$$n.rc 2>/dev/null || echo "?"); \
+	  if [ "$$rc" != 0 ]; then fail="$$fail $$n"; echo; echo "==== $$n の出力（$(TEST_OUT)/$$n.log）===="; cat $(TEST_OUT)/$$n.log 2>/dev/null; fi; \
+	done; \
+	echo; if [ -n "$$fail" ]; then echo "落ちたもの:$${fail}（$$(( $$(date +%s) - s )) 秒）" >&2; exit 1; fi; \
+	echo "全部通りました（$$(( $$(date +%s) - s )) 秒）"
+
+# 1 件を流し、出力を $(TEST_OUT)/<名前>.log に、終了コードを <名前>.rc に書く。この target 自体は落ちない（落ちたかは test が .rc で見る）
+test-step-%:
+	@s=$$(date +%s); $(MAKE) --no-print-directory $(if $(filter go-%,$*),test-$*,$(if $(filter tsc,$*),test-tsc,$*)) >$(TEST_OUT)/$*.log 2>&1; \
+	rc=$$?; echo $$rc >$(TEST_OUT)/$*.rc; t=$$(( $$(date +%s) - s )); \
+	if [ $$rc = 0 ]; then echo "  ok    $* （$${t} 秒）"; else echo "  FAIL  $* （$${t} 秒）"; fi
+
+# 1 つのモジュールの gofmt の検査、go vet（タグなしと integration）、go test -race
+test-go-%:
+	@test -f services/$*/go.mod || { echo "エラー: services/$*/go.mod がありません（モジュールは $(GO_MODULES)）" >&2; exit 1; }
+	@cd services/$* && out=$$(gofmt -l .) && if [ -n "$$out" ]; then \
+	  echo "エラー: gofmt にかけていないファイルがあります（services/$*。gofmt -w で直す）:" >&2; echo "$$out" >&2; exit 1; fi
+	cd services/$* && go vet $(call go_tags,$*) ./...
+	cd services/$* && go vet -tags "$(strip integration $(GO_TAGS_$*))" ./...
+	cd services/$* && go test -race $(call go_tags,$*) ./...
+
+test-tsc: e2e/node_modules/.npm-ci.stamp ## e2e の型検査（tsc --noEmit）
+	cd e2e && npx tsc --noEmit
+
+# ---- E2E（Playwright。開発環境に対して流す）----
+# 長く待つ試験（タグ @slow。NetBox の構築、Tailscale の端末をつないで待つものなど）と、それ以外に分ける（docs/operations.md 9 章）。
+#   make e2e-fast   @slow 以外（変更のたびに。Headscale を 1 つ構築するだけの権限の試験は入る）
+#   make e2e-slow   @slow だけ（NetBox の構築を待つので 10 分ほど）
+#   make e2e        全部（コミットの前に）
+# 開発環境が上がっていなければ止まる（UP=1 を付けると先に make dev-up する）。STOP=1 を付けると、終わったあと（試験が落ちても、
+# 開発環境が上がっていなくても、UP=1 の dev-up が落ちても、Ctrl-C でも）make dev-down で止める。既定では止めない（続けて流すことが多いため）。
+# E2E_ARGS で playwright test に引数を渡せる（例 E2E_ARGS="tests/flow-a.spec.ts"、E2E_ARGS="--headed"）。
+# 同時に流す数は E2E_WORKERS で変えられる（既定は下の 2 つ。docs/operations.md 9 章に実測）。
+# npm ci と playwright install は e2e/package-lock.json が変わったときだけ流す（印のファイルは e2e/node_modules の中）
+E2E_FAST_WORKERS ?= 8
+E2E_SLOW_WORKERS ?= 4
+E2E_SLOW_TAG := @slow
+
+e2e/node_modules/.npm-ci.stamp: e2e/package-lock.json e2e/package.json
+	cd e2e && npm ci --no-audit --no-fund
+	@touch $@
+
+e2e/node_modules/.playwright-chromium.stamp: e2e/node_modules/.npm-ci.stamp
+	cd e2e && npx playwright install chromium
+	@touch $@
+
+e2e-deps: e2e/node_modules/.playwright-chromium.stamp
+
+# E2E が使う開発環境のサービスが動いているか（make dev-up のあと）
+DEV_E2E_SERVICES := mysql auth tenant notifier provisioner user-portal admin-portal haas-tenant haas-provisioner haas-control \
+	haas-user-portal site-portal
+guard-dev-running:
+	@missing=""; \
+	for s in $(DEV_E2E_SERVICES); do \
+	  [ -n "$$(docker ps -q --filter label=com.docker.compose.project=naas-dev --filter label=com.docker.compose.service=$$s --filter status=running)" ] || missing="$$missing naas-dev/$$s"; \
+	done; \
+	for s in traefik mailpit; do \
+	  [ -n "$$(docker ps -q --filter label=com.docker.compose.project=platform-dev --filter label=com.docker.compose.service=$$s --filter status=running)" ] || missing="$$missing platform-dev/$$s"; \
+	done; \
+	if [ -n "$$missing" ]; then \
+	  echo "エラー: 開発環境が上がっていません（動いていないもの:$${missing}）" >&2; \
+	  echo "  make dev-up で起動してから流すか、UP=1 を付けて流してください（例 make e2e-fast UP=1。起動には数分かかります）" >&2; exit 1; \
+	fi
+
+# 遅い組はテナントの NetBox を構築するので、イメージが要る
+guard-netbox-image:
+	@docker image inspect $(NETBOX_IMAGE) >/dev/null 2>&1 || { \
+	  echo "エラー: $(NETBOX_IMAGE) がありません。NetBox を構築する試験の前に make netbox-image を実行してください" >&2; exit 1; }
+
+# $(1)=playwright test に渡す絞り込み $(2)=同時に流す数の既定 $(3)=1 なら NetBox のイメージを確かめる
+# 起動（UP=1）・確かめ・試験を 1 つのシェルで流し、STOP=1 のときは、どこで終わっても（開発環境が上がっていない、
+# dev-up が落ちた、試験が落ちた、Ctrl-C）trap で make dev-down を流す。終了コードは試験（か、落ちた段階）のものを返す
+define e2e_run
+	@stop_env() { \
+	  st=$$?; trap - EXIT INT TERM; \
+	  if [ "$(STOP)" = 1 ]; then \
+	    echo "STOP=1：make dev-down で開発環境を止めます"; \
+	    $(MAKE) --no-print-directory dev-down || { [ "$$st" != 0 ] || st=1; }; \
+	  fi; \
+	  exit $$st; \
+	}; \
+	trap stop_env EXIT; trap 'exit 130' INT; trap 'exit 143' TERM; \
+	$(if $(filter 1,$(UP)),$(MAKE) --no-print-directory dev-up,$(MAKE) --no-print-directory guard-dev-running) || exit $$?; \
+	$(if $(filter 1,$(3)),$(MAKE) --no-print-directory guard-netbox-image || exit $$?;) \
+	status=0; s=$$(date +%s); \
+	(cd e2e && E2E_WORKERS=$(or $(E2E_WORKERS),$(2)) npx playwright test $(1) $(E2E_ARGS)) || status=$$?; \
+	echo "$@：$$(( $$(date +%s) - s )) 秒（終了コード $${status}）"; \
+	exit $$status
+endef
+
+e2e-fast: e2e-deps ## 長く待つもの（@slow）を除いた E2E を流す（ふだん、変更のたびに。UP=1 で先に dev-up、STOP=1 で終わったら dev-down）
+	$(call e2e_run,--grep-invert $(E2E_SLOW_TAG),$(E2E_FAST_WORKERS),0)
+
+e2e-slow: e2e-deps ## 長く待つ E2E（@slow。NetBox の構築など）だけを流す（先に make netbox-image。UP=1・STOP=1 は e2e-fast と同じ）
+	$(call e2e_run,--grep $(E2E_SLOW_TAG),$(E2E_SLOW_WORKERS),1)
+
+e2e: e2e-deps ## E2E を全部流す（コミットの前に。先に make netbox-image。UP=1・STOP=1 は e2e-fast と同じ）
+	$(call e2e_run,,$(E2E_SLOW_WORKERS),1)

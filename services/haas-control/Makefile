@@ -22,8 +22,8 @@ test:
 
 # 失敗しても必ずコンテナと網を消す。運営用の API キーはコンテナの中で作り、シェルの変数で渡す（ファイルにも画面にも出さない）
 test-integration:
-	@$(MAKE) --no-print-directory headscale-up
 	@status=0; \
+	$(MAKE) --no-print-directory headscale-up && \
 	$(MAKE) --no-print-directory headscale-wait && \
 	key=$$(docker exec $(HS_NAME) headscale apikeys create --expiration 2h 2>/dev/null | tail -n 1) && \
 	HAAS_CONTROL_TEST_HEADSCALE_URL=http://127.0.0.1:$(HS_PORT) HAAS_CONTROL_TEST_API_KEY="$$key" \

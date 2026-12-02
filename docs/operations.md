@@ -3,6 +3,7 @@
 本番のサーバーでの配備、更新、バックアップ、サービスの追加、障害の見方をまとめる。構成の正本は `docs/design.md` の 13 章。
 2 つ目の製品 HaaS（Headscale as a Service。設計は `docs/haas-design.md`）の配備と運用は 7 章で扱う。
 New Relic へのトレース、メトリクス、ログの送信（OpenTelemetry。設計は `docs/otel-design.md`）は 8 章で扱う。既定では無効。
+開発機での試験（`make test`、E2E、CI）と開発環境の止め方は 9 章で扱う。
 
 - compose プロジェクトは 2 つ：`platform`（`platform/`。Traefik と mailserver）と `naas`（直下。NaaS 本体と HaaS のサービス）
 - 操作は `make`（リポジトリの直下で実行）。`make help` で一覧が出る
@@ -682,3 +683,64 @@ Alert policy「NaaS / HaaS 本番」に、次の条件を作ってある。通�
 | メモリ不足で落ちる | `docker inspect -f '{{.State.OOMKilled}}' naas-otel-collector-1`。`memory_limiter`（170MiB）と `mem_limit`（256m）。トレースが多いときは `tail_sampling` の `num_traces` を下げる |
 | New Relic にホストが出ない | `docker logs naas-otel-collector-1` の `host_metrics` のエラー（`/hostfs/proc/...` が無いなど）。`compose.yaml` の otel-collector の volumes |
 | Traefik のメトリクスが無い | `docker inspect platform-traefik-1 -f '{{range .Config.Env}}{{println .}}{{end}}' \| grep METRICS_OTLP` が出るか（`OTEL_ENABLED=true` の `make prod-up` で付く）。Traefik のログの OTLP の送信エラー |
+
+## 9. 開発と試験
+
+開発機（`make dev-up` の開発環境）で流す試験と、GitHub Actions で流れる試験。コマンドはどれもリポジトリの直下で実行する（`make help` に一覧）。
+
+### 9.1 いつ何を流すか
+
+| いつ | コマンド | 中身 | かかる時間（開発機での実測。2026-12） |
+|---|---|---|---|
+| ふだん（変更のたびに） | `make test` | Go の全モジュール（`services/*/go.mod`）の gofmt の検査・`go vet`（integration のタグ付きも）・`go test -race ./...`、`check-shared`・`check-telemetry`・`check-traefik`、e2e の型検査（`tsc --noEmit`）。モジュールどうしは並列。開発環境は要らない | 33 秒（テストのキャッシュが空のとき）。変えていなければキャッシュが効いて数秒 |
+| ふだん（変更のたびに） | `make e2e-fast` | E2E のうち、NetBox の構築など長く待つものを除いたもの（32 件。8 並列）。Headscale を 1 つ構築する権限の試験は入る。開発環境が要る | 約 55 秒 |
+| コミットの前 | `make e2e` | E2E を全部（43 件。タグ `@slow` の 11 件を含む）。先に `make netbox-image` | 約 10 分 |
+| 構築まわりを変えたとき | `make e2e-slow` | E2E のうち、タグ `@slow` のもの（11 件。NetBox の構築、Tailscale の端末をつないで待つものなど。うち再試行の 2 件は `E2E_JOBLOG_RETRY=1` のときだけ流れる） | 約 9.5 分 |
+| provisioner・haas-provisioner を変えたとき | `make -C services/provisioner test-integration`、`make -C services/haas-provisioner test-integration` | 実機の Docker で構築・変更・削除（手元だけ。CI では流さない） | 数分以上（実際に構築する。時間切れは 90 分、30 分） |
+| tenant・haas-tenant などを変えたとき | `make -C services/<サービス> test-integration` | 使い捨ての MySQL などを立てる結合試験（tenant と haas-tenant は CI でも流れる） | 数十秒〜数分 |
+| 作業が終わったら | `make dev-down` | 開発環境を止める（9.4） | |
+
+- 1 つのモジュールだけを試すときは `make test-go-<モジュール>`（例 `make test-go-tenant`。出力をそのまま出す）。`make test` の出力は `.make/test/<名前>.log` に残り、画面には終わった順に 1 行ずつ（`ok` / `FAIL` と秒数）と、最後に落ちたものの出力が出る。同時に流す数は `TEST_JOBS`（既定は CPU の数）
+- E2E は、開発環境が上がっていなければ「開発環境が上がっていません」で止まる。`UP=1` を付けると先に `make dev-up` する（数分かかる）。`STOP=1` を付けると、どこで終わっても（試験が落ちた、開発環境が上がっていなかった、`UP=1` の dev-up が落ちた、Ctrl-C）`make dev-down` で止める。終了コードは試験（か、落ちた段階）のもの。既定ではどちらもしない（続けて流すことが多いため）
+  ```sh
+  make e2e-fast                        # 開発環境が上がっていること
+  make e2e UP=1 STOP=1                 # 起動 → 全部 → 停止
+  make e2e-fast E2E_ARGS="tests/flow-a.spec.ts"   # playwright test に引数を足す
+  ```
+- `npm ci` と `npx playwright install chromium` は、`e2e/package-lock.json`（か `package.json`）が変わったときだけ流れる（印は `e2e/node_modules/.npm-ci.stamp` と `.playwright-chromium.stamp`。消せば流し直す）
+- E2E は `e2e/screenshots/` の画像を撮り直す。画面を変えていないのに差分が出たら `git checkout -- e2e/screenshots/` で戻してよい
+
+### 9.2 E2E の分け方
+
+- 長く待つ試験には、Playwright のタグ `@slow` を付ける。目安は、NetBox を構築するもの（provisioner の順番待ちに並ぶ）と、Headscale を構築したうえで Tailscale の端末をつないで経路や再起動を待つものなど、1 件で数分かかるもの。Headscale を構築するだけで数十秒で終わるもの（例 haas-permissions の「稼働中のインスタンスに対して」。権限の確かめなので、ふだん流したい）は付けない（`test("…", { tag: "@slow" }, async (…) => …)`、まとめて付けるなら `test.describe("…", { tag: "@slow" }, …)`）。`make e2e-fast` は `--grep-invert @slow`、`make e2e-slow` は `--grep @slow` で選ぶ。長く待つ試験を足したら、必ずタグを付ける（付け忘れると速い組が遅くなる）
+- 遅いのは NetBox の構築（1 件 3〜4 分）で、provisioner は構築を 1 件ずつ処理する（`MAX_RUNNING_JOBS=1`）。前は 4 つの試験がそれぞれ NetBox を構築し、互いの後ろで待っていた。いまは 2 回にしている：
+  - `flow-b.spec.ts`：流れ B のインスタンスに、同じ ID の HaaS のインスタンスを並べて「NaaS と HaaS で同じ ID」の確かめもする（もとは haas-isolation.spec.ts）。NaaS の削除は 1 回で、流れ B の確かめと「HaaS は残る」の確かめの両方がそれを見る
+  - `restart.spec.ts`：構築ジョブのログ（もとは job-log.spec.ts）と再起動を 1 つのインスタンスで確かめる。構築（ログを見る）→ 再起動 → 設定の変更（ログを見る）→ 削除（ログを見る）の順で、どの操作も前の操作が終わって稼働中に戻ってから始める
+  - 1 つの試験の中でつながったので、前の段階で落ちると、あとの段階の確かめはその回は流れない（落ちたところを直して流し直す）
+- 構築しない確かめは速い組に分けてある（例：承認待ちのインスタンスでは再起動できないこと）
+- 同時に流す数（`E2E_WORKERS`）は、速い組 8、遅い組と全部 4 が既定（Makefile の `E2E_FAST_WORKERS`、`E2E_SLOW_WORKERS`）。速い組は 4 → 8 で 70 秒 → 51 秒（31 件のとき。それ以上増やしても縮まない。30 秒ほど待つ試験が 6 件ある。haas-permissions の構築する試験を戻した 32 件で 52〜53 秒）。遅い組は NetBox の構築の順番待ちで決まり、並べる数を増やしても縮まない（4 並列で 574 秒、10 並列で 556 秒。いちばん長い restart.spec.ts だけで 9 分かかる）
+
+### 9.3 CI（GitHub Actions）
+
+`.github/workflows/ci.yml`。main への push と pull request で流れる（ほかのブランチの push とタグでは流れない）。同じ pull request で新しく走ったら古い実行を取り消す（main の実行は取り消さない）。matrix の値は `run:` に直接埋めず、環境変数で渡す。秘密は使わず、権限は `contents: read` だけ。action はコミットの SHA で固定している（版は行末の注釈。上げるときは SHA ごと書き換える）。
+
+| ジョブ | 中身 |
+|---|---|
+| `go (<モジュール>)` | `make test-go-<モジュール>`。モジュールは `services/*/go.mod` から自動で並べ、並列に流す。Go の版は各モジュールの `go.mod`、モジュールとビルドのキャッシュは `go.sum` ごと |
+| `checks` | `make check-shared check-telemetry check-traefik` と `make test-tsc` |
+| `integration (tenant / haas-tenant)` | `make -C services/<モジュール> test-integration`（使い捨ての MySQL 8.4） |
+
+provisioner・haas-provisioner の結合試験と E2E は CI に入れていない（NetBox のイメージを組むのが重い）。手元で 9.1 のとおりに流す。
+
+### 9.4 開発環境を止める・起動し直す
+
+- `make dev-down` は、止めるだけでデータは消さない（ボリュームを消すのは `make dev-reset` だけ）。次の順で止める：
+  1. `naas-dev` を down する（`OTEL_ENABLED=true` で起動した otel-collector も。プロファイル otel を常に付けて down する）。provisioner・haas-provisioner を先に止めるのは、残っている構築・削除のジョブ（`make e2e STOP=1` の直後など）が、このあと止めるテナントを起こし直さないようにするため
+  2. 開発のテナント（`naas-t-*`、`haas-t-*`）を `docker stop` で止め（再起動中のものも）、止めたものを `.make/dev-stopped-tenants` に書く（止める前に書く）。見分け方は `make dev-reset` と同じで（`deploy/dev-tenants.sh`）、ラベル（`io.naas.tenant`、`io.haas.tenant`）が付いていて、かつ次のどちらかに当たるものだけ。provisioner の結合試験などほかの試験のテナントには触れない
+     - 開発の provisioner・haas-provisioner の記録（ボリューム `naas-dev_provisioner-state`、`naas-dev_haas-provisioner-state`）にある ID
+     - 網 `naas-tenant-edge`・`haas-tenant-edge` につながっている（網の名前で見る。網は platform-dev のものなので、1 の後もまだある）
+  3. E2E が残した Tailscale のクライアントと中継（ラベル `io.naas.e2e`。途中で落ちた試験の残り）を止める
+  4. `platform-dev` を down する
+  - docker が応えない、一覧が取れない、止められないときは、その場で非 0 で終える（`make dev-reset` も同じで、そのときは続けてボリュームを消さない）
+- `make dev-up` は、最後に `.make/dev-stopped-tenants` にあるテナントだけを起動し直す（postgres と redis が先）。`make dev-down` より前から止まっていたテナントは起動しない。記録は 1 行ずつ「ラベル ID」で読み、形の合わない行があれば、ほかの行は起動したうえで記録を残して非 0 で終える（直すか消してから `make dev-up` をやり直す）。記録にあっても、いまは開発のテナントとして見分けられないもの（provisioner が消したものなど）は起動せず、知らせるだけにする。テナントが全部止まると `make dev-down` で網 `naas-tenant-edge`・`haas-tenant-edge` も消え、`make dev-up` が作り直すので、止まっているテナントのコンテナは、同じ別名のまま新しい網につなぎ直す（起動しないテナントも。そのあと手で `docker start` できる）
+- 各サービスの `test-integration` は、成功しても落ちても（コンテナの起動に失敗しても）自分の作ったコンテナ・網・ボリュームを消す。provisioner と haas-provisioner は、`go test` が時間切れで止まったときのために、終わったあと `integration-clean` も流す（`KEEP=1` のときは残す）

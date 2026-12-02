@@ -29,7 +29,7 @@ function note(type: string, description: string) {
   console.log(`[${type}] ${description}`);
 }
 
-test("HaaS 経路：サブネットルーターと出口ノードを広告させ、画面で承認・取り消しする", async ({ page, browser, haasTrack, tailscale }) => {
+test("HaaS 経路：サブネットルーターと出口ノードを広告させ、画面で承認・取り消しする", { tag: "@slow" }, async ({ page, browser, haasTrack, tailscale }) => {
   test.setTimeout(25 * MIN);
   const env = await routesInstance(page, browser, haasTrack, "hsroutes");
   const { id, headscaleId, hs } = env;

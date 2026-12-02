@@ -193,18 +193,26 @@ export async function expectReconfigureWording(page: Page, opts: { section: bool
 export async function badgeLabelsWhileUpdating(page: Page, detailURL: string, timeout: number): Promise<string[]> {
   const seen: string[] = [];
   const until = Date.now() + timeout;
+  let lastRetry = "";
+  let done = false;
   while (Date.now() < until) {
     try {
       await page.goto(detailURL);
       const badge = page.locator(".inst-head [data-status]");
-      if ((await badge.getAttribute("data-status", { timeout: 5_000 })) !== "updating") break;
+      if ((await badge.getAttribute("data-status", { timeout: 5_000 })) !== "updating") {
+        done = true;
+        break;
+      }
       const label = (await badge.innerText()).trim();
       if (seen[seen.length - 1] !== label) seen.push(label);
     } catch (e) {
-      if (!/interrupted by another navigation|Execution context was destroyed|Timeout/.test(String(e))) throw e;
+      if (!/interrupted by another navigation|net::ERR_ABORTED|Execution context was destroyed|Timeout/.test(String(e))) throw e;
+      lastRetry = String(e).split("\n")[0];
     }
     await page.waitForTimeout(1_000);
   }
+  // 時間切れで抜けたとき、やり直しが続いていたなら原因を出しておく（集めた文の確かめは呼び出し側がする）
+  if (!done && lastRetry) console.warn(`badgeLabelsWhileUpdating: updating のまま時間切れ。最後にやり直したときの例外: ${lastRetry}`);
   return seen;
 }
 

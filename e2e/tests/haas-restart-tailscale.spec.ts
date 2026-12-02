@@ -34,7 +34,7 @@ function parsePing(text: string): { replies: Reply[]; missing: number[]; last: n
   return { replies, missing, last };
 }
 
-test("HaaS の再起動のあいだも、つながっている端末どうしの通信は続く（開発環境での確かめ）", async ({ page, browser, haasTrack, tailscale }) => {
+test("HaaS の再起動のあいだも、つながっている端末どうしの通信は続く（開発環境での確かめ）", { tag: "@slow" }, async ({ page, browser, haasTrack, tailscale }) => {
   test.setTimeout(30 * MIN);
   const env = await routesInstance(page, browser, haasTrack, "rst");
   const c1 = tailscale(env.headscaleId, "rst-c1");

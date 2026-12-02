@@ -232,24 +232,34 @@ export async function haasSubmitRequest(page: Page, headscaleId: string): Promis
 
 /** 詳細画面を読み直しながら、状態が want になるまで待つ（404 は "deleted"）。 */
 export async function waitHaasStatus(page: Page, id: string, want: string, timeout: number) {
-  await expect
-    .poll(
-      async () => {
-        let s: string | null;
-        try {
-          const res = await page.goto(`${HAAS_URL}/instances/${id}`);
-          if (res?.status() === 404) return "deleted";
-          s = await statusBadge(page).getAttribute("data-status", { timeout: 5_000 });
-        } catch (e) {
-          if (/interrupted by another navigation|Execution context was destroyed|Timeout/.test(String(e))) return "retry";
-          throw e;
-        }
-        if (s === "failed" && want !== "failed") throw new Error(`構築・変更に失敗しました（${id}）`);
-        return s;
-      },
-      { timeout, intervals: [2_000, 3_000, 5_000] },
-    )
-    .toBe(want);
+  // やり直し（画面の移動がぶつかった、など）が続いたまま時間切れになったときに原因が見えるよう、最後の例外を覚えておく
+  let lastRetry = "";
+  try {
+    await expect
+      .poll(
+        async () => {
+          let s: string | null;
+          try {
+            const res = await page.goto(`${HAAS_URL}/instances/${id}`);
+            if (res?.status() === 404) return "deleted";
+            s = await statusBadge(page).getAttribute("data-status", { timeout: 5_000 });
+          } catch (e) {
+            if (/interrupted by another navigation|net::ERR_ABORTED|Execution context was destroyed|Timeout/.test(String(e))) {
+              lastRetry = String(e).split("\n")[0];
+              return "retry";
+            }
+            throw e;
+          }
+          if (s === "failed" && want !== "failed") throw new Error(`構築・変更に失敗しました（${id}）`);
+          return s;
+        },
+        { timeout, intervals: [2_000, 3_000, 5_000] },
+      )
+      .toBe(want);
+  } catch (e) {
+    if (lastRetry && e instanceof Error) e.message += `\n最後にやり直したときの例外: ${lastRetry}`;
+    throw e;
+  }
 }
 
 /** 確認の入力をして取り下げ・削除する（利用者・管理者共通）。 */

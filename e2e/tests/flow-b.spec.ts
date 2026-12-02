@@ -1,13 +1,23 @@
 // 流れ B：申請 → 承認 → 構築 → 稼働 → NetBox にログイン → MCP サーバー → プラグインと MCP サーバーの変更 → 削除
-// provisioner が動いていないときは skip する（E2E_PROVISIONER=1 で強制的に流せる）。
+// あわせて、NaaS と HaaS で同じ ID（もとは haas-isolation.spec.ts の「NaaS と HaaS で同じ ID」）：同じ ID の HaaS の
+// インスタンスを並べて作っても互いに影響せず、NaaS の方を消しても HaaS の方が残る。NetBox の構築（数分かかり、provisioner は
+// 1 件ずつ処理する）を 1 回で済ませるため、流れ B のインスタンスをそのまま使う。HaaS の確かめは、流れ B の各段階の状態を
+// 変えない（HaaS の操作は HaaS のインスタンスだけを変える）。NaaS の削除は 1 回だけで、流れ B と同じ ID の確かめの両方がそれを見る。
+// provisioner が動いていないときは skip する（E2E_PROVISIONER=1 で強制的に流せる）。haas-provisioner が動いていないときは、
+// 同じ ID の確かめだけを飛ばす（E2E_HAAS_PROVISIONER=1 で強制）。
+// 実際にインスタンスを構築するので、遅い組（タグ @slow。make e2e-slow）に入る。
 import { get as httpGet } from "node:http";
 import { get as httpsGet } from "node:https";
 import type { APIRequestContext, Page, Request, Response } from "@playwright/test";
-import { test, expect, provisionerAvailable } from "../helpers/fixtures";
-import { adminLogin, login, signupVerified } from "../helpers/auth";
-import { USER_URL, newNetboxId, tenantURL } from "../helpers/env";
+import { provisionerAvailable } from "../helpers/fixtures";
+import { adminLogin, haasLogin, login, signupVerified } from "../helpers/auth";
+import { HAAS_URL, USER_URL, haasTenantURL, newNetboxId, tenantURL } from "../helpers/env";
 import { credentialsIn, waitForMail } from "../helpers/mailpit";
 import { adminApprove, confirmDelete, csrfOf, expectFlash, pluginKeys, statusBadge } from "../helpers/portal";
+import {
+  test, expect, approveAsAdmin, createHsUser, docker, haasConfirmDelete, haasProvisionerAvailable, haasRequest, tabURL, tenantContainers,
+  waitHaasStatus,
+} from "../helpers/haas";
 import { shoot } from "../helpers/shots";
 
 const MIN = 60_000;
@@ -16,25 +26,35 @@ test.skip(!provisionerAvailable(), "provisioner が動いていないため skip
 
 // 詳細画面を読み直しながら、状態が want になるまで待つ。
 async function waitStatus(page: Page, id: string, want: string, timeout: number) {
-  await expect
-    .poll(
-      async () => {
-        // 処理中の画面は自分でも読み直すので、遷移がぶつかったら次の回でやり直す。
-        let s: string | null;
-        try {
-          const res = await page.goto(`${USER_URL}/instances/${id}`);
-          if (res?.status() === 404) return "deleted";
-          s = await statusBadge(page).getAttribute("data-status", { timeout: 5_000 });
-        } catch (e) {
-          if (/interrupted by another navigation|Execution context was destroyed|Timeout/.test(String(e))) return "retry";
-          throw e;
-        }
-        if (s === "failed") throw new Error(`構築・変更に失敗しました（${id}）`);
-        return s;
-      },
-      { timeout, intervals: [5_000, 10_000] },
-    )
-    .toBe(want);
+  // やり直し（画面の移動がぶつかった、など）が続いたまま時間切れになったときに原因が見えるよう、最後の例外を覚えておく
+  let lastRetry = "";
+  try {
+    await expect
+      .poll(
+        async () => {
+          // 処理中の画面は自分でも読み直すので、遷移がぶつかったら次の回でやり直す。
+          let s: string | null;
+          try {
+            const res = await page.goto(`${USER_URL}/instances/${id}`);
+            if (res?.status() === 404) return "deleted";
+            s = await statusBadge(page).getAttribute("data-status", { timeout: 5_000 });
+          } catch (e) {
+            if (/interrupted by another navigation|net::ERR_ABORTED|Execution context was destroyed|Timeout/.test(String(e))) {
+              lastRetry = String(e).split("\n")[0];
+              return "retry";
+            }
+            throw e;
+          }
+          if (s === "failed") throw new Error(`構築・変更に失敗しました（${id}）`);
+          return s;
+        },
+        { timeout, intervals: [5_000, 10_000] },
+      )
+      .toBe(want);
+  } catch (e) {
+    if (lastRetry && e instanceof Error) e.message += `\n最後にやり直したときの例外: ${lastRetry}`;
+    throw e;
+  }
 }
 
 // 毎回新しい接続（keep-alive なし）で GET し、状態コードを返す。返らなければ timeout で失敗にする。
@@ -98,8 +118,10 @@ async function provisionToken(req: APIRequestContext, base: string, username: st
   return tok.version === 2 && tok.key ? `nbt_${tok.key}.${tok.token}` : String(tok.token);
 }
 
-test("流れ B：構築して NetBox にログインし、MCP サーバーを使い、プラグインと MCP サーバーを変えて削除する", async ({ page, browser, track }) => {
+test("流れ B：構築して NetBox にログインし、MCP サーバーを使い、プラグインと MCP サーバーを変えて削除する（同じ ID の HaaS は残る）", { tag: "@slow" }, async ({ page, browser, track, haasTrack }) => {
   test.setTimeout(45 * MIN);
+  const withHaas = haasProvisionerAvailable();
+  if (!withHaas) test.info().annotations.push({ type: "skipped-step", description: "haas-provisioner が動いていないため、NaaS と HaaS で同じ ID の確かめを飛ばす" });
   const user = await signupVerified(page, "flowb");
   await login(page, user);
   const keys = await pluginKeys(page);
@@ -131,6 +153,20 @@ test("流れ B：構築して NetBox にログインし、MCP サーバーを使
     await expect(page.locator("body")).toHaveAttribute("data-poll-url", `/instances/${id}/status`);
     await shoot(page, "user-provisioning");
   });
+
+  // 同じ ID の HaaS のインスタンス（NaaS の構築を待つあいだに作る。HaaS は別の順番待ちなので、NaaS の構築の後ろに並ばない）
+  const haasBase = haasTenantURL(netboxId);
+  let haasInst = "";
+  if (withHaas) {
+    await test.step("NaaS と HaaS で同じ ID：HaaS でも同じ ID が空いていて、申請と構築ができる", async () => {
+      await haasLogin(page, user);
+      haasInst = await haasRequest(page, netboxId);
+      haasTrack(haasInst, netboxId);
+      await approveAsAdmin(browser, haasInst);
+      await waitHaasStatus(page, haasInst, "running", 15 * MIN);
+      await createHsUser(page, haasInst, "bob");
+    });
+  }
 
   await test.step("稼働中になる（最長 15 分）", async () => {
     await waitStatus(page, id, "running", 15 * MIN);
@@ -173,6 +209,20 @@ test("流れ B：構築して NetBox にログインし、MCP サーバーを使
     expect(days).toBeLessThanOrEqual(60);
     await expect(page.locator(`form[action="/instances/${id}/extend"] button[type="submit"]`)).toBeDisabled();
   });
+
+  if (withHaas) {
+    await test.step("NaaS と HaaS で同じ ID：名前（compose プロジェクト、Traefik の設定）がぶつからず、両方が応える", async () => {
+      const naasProjects = docker(["ps", "--filter", `label=io.naas.tenant=${netboxId}`, "--format", '{{.Label "com.docker.compose.project"}}']).trim().split("\n").filter(Boolean);
+      const haasProjects = docker(["ps", "--filter", `label=io.haas.tenant=${netboxId}`, "--format", '{{.Label "com.docker.compose.project"}}']).trim().split("\n").filter(Boolean);
+      expect(new Set(haasProjects)).toEqual(new Set([`haas-t-${netboxId}`]));
+      expect(naasProjects.length).toBeGreaterThan(0);
+      expect(naasProjects.every((p) => p !== `haas-t-${netboxId}`)).toBe(true);
+      const dyn = docker(["exec", "platform-dev-traefik-1", "ls", "/dynamic"]);
+      expect(dyn).toContain(`haas-tenant-${netboxId}.yml`);
+      expect((await page.request.get(`${base}/login/`)).status()).toBe(200);
+      expect((await page.request.get(`${haasBase}/health`)).status()).toBe(200);
+    });
+  }
 
   const nb = await browser.newContext();
   let password = "";
@@ -293,5 +343,39 @@ test("流れ B：構築して NetBox にログインし、MCP サーバーを使
       .poll(async () => (await page.request.get(`${base}/`, { maxRedirects: 0 })).status(), { timeout: 2 * MIN })
       .toBe(404);
     await waitForMail(user.email, "instance_deleted", { contains: netboxId, timeout: 2 * MIN });
+    // NetBox の画面の経路（/login/）も 404。テナントのコンテナが全部消える
+    await expect
+      .poll(async () => (await page.request.get(`${base}/login/`, { maxRedirects: 0 })).status(), { timeout: 10 * MIN, intervals: [5_000] })
+      .toBe(404);
+    await expect
+      .poll(() => docker(["ps", "-a", "--filter", `label=io.naas.tenant=${netboxId}`, "-q"]).trim(), { timeout: 5 * MIN, intervals: [5_000] })
+      .toBe("");
   });
+
+  if (withHaas) {
+    await test.step("NaaS と HaaS で同じ ID：NaaS の方を消しても、HaaS の方（コンテナ、Traefik の設定、ユーザー）は残る", async () => {
+      expect((await page.request.get(`${haasBase}/health`)).status()).toBe(200);
+      expect(tenantContainers(netboxId).length).toBe(1);
+      await page.goto(tabURL(haasInst, "users"));
+      await expect(page.locator('[data-testid="users"] a.rowlink')).toHaveText("bob");
+      expect(docker(["exec", "platform-dev-traefik-1", "ls", "/dynamic"])).toContain(`haas-tenant-${netboxId}.yml`);
+    });
+
+    await test.step("NaaS と HaaS で同じ ID：HaaS の方も消すと 404 になる", async () => {
+      await page.goto(`${HAAS_URL}/instances/${haasInst}`);
+      await haasConfirmDelete(page, netboxId);
+      await waitHaasStatus(page, haasInst, "deleted", 5 * MIN);
+      // Traefik が設定ファイルの削除を反映するまでは、消えたコンテナへの経路が残って 502 になることがある。
+      // 502 は途中の状態として許し、短い間隔で 404 になるまで待つ（それ以外の状態コードは失敗にする）
+      const seen = new Set<number>();
+      await expect
+        .poll(async () => {
+          const st = (await page.request.get(`${haasBase}/health`, { maxRedirects: 0 })).status();
+          seen.add(st);
+          return st;
+        }, { timeout: 30_000, intervals: [250, 500, 1_000] })
+        .toBe(404);
+      expect([...seen].filter((st) => st !== 404 && st !== 502), "途中の状態コード").toEqual([]);
+    });
+  }
 });

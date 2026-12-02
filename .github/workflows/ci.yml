@@ -1,0 +1,93 @@
+# 単体試験と検査（手元の make test に当たるもの）と、使い捨ての MySQL で流す結合試験（tenant、haas-tenant）。
+# provisioner と haas-provisioner の結合試験と E2E は入れない（NetBox のイメージを組むのが重い。手元で流す。docs/operations.md 9 章）。
+# 秘密は使わない。action はコミットの SHA で固定する（版は行末の注釈）。
+name: ci
+
+# push は main だけ（ほかのブランチは pull request で流れる。同じコミットで 2 回流れたり、タグで流れたりしないように）
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+# 同じ pull request で新しく走ったら、古い実行を取り消す。main の実行は取り消さない（コミットごとに結果を残す）
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # services/ の Go のモジュール（go.mod のあるディレクトリ）の一覧。make test と同じく、足したモジュールも自動で入る
+  modules:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      list: ${{ steps.ls.outputs.list }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: ls
+        run: echo "list=$(ls services/*/go.mod | cut -d/ -f2 | jq -R . | jq -sc .)" >> "$GITHUB_OUTPUT"
+
+  # モジュールごとに gofmt の検査、go vet（タグなしと integration）、go test -race（make test-go-<モジュール>）
+  go:
+    needs: modules
+    name: go (${{ matrix.module }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        module: ${{ fromJSON(needs.modules.outputs.list) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Go の版は各モジュールの go.mod（go 1.27、toolchain go1.27.4）に合わせる。モジュールのキャッシュとビルドのキャッシュは go.sum ごと
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: services/${{ matrix.module }}/go.mod
+          cache-dependency-path: services/${{ matrix.module }}/go.sum
+      # 値は run に直接埋めず、環境変数で渡す
+      - env:
+          MODULE: ${{ matrix.module }}
+        run: make "test-go-$MODULE"
+
+  # NaaS と HaaS に写して置いている部品、計装の共通部分、Traefik の管理ページの置き方の検査と、E2E の型検査
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: make check-shared check-telemetry check-traefik
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: e2e/package-lock.json
+      - run: make test-tsc
+
+  # 使い捨ての MySQL 8.4（コンテナ、データは tmpfs）で流す結合試験。終わったら make がコンテナを片付ける
+  integration:
+    name: integration (${{ matrix.module }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        module: [tenant, haas-tenant]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: services/${{ matrix.module }}/go.mod
+          cache-dependency-path: services/${{ matrix.module }}/go.sum
+      - env:
+          MODULE: ${{ matrix.module }}
+        run: make -C "services/$MODULE" test-integration

@@ -36,6 +36,8 @@ const tabPosts: [string, Record<string, string>][] = [
   ["/extend", {}],
 ];
 
+// 稼働中のインスタンスを構築するが、Headscale だけ（10 秒ほど）で NetBox の順番待ちには並ばない。
+// 権限の確かめなので、ふだんの速い組（make e2e-fast）に入れておく（タグ @slow を付けない）
 test.describe("稼働中のインスタンスに対して", () => {
   test.skip(!haasProvisionerAvailable(), "haas-provisioner が動いていないため skip（E2E_HAAS_PROVISIONER=1 で強制）");
 
