@@ -234,7 +234,8 @@ func TestExpiryHelpers(t *testing.T) {
 	if st := New(nil, nil, Config{ExtendWindowDays: 2}).noticeStages(); len(st) != 2 || st[0] != 2 || st[1] != 1 {
 		t.Errorf("noticeStages(window=2) = %v", st)
 	}
-	now := time.Now()
+	// Service.Now はマイクロ秒に丸める。時計がナノ秒まで刻む環境（Linux）でも窓の境がずれないよう、同じ単位に丸めておく
+	now := time.Now().Truncate(time.Microsecond)
 	s.now = func() time.Time { return now }
 	in := &Instance{Status: state.Running, ExpiresAt: &Timestamp{now.Add(11 * day)}}
 	s.fillExpiry(in)
