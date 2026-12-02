@@ -193,6 +193,8 @@ func Message(code string) string {
 		return "まだ延長できません。延長できるのは、有効期限が近づいてからです"
 	case "capacity_exceeded":
 		return "全体の稼働数が上限に達しているため、承認できません"
+	case api.CodeRestartCooldown:
+		return "前の再起動から時間がたっていません。少し待ってから、もう一度お試しください"
 	case api.CodeUnavailable:
 		return "内部のサービスに接続できませんでした。しばらくしてから、もう一度お試しください"
 	}

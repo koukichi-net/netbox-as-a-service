@@ -29,15 +29,23 @@ func (t *task) registerStoredSecrets() {
 		t.rec.AddSecrets(apiKeySecrets(k.Key)...)
 	}
 	// reconfigure の巻き戻しでは、前の config.yaml（前のクライアントシークレット）で起動し直す
-	if body, err := t.w.Store.ReadConfig(t.id); err == nil {
-		var doc any
-		if yaml.Unmarshal(body, &doc) == nil {
-			t.rec.AddUserSecrets(joblog.SecretStrings(doc)...)
-		}
-	}
+	t.rec.AddUserSecrets(t.storedConfigSecrets()...)
 	// 利用者が決める値は、外から来た行にだけ掛ける（8 文字以上。joblog.Recorder.AddUserSecrets）
 	if user, err := stack.ParseUserConfig(t.job.Instance.UserConfig); err == nil {
 		t.rec.AddUserSecrets(stack.SecretValues(user)...)
 		t.rec.AddUserSecrets(joblog.SecretStrings(user)...)
 	}
+}
+
+// storedConfigSecrets は、保存してある config.yaml の中の利用者の秘密（名前に secret などを含むキーの値）を返す。
+func (t *task) storedConfigSecrets() []string {
+	body, err := t.w.Store.ReadConfig(t.id)
+	if err != nil {
+		return nil
+	}
+	var doc any
+	if yaml.Unmarshal(body, &doc) != nil {
+		return nil
+	}
+	return joblog.SecretStrings(doc)
 }

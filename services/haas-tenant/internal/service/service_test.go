@@ -265,3 +265,30 @@ func TestTooManyRequests(t *testing.T) {
 		t.Errorf("errTooManyRequests = %+v", e)
 	}
 }
+
+// 再起動の冷却時間：残りは秒に切り上げ、0 秒にはしない（Retry-After: 0 だとすぐやり直されるため）
+func TestRestartCooldownError(t *testing.T) {
+	for wait, want := range map[time.Duration]int{2500 * time.Millisecond: 3, 300 * time.Second: 300, time.Millisecond: 1} {
+		var e *Error
+		if !errors.As(errRestartCooldown(wait), &e) || e.Status != 429 || e.Code != "restart_cooldown" || e.RetryAfter != want ||
+			!strings.Contains(e.Message, "秒") {
+			t.Errorf("errRestartCooldown(%v) = %+v, want RetryAfter %d", wait, e, want)
+		}
+	}
+}
+
+// active_job_type は終わっていないジョブがあるときだけ出す（無ければ項目ごと省く）。queue_position などの今の項目は変えない
+func TestActiveJobTypeJSON(t *testing.T) {
+	b, err := json.Marshal(&Instance{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), "active_job_type") || !strings.Contains(string(b), `"queue_position":null`) {
+		t.Errorf("ジョブが無いとき: %s", b)
+	}
+	jt := state.JobRestart
+	b, _ = json.Marshal(&Instance{ActiveJobType: &jt})
+	if !strings.Contains(string(b), `"active_job_type":"restart"`) {
+		t.Errorf("restart のとき: %s", b)
+	}
+}

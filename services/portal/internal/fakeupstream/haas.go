@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -61,6 +62,10 @@ type HInstance struct {
 	Settings     map[string]any `json:"-"`
 	ClientSecret string         `json:"-"`
 	advanceAt    time.Time
+	// job、jobID、lastRestart は Instance と同じ（再起動のジョブと、利用者の再起動の間隔。応答には出さない）。
+	job         string
+	jobID       string
+	lastRestart time.Time
 }
 
 func (in HInstance) extendableFrom() *time.Time {
@@ -105,9 +110,10 @@ func (in HInstance) MarshalJSON() ([]byte, error) {
 		TTLDays          int        `json:"ttl_days"`
 		ExtendDays       int        `json:"extend_days"`
 		ExtendWindowDays int        `json:"extend_window_days"`
+		ActiveJobType    string     `json:"active_job_type,omitempty"`
 	}{plain(in), nullIfEmpty(in.RejectReason), nullIfEmpty(in.HeadscaleVersion), nullIfEmpty(in.HeadscaleImage),
 		nullIfEmpty(in.LastError), nullIfEmpty(in.ApprovedBy), qp, failedJob, nullIfEmpty(in.DeleteReason),
-		in.extendable(time.Now()), in.extendableFrom(), days(TTL), days(ExtendBy), days(ExtendWindow)})
+		in.extendable(time.Now()), in.extendableFrom(), days(TTL), days(ExtendBy), days(ExtendWindow), activeJobType(in.Status, in.job)})
 }
 
 // HaaS は haas-tenant と haas-control の偽物。
@@ -154,7 +160,8 @@ func NewHaaS(tokens HaaSTokens, baseDomain string) *HaaS {
 // rateLimited は、前の設定の変更・作り直しの受け付けから RateWindow がたっていなければ 429 を返す。
 func (h *HaaS) rateLimited(w http.ResponseWriter, id string) bool {
 	if h.RateWindow > 0 && time.Since(h.lastChange[id]) < h.RateWindow {
-		w.Header().Set("Retry-After", "30")
+		// Retry-After は RateWindow の秒数（既定は 30。切り上げ）
+		w.Header().Set("Retry-After", strconv.Itoa(int((h.RateWindow+time.Second-1)/time.Second)))
 		writeErr(w, 429, "too_many_requests", "少し待ってから、もう一度お試しください", nil)
 		return true
 	}
@@ -267,7 +274,7 @@ var haasUserRoutes = map[string]bool{
 	"GET /v1/headscale-ids/:id/availability": true, "POST /v1/instances": true, "GET /v1/instances": true,
 	"GET /v1/instances/:id": true, "DELETE /v1/instances/:id": true, "POST /v1/instances/:id/extend": true,
 	"GET /v1/instances/:id/settings": true, "PUT /v1/instances/:id/settings": true, "POST /v1/settings/import": true,
-	"GET /v1/instances/:id/config": true, "POST /v1/instances/:id/reconfigure": true,
+	"GET /v1/instances/:id/config": true, "POST /v1/instances/:id/reconfigure": true, "POST /v1/instances/:id/restart": true,
 }
 
 // hpattern は ID の部分を :id などに置き換える。
@@ -410,7 +417,7 @@ func (h *HaaS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Disposition", `attachment; filename="`+it.HeadscaleID+`-config.yaml"`)
 		_, _ = w.Write([]byte(h.exportConfig(it)))
 	case "POST /v1/instances/:id/approve", "POST /v1/instances/:id/reject", "POST /v1/instances/:id/retry",
-		"DELETE /v1/instances/:id", "POST /v1/instances/:id/extend":
+		"DELETE /v1/instances/:id", "POST /v1/instances/:id/extend", "POST /v1/instances/:id/restart":
 		for _, k := range []string{"actor_id", "actor_role"} {
 			if str(k) == "" && r.URL.Query().Get(k) != "" {
 				in[k] = r.URL.Query().Get(k)
@@ -642,6 +649,11 @@ func (h *HaaS) transition(w http.ResponseWriter, parts []string, in map[string]a
 			return
 		}
 		if role == "user" && str("actor_id") != it.OwnerID {
+			// 再起動は、他人のものを見つからないものと同じ 404 にする（haas-tenant の restart と同じ）
+			if action == "restart" {
+				writeErr(w, 404, "not_found", "インスタンスが見つかりません", nil)
+				return
+			}
 			writeErr(w, 403, "forbidden", "自分のインスタンスだけを操作できます", nil)
 			return
 		}
@@ -678,10 +690,28 @@ func (h *HaaS) transition(w http.ResponseWriter, parts []string, in map[string]a
 			bad()
 			return
 		}
-		next := map[string]string{"provision": "provisioning", "reconfigure": "updating", "destroy": "deleting"}[it.FailedJobType]
+		next := map[string]string{"provision": "provisioning", "reconfigure": "updating", "restart": "updating", "destroy": "deleting"}[it.FailedJobType]
 		detail["failed_job_type"] = it.FailedJobType
+		it.job = ""
+		if it.FailedJobType == "restart" {
+			it.job, it.lastRestart = "restart", now
+		}
 		it.Status, it.LastError, it.FailedJobType, evType = next, "", "", "retried"
 		h.enqueue(it)
+	case "restart":
+		// haas-tenant と同じ順に確かめる：持ち主（上で 404）→ 稼働中か（409）→ 利用者だけ前の再起動からの間隔（429）
+		if it.Status != "running" {
+			bad()
+			return
+		}
+		if role == "user" && !it.lastRestart.IsZero() && now.Sub(it.lastRestart) < RestartCooldown {
+			writeRestartCooldown(w, RestartCooldown-now.Sub(it.lastRestart))
+			return
+		}
+		it.lastRestart = now
+		it.Status, it.job, evType = "updating", "restart", "restart_requested"
+		h.enqueue(it)
+		it.jobID = h.Jobs.add(Job{ID: h.nextID("JOB"), InstanceID: it.ID, Type: "restart", Status: "queued", CreatedAt: now}, now).ID
 	case "extend":
 		if it.Status == "deleting" || it.Status == "deleted" || it.ExpiresAt == nil {
 			bad()
@@ -743,6 +773,12 @@ func (h *HaaS) tick() {
 			next, ev, jobType = "running", "job_succeeded", "provision"
 		case "updating":
 			next, ev, jobType = "running", "job_succeeded", "reconfigure"
+			if it.job == "restart" {
+				jobType = "restart"
+				h.Jobs.finishRestart(it.jobID, restartScript(now, "haas-t-"+it.HeadscaleID, []string{"headscale"},
+					"headscale", now.UTC().Format(time.RFC3339)+" INF listening and serving HTTP on: 0.0.0.0:8080"), now)
+				it.job, it.jobID = "", ""
+			}
 		case "deleting":
 			next, ev, jobType = "deleted", "job_succeeded", "destroy"
 		default:
@@ -768,6 +804,15 @@ func (h *HaaS) tick() {
 			it.advanceAt = time.Time{}
 			h.dequeue()
 		}
+	}
+}
+
+// MarkRestarted は、at に再起動したことにする（撮影と試験で、間隔をあけずに再起動した画面を作る）。
+func (h *HaaS) MarkRestarted(id string, at time.Time) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if it, ok := h.Instances[id]; ok {
+		it.lastRestart = at
 	}
 }
 

@@ -271,7 +271,7 @@ func checkAPIKey(k string) error {
 	return nil
 }
 
-// CompleteJob はジョブを成功にする。provision と reconfigure は running に、destroy は deleted にする。
+// CompleteJob はジョブを成功にする。provision、reconfigure、restart は running に、destroy は deleted にする。
 // 同じ lease_id で成功済みのジョブを重ねて complete しても成功とする（送り直しのため）。
 func (s *Service) CompleteJob(ctx context.Context, jobID string, rep JobReport, res CompleteResult) error {
 	if err := rep.check(); err != nil {

@@ -50,8 +50,11 @@ type Instance struct {
 	DeleteReason string `json:"delete_reason"`
 	// LastRollbackAt はプラグインの変更を巻き戻した時刻（次の変更が成功したら nil）。
 	LastRollbackAt *time.Time `json:"last_rollback_at"`
-	// FailedJobType は failed のとき、失敗したジョブの種類（provision / reconfigure / destroy）。それ以外は空。
+	// FailedJobType は failed のとき、失敗したジョブの種類（provision / reconfigure / destroy / restart）。それ以外は空。
 	FailedJobType string `json:"failed_job_type"`
+	// ActiveJobType は終わっていないジョブ（順番待ちか実行中）の種類（provision / reconfigure / restart / destroy）。
+	// 無ければ tenant は項目を省く（古い tenant も返さない）。updating のときに、変更か再起動かを出し分けるのに使う。
+	ActiveJobType string `json:"active_job_type,omitempty"`
 	// MCPEnabled は NetBox MCP サーバーを動かすか。MCPURL はその公開 URL（無効なら空）。
 	MCPEnabled bool      `json:"mcp_enabled"`
 	MCPURL     string    `json:"mcp_url"`
@@ -67,7 +70,13 @@ const (
 	JobProvision   = "provision"
 	JobReconfigure = "reconfigure"
 	JobDestroy     = "destroy"
+	// JobRestart は再起動（POST /v1/instances/{id}/restart で積まれる）。
+	JobRestart = "restart"
 )
+
+// CodeRestartCooldown は、同じインスタンスを前の再起動から間もなく再起動しようとしたときの 429 のコード
+// （待つ秒数は RetryAfterOf で読む。管理者には掛からない）。
+const CodeRestartCooldown = "restart_cooldown"
 
 type Plugin struct {
 	Key      string `json:"key"`
@@ -248,6 +257,20 @@ func (t *Tenant) DeleteInstance(ctx context.Context, id, actorID, actorRole stri
 func (t *Tenant) Extend(ctx context.Context, id, actorID, actorRole string) (*Instance, error) {
 	var out instanceEnvelope
 	err := t.do(ctx, http.MethodPost, "/v1/instances/"+url.PathEscape(id)+"/extend",
+		map[string]string{"actor_id": actorID, "actor_role": actorRole}, &out)
+	if err != nil {
+		return nil, err
+	}
+	return &out.Instance, nil
+}
+
+// Restart はインスタンスを再起動する（POST /v1/instances/{id}/restart {actor_id, actor_role}）。
+// running のときだけ受け付け、updating にして restart のジョブを積む（それ以外は 409 invalid_state）。
+// 無いか、利用者が持ち主でなければ 404。利用者は前の再起動から tenant の RESTART_COOLDOWN_SECONDS（既定 300 秒）の
+// あいだ 429 restart_cooldown（待つ秒数は本文の retry_after_seconds と Retry-After。RetryAfterOf で読む）。
+func (t *Tenant) Restart(ctx context.Context, id, actorID, actorRole string) (*Instance, error) {
+	var out instanceEnvelope
+	err := t.do(ctx, http.MethodPost, "/v1/instances/"+url.PathEscape(id)+"/restart",
 		map[string]string{"actor_id": actorID, "actor_role": actorRole}, &out)
 	if err != nil {
 		return nil, err

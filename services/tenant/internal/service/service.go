@@ -38,6 +38,8 @@ type Config struct {
 	LockDuration        time.Duration // ジョブのロック期間（既定 2 分）
 	MaxAttempts         int           // retryable な失敗を queued に戻す上限（既定 3）
 	JobLogRetentionDays int           // ジョブが終わってからログを残す日数（既定 30）
+	// RestartCooldown は、利用者の再起動を同じインスタンスで受け付ける最短の間隔（前の restart のジョブを積んでから。0 なら制限しない。管理者には掛けない）
+	RestartCooldown time.Duration
 }
 
 // Kicker はコミット後にメール依頼の送信を促す相手（outbox.Dispatcher）。
@@ -199,12 +201,18 @@ const queuePositionCol = `(SELECT (SELECT COUNT(*) FROM jobs q WHERE q.status = 
 // failedJobTypeCol は、最後に失敗したジョブの種類（API では failed のときだけ出す）。
 const failedJobTypeCol = `(SELECT fj.type FROM jobs fj WHERE fj.id = instances.last_failed_job_id)`
 
+// activeJobTypeCol は、インスタンスの終わっていないジョブ（queued か running）の種類。ふつうは 1 件だけだが、
+// 複数あれば running のものを、無ければ claim と同じ順（created_at, id）で先頭の queued のものを選ぶ。無ければ NULL。
+// 一覧でも行ごとに別の問い合わせを投げず、同じ SELECT の中で引く（同じ文の中なので、status と同じ時点の読みになる）。
+const activeJobTypeCol = `(SELECT aj.type FROM jobs aj WHERE aj.instance_id = instances.id AND aj.status IN ('queued','running')
+	ORDER BY aj.status = 'running' DESC, aj.created_at, aj.id LIMIT 1)`
+
 // selectInstance は instances を読む SELECT の列。行ロックを取る読み（forUpdate）では、ほかの表を見る列を計算しない。
 func selectInstance(forUpdate bool) string {
 	if forUpdate {
-		return "SELECT " + instanceCols + "NULL, NULL"
+		return "SELECT " + instanceCols + "NULL, NULL, NULL"
 	}
-	return "SELECT " + instanceCols + failedJobTypeCol + ", " + queuePositionCol
+	return "SELECT " + instanceCols + failedJobTypeCol + ", " + queuePositionCol + ", " + activeJobTypeCol
 }
 
 type scanner interface{ Scan(dest ...any) error }
@@ -218,6 +226,7 @@ func (s *Service) scanInstance(sc scanner) (*Instance, error) {
 		createdAt, updatedAt                                time.Time
 		deletedAt                                           sql.NullTime
 		queuePos                                            sql.NullInt64
+		activeJobType                                       sql.NullString
 		failedJobType                                       sql.NullString
 		prevMCP                                             sql.NullBool
 		expiresAt                                           sql.NullTime
@@ -226,7 +235,7 @@ func (s *Service) scanInstance(sc scanner) (*Instance, error) {
 	)
 	if err := sc.Scan(&in.ID, &in.NetboxID, &in.OwnerID, &in.OwnerEmail, &in.OwnerName, &in.Status, &plugins, &prevPlugins, &in.MCPEnabled, &prevMCP, &in.Note,
 		&rejectReason, &netboxVersion, &netboxImage, &lastError, &lastFailedJob, &approvedBy, &createdAt, &updatedAt, &deletedAt,
-		&expiresAt, &in.ExpiryNoticeStage, &deleteReason, &lastRollback, &failedJobType, &queuePos); err != nil {
+		&expiresAt, &in.ExpiryNoticeStage, &deleteReason, &lastRollback, &failedJobType, &queuePos, &activeJobType); err != nil {
 		return nil, err
 	}
 	if err := json.Unmarshal(plugins, &in.Plugins); err != nil {
@@ -252,6 +261,10 @@ func (s *Service) scanInstance(sc scanner) (*Instance, error) {
 	if failedJobType.Valid && in.Status == state.Failed {
 		jt := state.JobType(failedJobType.String)
 		in.FailedJobType = &jt
+	}
+	if activeJobType.Valid {
+		jt := state.JobType(activeJobType.String)
+		in.ActiveJobType = &jt
 	}
 	if queuePos.Valid {
 		n := int(queuePos.Int64)

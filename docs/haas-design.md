@@ -122,9 +122,16 @@ Headscale は起動のときに DERP の一覧（`controlplane.tailscale.com`）
 
 最初のユーザーは作らない（利用者がポータルで作る。空のときの画面で案内する）。
 
-### 3.4 設定の変更（reconfigure）と削除
+### 3.4 設定の変更（reconfigure）、再起動（restart）と削除
 
 - reconfigure：新しい `config.yaml` を書き、中身が変わっていればコンテナを作り直し、healthy と Traefik 越しの `/health` を待つ。そのあと運営用の API キーが有効かを確かめ、無効なら作り直す（complete では毎回 `api_key` を返す）。設定を変えない reconfigure（「接続を直す」）では、コンテナを作り直さずにキーだけを確かめる。失敗したら前の `config.yaml` に戻して起動し直し、ジョブを fail する（haas-tenant が settings を前の値に戻す。NaaS のプラグイン変更の巻き戻しと同じ）
+- restart（利用者の再起動）：`headscale` のコンテナを作り直さずに止めて起動し直す。段階は `restart` → `wait_healthy`。やり方は NaaS と同じ（design.md 6 章「restart」）：
+  プロジェクト名 `haas-t-<headscale_id>` と状態の置き場の compose ファイルを付けて `docker compose stop --timeout 30` → `docker compose start`（`up` は使わない）。
+  headscale_id は先に規則で検査し、compose ファイルかコンテナが無ければ、止めも起動もせず、構築し直さずに retryable=false で失敗する
+  （エラー文と取れる手は NaaS と同じ：管理者ポータルの「やり直す」は restart を積み直すだけなので、利用者に削除して申請し直してもらうか、管理者がホストで手で直してから「やり直す」を押す）。
+  `config.yaml`、compose、Traefik の設定、運営用の API キーは書き換えない（キーの確認もしない。complete に `api_key` を付けないので、haas-tenant は保存してあるキーをそのまま使う）。データのボリュームには触れない。
+  起動の確かめ方は provision の 3. と同じ（`headscale` が healthy。設定のハッシュのラベルは見ない）で、Traefik 越しの `/health` は確かめない。complete の result は `headscale_version`、`headscale_image`。
+  止めたあとで失敗したら、止まったままの `headscale` を `docker compose start` で起動してみてから（段階 `recover`）fail する（retryable。巻き戻しは無い）
 - destroy：Traefik の設定を消し、`docker compose down -v`、状態の置き場を消し、`io.haas.tenant` のラベルで残りを掃除する
 - 版の更新は 1.0 では扱わない（Headscale はマイナー版の飛び越しと格下げを拒むので、全テナントを 1 つずつ上げる仕組みが要る。構築したイメージは `headscale_image` に記録しておく）
 
@@ -199,6 +206,7 @@ NaaS の tenant から、プラグインと MCP を除き、設定を足した�
 | `GET /v1/instances/{id}/settings` | user、admin | `{settings}`（シークレットは `client_secret_set`） |
 | `PUT /v1/instances/{id}/settings` | user、admin | `{actor_id, actor_role, settings}`。全体の置き換え（省いた項目は既定値）。検査して保存し、reconfigure を積む（状態は `updating`）。`running` のときだけ。中身が今と同じなら何も積まない。前の変更の受け付けから `SETTINGS_MIN_INTERVAL`（既定 30 秒）は 429 |
 | `POST /v1/instances/{id}/reconfigure` | user、admin | 「接続を直す」。settings を変えずに reconfigure を積む（運営用の API キーの作り直し）。履歴の種類は `repair_requested`。回数の制限は settings と共通 |
+| `POST /v1/instances/{id}/restart` | user、admin | 再起動。NaaS と同じ（design.md 5 章）。`{actor_id, actor_role}`（役割は必須）。`running` のときだけ。settings を変えずに `updating` にして種類 `restart` のジョブを積み、履歴 `restart_requested` を残す。所有者でない利用者には存在しない場合と同じ 404。利用者は前の restart のジョブから `RESTART_COOLDOWN_SECONDS`（既定 300、0 で無効。管理者には掛けない）のうちは 429 `restart_cooldown`（`error.retry_after_seconds` と `Retry-After`）。回数の制限は settings・reconfigure の `SETTINGS_MIN_INTERVAL` とは別 |
 | `POST /v1/settings/import` | user、admin | `{config_yaml, headscale_id?}` → `{settings, ignored: [{key, reason, message}]}`。保存しない |
 | `GET /v1/instances/{id}/config` | user、admin | 書き出した `config.yaml`（`text/yaml`） |
 | `GET /v1/instances/{id}/control` | control | 問い合わせの `actor_id`、`actor_role` で持ち主かを確かめ、`{headscale_id, status, base_url, api_key, api_key_prefix}` を返す。`running` と `updating` 以外は 409 |
@@ -206,15 +214,17 @@ NaaS の tenant から、プラグインと MCP を除き、設定を足した�
 | `POST /v1/jobs/{id}/logs` | jobs | 構築ジョブのログを足す。NaaS と同じ（docs/job-log-design.md 3 章） |
 | `GET /v1/jobs/{id}/logs` | admin | 構築ジョブのログを読む。NaaS と同じ。`/v1/jobs/*` のうち、これだけは jobs のトークンに通さない |
 
-instance の応答の項目：`id, headscale_id, fqdn, url, owner_id, owner_email, owner_name, status, note, reject_reason, headscale_version, headscale_image, last_error, approved_by, created_at, updated_at, deleted_at, failed_job_type, queue_position, expires_at, extendable, extendable_from, ttl_days, extend_days, extend_window_days, delete_reason, last_rollback_at`。
+instance の応答の項目：`id, headscale_id, fqdn, url, owner_id, owner_email, owner_name, status, note, reject_reason, headscale_version, headscale_image, last_error, approved_by, created_at, updated_at, deleted_at, failed_job_type, queue_position, active_job_type, expires_at, extendable, extendable_from, ttl_days, extend_days, extend_window_days, delete_reason, last_rollback_at`。
+`active_job_type` は NaaS と同じ（design.md 5 章。終わっていないジョブの種類で、無ければ項目ごと省く）。設定の変更と「接続を直す」は `reconfigure`、再起動は `restart`。
 
 `headscale_id` の規則は NaaS の `netbox_id` と同じ（`^[a-z0-9]+(-[a-z0-9]+)*$`、3〜30 文字）。予約語は NaaS のものに `haas`、`headscale`、`tailscale`、`derp`、`login`、`controlplane` を足す。
 
 状態機械は NaaS と同じ。イベント名 `ChangePlugins` は `ChangeSettings` にする（履歴の種類は `settings_changed`）。
+再起動（ジョブの種類 `restart`）も NaaS と同じ：成功で `running` に戻り、巻き戻しは無く、最後まで失敗したら `failed`（管理者の再試行は `restart` を積み直す）。ジョブの `instance` は reconfigure と同じ形（`user_config` を含む）。
 
-表 `jobs` の `started_at`、`finished_at`、`runs` と表 `job_logs` は NaaS と同じ（マイグレーション 003 と 004）。release は NaaS と同じく `attempts` を 1 戻し、`runs`（ジョブのログの `attempt`。何回目の実行か）は戻さない。
+表 `jobs` の `started_at`、`finished_at`、`runs` と表 `job_logs` は NaaS と同じ（マイグレーション 003 と 004）。`jobs.type` の `restart` はマイグレーション 005 で足した（NaaS の 009 と同じ中身）。release は NaaS と同じく `attempts` を 1 戻し、`runs`（ジョブのログの `attempt`。何回目の実行か）は戻さない。
 
-環境変数：NaaS の tenant のもの（`JOB_LOG_RETENTION_DAYS` を含む）から `PLUGIN_CATALOG_FILE` を除き、`BASE_DOMAIN`、`PUBLIC_SCHEME`、`PUBLIC_PORT`、`CONTROL_API_TOKEN_FILE`、`DATA_KEY_FILE`、`TENANT_INTERNAL_URL_TEMPLATE`（既定 `http://haas-t-%s-headscale:8080`）を足す。既定の上限は `MAX_TOTAL_INSTANCES=50`、`MAX_INSTANCES_PER_USER=3`。メールのテンプレート名は `haas_` で始める。
+環境変数：NaaS の tenant のもの（`JOB_LOG_RETENTION_DAYS` を含む）から `PLUGIN_CATALOG_FILE` を除き、`BASE_DOMAIN`、`PUBLIC_SCHEME`、`PUBLIC_PORT`、`CONTROL_API_TOKEN_FILE`、`DATA_KEY_FILE`、`TENANT_INTERNAL_URL_TEMPLATE`（既定 `http://haas-t-%s-headscale:8080`）を足す。`RESTART_COOLDOWN_SECONDS` は NaaS と同じ名前（compose では `HAAS_RESTART_COOLDOWN_SECONDS` から渡す）。既定の上限は `MAX_TOTAL_INSTANCES=50`、`MAX_INSTANCES_PER_USER=3`。メールのテンプレート名は `haas_` で始める。
 
 ### 5.2 haas-control の API
 
@@ -267,6 +277,10 @@ NaaS の利用者ポータルと同じ部品、同じ並び、同じ言い回し
 | 設定ファイル | 取り込み（貼り付け → 差分の確認 → 保存）と書き出し（ダウンロード） |
 
 - 構築中・変更中はタブの操作を止め、NaaS と同じ進み具合の表示を出す
+- 再起動：概要（稼働中のときだけ）に「再起動する」を置き、確認の画面 `/instances/{id}/restart` へつなぐ（GET で出し、POST で haas-tenant の `POST /v1/instances/{id}/restart` を呼ぶ。CSRF あり、ID の打ち込みなし）。
+  確認の画面には、Headscale をいったん止めて起動し直すこと、そのあいだ端末を新しくつなげないがつながっている端末どうしの通信は続くこと、ユーザー・端末・キー・設定は消えないこと、終わるまでタブを開けないことを書く。
+  持ち主でなければ GET も POST も 404 にし、haas-tenant の restart は呼ばない。稼働中でなければ呼ばずに概要へ戻す。受け付けたら概要へ戻して「再起動を始めました」を出す。再起動の途中（`active_job_type` が `restart`）は、状態を「再起動中」「再起動の順番待ち」にし、文も再起動のものにする（NaaS と同じ）。
+  409 は invalid_state のお知らせ、429 `restart_cooldown` は同じ画面に「あと N 分ほどで再起動できます」（秒を分に切り上げ）を出す（NaaS と同じ。design.md 9 章）
 - 経路（サブネットルーターと出口ノード）：
   - 経路のタブは上から、承認待ち（あるときだけ。行ごとの「承認する」と「すべて承認する」）、サブネットルーター（経路ごとの表。同じ経路を複数の端末が広告していれば経路でまとめる）、出口ノード（端末ごとに 1 行）、つなぎ方（折りたたみ。何も広告されていなければ「まだ経路はありません」の説明を出し、つなぎ方は開いた形にする）。承認待ちがあれば、タブの見出しに件数を出す（その画面が端末の一覧を読むときはそれを使い、読まない画面では 1.5 秒の期限で読む。件数はインスタンスごとに 5 秒覚え、承認・取り消しで捨てる。読めなければ件数を出さないだけで、画面は出す）。端末の一覧には「サブネット」「出口ノード」（承認済み）と「承認待ち N」の印を出し、経路のタブへつなぐ。端末の詳細の経路の欄も同じ表と操作にする（サブネットと出口ノードを分ける）
   - 状態は haas-control の `available_routes`（広告）、`approved_routes`（承認）、`subnet_routes`（いま中継している）と `online` で決める。広告していて未承認なら「承認待ち」、承認していて広告していなければ「承認済み（端末が広告していない）」、両方あって `subnet_routes` にあれば「有効」、端末がオフライン（失効を含む）なら「オフライン」（同じ経路をほかに中継する端末が無ければ赤）、それ以外は「待機」（同じ経路を別の端末が中継している）。状態は LED と文字で示す
@@ -279,7 +293,8 @@ NaaS の利用者ポータルと同じ部品、同じ並び、同じ言い回し
 
 ### 6.2 管理者ポータル
 
-- 上部に製品の切り替え（NetBox / Headscale）を足す。HaaS の画面は `/haas/` の下：申請の一覧、インスタンスの一覧と詳細（履歴、承認、却下、やり直し、延長、削除）、順番待ち
+- 上部に製品の切り替え（NetBox / Headscale）を足す。HaaS の画面は `/haas/` の下：申請の一覧、インスタンスの一覧と詳細（履歴、承認、却下、やり直し、延長、再起動、削除）、順番待ち
+- 再起動は稼働中の詳細に置き、利用者ポータルと同じ確認の画面（`/haas/instances/{id}/restart`）を挟む。どのインスタンスでも再起動でき、`actor_role=admin` で送るので間隔の制限はない。履歴、ジョブの一覧、ジョブのログでは restart を「再起動」と出す
 - 利用者とメールの履歴の画面は共通のまま。メールの履歴には HaaS のテンプレート名の表示を足す
 - NaaS の既存の経路と画面は変えない。件数のバッジは製品ごとに出す
 - 管理者のグループは `naas-admin` を共用する

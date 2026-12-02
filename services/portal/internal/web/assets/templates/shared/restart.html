@@ -1,0 +1,28 @@
+{{define "content"}}{{$i := .Data.I}}{{$hs := eq .Product "haas"}}
+{{/* 再起動の確認の画面（3 つのポータルで共有。web/restart.go）。Data は I（api.Instance）、Back（詳細の URL）、Action、Admin */}}
+<nav class="crumbs" aria-label="現在地"><a href="{{.Data.Back}}">{{template "icon-back"}}<span class="mono">{{host $i}}</span></a></nav>
+<div class="page-head">
+  <h1 class="page-title">{{.Title}}</h1>
+</div>
+{{template "form-message" .}}
+<section class="panel restart" data-testid="restart-confirm">
+  <p class="restart-lead"><span class="mono break">{{with $i.FQDN}}{{.}}{{else}}{{host $i}}{{end}}</span> の{{if $hs}} Headscale {{else}} NetBox {{end}}を再起動します。</p>
+  <ul class="notice-list restart-points">
+    {{if $hs}}
+    <li>Headscale をいったん止めて、起動し直します。</li>
+    <li>そのあいだ、端末を新しくつなぐことはできません。すでにつながっている端末どうしの通信は続きます。</li>
+    <li>ユーザー、端末、キー、設定は消えません。</li>
+    {{if not .Data.Admin}}<li>終わるまで、ほかのタブは開けません。</li>{{end}}
+    {{else}}
+    <li>NetBox と、その裏で動くデータベースなどをいったん止めて、起動し直します。</li>
+    <li>数分のあいだ、NetBox は使えません。</li>
+    <li>データは消えません。</li>
+    {{end}}
+  </ul>
+  <form method="post" action="{{.Data.Action}}" class="actions">
+    {{template "csrf" .}}
+    <button type="submit" class="btn btn-primary" data-testid="restart">再起動する</button>
+    <a class="btn btn-quiet" href="{{.Data.Back}}">やめる</a>
+  </form>
+</section>
+{{end}}

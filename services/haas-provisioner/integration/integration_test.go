@@ -150,7 +150,9 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			fmt.Fprint(w, `{"error":{"code":"job_not_owned","message":"lease mismatch"}}`)
 			return
 		}
-		if parts[3] != "heartbeat" {
+		// リースが終わるのは complete・fail・release だけ（heartbeat とジョブのログ（logs）は、リースを持ったまま何度も送る。
+		// docs/job-log-design.md 3.1）
+		if parts[3] == "complete" || parts[3] == "fail" || parts[3] == "release" {
 			delete(f.leases, parts[2])
 		}
 	}
@@ -185,6 +187,9 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.results <- result{JobID: parts[2], Error: msg, Retryable: retry, RolledBack: rb}
 		w.WriteHeader(http.StatusNoContent)
 	case len(parts) == 4 && parts[3] == "release":
+		w.WriteHeader(http.StatusNoContent)
+	case len(parts) == 4 && parts[1] == "jobs" && parts[3] == "logs":
+		// ジョブのログは受け取って捨てる（中身は単体試験と tenant の結合試験で確かめる）
 		w.WriteHeader(http.StatusNoContent)
 	case r.URL.Path == "/v1/messages":
 		f.messages = append(f.messages, body)
@@ -871,6 +876,47 @@ func TestHaaSLifecycle(t *testing.T) {
 		t.Errorf("key not reused: %s", r)
 	}
 
+	// 6c. restart：headscale を作り直さずに起動し直す。ユーザー、端末、運営用のキーは残り（api_key は返さない）、
+	// ほかのコンテナ（provisioner、Traefik、Tailscale のクライアント）には触れない
+	hsBefore = headscaleContainer(t, project)
+	others := []string{provName, traefikName}
+	if tailscale {
+		others = append(others, tsName)
+	}
+	startedBefore := inspectField(t, `{{.State.StartedAt}}`, hsBefore)
+	othersBefore := inspectField(t, `{{.Name}} {{.State.StartedAt}}`, others...)
+	stateBefore := volumeExec(t, "", "cat /state/"+id+"/compose.yaml /state/"+id+"/config/config.yaml /state/"+id+"/api_key.json /dynamic/haas-tenant-"+id+".yml | sha256sum")
+	r, took = fapi.run(t, "restart", id, userB, 3*time.Minute)
+	if !r.Completed || r.APIKey != "" || r.Version != "0.29.8" {
+		t.Fatalf("restart: %s", r)
+	}
+	t.Logf("restart took %s", took.Round(time.Second))
+	if after := headscaleContainer(t, project); after != hsBefore {
+		t.Errorf("container recreated by restart: %s -> %s", hsBefore, after)
+	}
+	if got := inspectField(t, `{{.State.StartedAt}}`, hsBefore); got == startedBefore {
+		t.Errorf("headscale was not restarted (StartedAt %s)", got)
+	}
+	if got := inspectField(t, `{{.Name}} {{.State.StartedAt}}`, others...); got != othersBefore {
+		t.Errorf("other containers were restarted:\n%s\n->\n%s", othersBefore, got)
+	}
+	if got := volumeExec(t, "", "cat /state/"+id+"/compose.yaml /state/"+id+"/config/config.yaml /state/"+id+"/api_key.json /dynamic/haas-tenant-"+id+".yml | sha256sum"); got != stateBefore {
+		t.Error("restart rewrote the compose file, config.yaml, the api key or the traefik config")
+	}
+	waitFor(t, "/health after restart", 30*time.Second, func() bool {
+		code, _ := health(t, id)
+		return code == 200
+	})
+	if got := users(t, id, key); len(got) != 1 || got[0] != "alice" {
+		t.Errorf("users after restart = %v", got)
+	}
+	if tailscale {
+		waitFor(t, "the node to be online after restart", 2*time.Minute, func() bool {
+			ns := nodes(t, id, key)
+			return len(ns) == 1 && ns[0].Online
+		})
+	}
+
 	hsFinal := headscaleContainer(t, project)
 	time.Sleep(30 * time.Second)
 	t.Logf("memory after reconfigure and rollbacks (idle 30s): %s", memUsage(t, hsFinal))
@@ -928,6 +974,19 @@ func TestHaaSLifecycle(t *testing.T) {
 	r, _ = fapi.run(t, "destroy", id, nil, 3*time.Minute)
 	if !r.Completed {
 		t.Fatalf("second destroy failed: %s", r)
+	}
+
+	// 9. 消したインスタンスの restart は、再試行しても直らない失敗になり、何も作らない（構築し直さない）。
+	// 同じ ID の NaaS のテナントの偽物にも触れない
+	r, _ = fapi.run(t, "restart", id, userB, time.Minute)
+	if r.Completed || r.Retryable {
+		t.Fatalf("restart after destroy: %s", r)
+	}
+	if c, _ := docker(t, "", "ps", "--all", "--quiet", "--filter", "label=com.docker.compose.project="+project); c != "" {
+		t.Errorf("restart after destroy created containers: %s", c)
+	}
+	if st := inspectField(t, `{{.State.Status}}`, naasDummy); st != "created" {
+		t.Errorf("NaaS dummy container state = %s", st)
 	}
 }
 

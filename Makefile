@@ -43,7 +43,7 @@ DB_INIT := deploy/mysql/init/01-databases.sh
 
 .PHONY: help netbox-image mcp-image headscale-image dev-up dev-down dev-logs dev-reset prod-up prod-down prod-logs print-dns \
 	print-web-dns e2e guard-dev guard-prod guard-edge guard-firewall guard-prod-config guard-otel-dev guard-otel-prod check-telemetry \
-	check-shared
+	check-shared check-traefik
 
 help: ## 使える操作の一覧
 	@grep -E '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | sed -e 's/:.*## /\t/'
@@ -74,7 +74,8 @@ check-telemetry: ## 各サービスの internal/telemetry の中身が同じこ�
 	done; \
 	[ "$$bad" = 0 ] || { echo "  同じ中身にそろえてから実行してください（片方を直したら全部に写す）" >&2; exit 1; }
 
-# 構築ジョブのログの部品（docs/job-log-design.md）のうち、NaaS と HaaS の 2 つのモジュールに同じ中身で置いているもの。
+# 構築ジョブのログの部品（docs/job-log-design.md）と、インスタンスの再起動（ジョブの種類 restart）の部品のうち、
+# NaaS と HaaS の 2 つのモジュールに同じ中身で置いているもの。
 # モジュールをまたいで import しない決まりのため写しを置いている。import に書くモジュールのパス（services/haas-tenant/ と
 # services/tenant/、services/haas-provisioner/ と services/provisioner/）だけは違ってよいので、HaaS 側のパスを NaaS 側に
 # 読み替えてから比べる（joblogs.go は state と textutil を import するため、このままでは同一にできない）。
@@ -85,12 +86,16 @@ SHARED_TENANT_FILES := \
 	internal/textutil/line.go internal/textutil/line_test.go \
 	internal/service/joblogs.go internal/service/joblogs_test.go \
 	internal/httpapi/joblogs.go \
-	internal/integration/joblogs_test.go
+	internal/integration/joblogs_test.go \
+	internal/service/restart.go
 SHARED_PROVISIONER_FILES := \
 	internal/dockercli/output.go internal/dockercli/output_test.go \
-	internal/worker/joblog_shared.go internal/worker/joblog_follow_test.go
+	internal/worker/joblog_shared.go internal/worker/joblog_follow_test.go \
+	internal/dockercli/restart.go internal/dockercli/restart_test.go \
+	internal/worker/restart_shared.go
 SHARED_FILES_EXTRA := \
-	tenant/internal/db/migrations/008_job_runs.sql:haas-tenant/internal/db/migrations/004_job_runs.sql
+	tenant/internal/db/migrations/008_job_runs.sql:haas-tenant/internal/db/migrations/004_job_runs.sql \
+	tenant/internal/db/migrations/009_job_type_restart.sql:haas-tenant/internal/db/migrations/005_job_type_restart.sql
 SHARED_DIRS := provisioner/internal/joblog:haas-provisioner/internal/joblog
 SHARED_FILES := $(foreach f,$(SHARED_TENANT_FILES),tenant/$(f):haas-tenant/$(f)) \
 	$(foreach f,$(SHARED_PROVISIONER_FILES),provisioner/$(f):haas-provisioner/$(f)) $(SHARED_FILES_EXTRA)
@@ -109,6 +114,9 @@ check-shared: ## NaaS と HaaS のモジュールに写して置いている部�
 	  fi; \
 	done; \
 	[ "$$bad" = 0 ] || { echo "  同じ中身にそろえてから実行してください（片方を直したらもう片方に写す）" >&2; exit 1; }
+
+check-traefik: ## Traefik の管理ページ（api@internal）が admin の入口だけにあり、ログインと CSP が付き、insecure と余計なポートが無いことを確かめる
+	@sh deploy/traefik/check.sh
 
 # 網 edge が IPv6 を持たない古い形で残っていれば止める。そのまま up すると、compose は網を作り直そうとして
 # Traefik を止め、つながっているコンテナがあるので網を消せずに失敗する（Traefik は止まったままになる）
@@ -137,7 +145,7 @@ guard-dev:
 guard-otel-dev:
 	@case "$(DEV_OTEL)" in true|false) ;; *) echo "エラー: OTEL_ENABLED は true か false にしてください（いまは $(DEV_OTEL)）" >&2; exit 1 ;; esac
 
-dev-up: guard-dev guard-otel-dev check-telemetry check-shared guard-edge mcp-image headscale-image ## 開発環境を起動する（platform-dev → naas-dev。OTEL_ENABLED=true で Collector も）
+dev-up: guard-dev guard-otel-dev check-telemetry check-shared check-traefik guard-edge mcp-image headscale-image ## 開発環境を起動する（platform-dev → naas-dev。OTEL_ENABLED=true で Collector も）
 	deploy/gen-secrets.sh ./secrets/dev
 	$(DEV_PLATFORM) up -d --wait
 	$(DEV) up -d --wait mysql
@@ -217,7 +225,7 @@ guard-otel-prod:
 	  $(otel_validate_prod) || { echo "エラー: 本番用の Collector の設定（deploy/otel/config.yaml、exporters.prod.yaml）が通りません。上の表示を見て直す" >&2; exit 1; }; \
 	fi
 
-prod-up: guard-prod guard-otel-prod check-telemetry check-shared guard-prod-config guard-edge guard-firewall mcp-image headscale-image ## 本番を起動・更新する（イメージ → 秘密 → platform → MySQL の DB → naas）
+prod-up: guard-prod guard-otel-prod check-telemetry check-shared check-traefik guard-prod-config guard-edge guard-firewall mcp-image headscale-image ## 本番を起動・更新する（イメージ → 秘密 → platform → MySQL の DB → naas）
 	@test -s secrets/cf_dns_api_token || { echo "エラー: secrets/cf_dns_api_token がありません（docs/operations.md）" >&2; exit 1; }
 	@docker image inspect $(NETBOX_IMAGE) >/dev/null 2>&1 || $(MAKE) netbox-image
 	deploy/gen-secrets.sh ./secrets
@@ -239,12 +247,13 @@ prod-logs: guard-prod ## 本番のログを追う
 print-dns: guard-prod ## メールのために登録する DNS レコードを表示する
 	$(PROD_PLATFORM) exec mailserver print-dns
 
-# 値は prod.env の PUBLIC_IP、PUBLIC_IPV6、BASE_DOMAIN、ID_HOST、HAAS_BASE_DOMAIN（Cloudflare ではどれも DNS only にする）
-print-web-dns: ## 入口（利用者、ID 基盤、テナント、HaaS）のために登録する DNS レコード（A と AAAA）を表示する
+# 値は prod.env の PUBLIC_IP、PUBLIC_IPV6、BASE_DOMAIN、ID_HOST、HAAS_BASE_DOMAIN、SITE_HOST（Cloudflare ではどれも DNS only にする）
+print-web-dns: ## 入口（利用者、ID 基盤、テナント、HaaS、ドメインの頂点）のために登録する DNS レコード（A と AAAA）を表示する
 	@test -f $(PROD_ENV) || { echo "エラー: $(PROD_ENV) がありません（$(PROD_ENV).example を写して作る）" >&2; exit 1; }
 	@v() { sed -n "s/^$$1=//p" $(PROD_ENV) | tail -n 1; }; \
 	ip4=$$(v PUBLIC_IP); ip6=$$(v PUBLIC_IPV6); base=$$(v BASE_DOMAIN); id=$$(v ID_HOST); haas=$$(v HAAS_BASE_DOMAIN); \
-	for n in "$$base" "*.$$base" "$$id" $${haas:+"$$haas" "*.$$haas"}; do \
+	site=$$(v SITE_HOST); \
+	for n in "$$base" "*.$$base" "$$id" $${haas:+"$$haas" "*.$$haas"} $${site:+"$$site"}; do \
 	  printf '%s\tA\t%s\n' "$$n" "$$ip4"; \
 	  if [ -n "$$ip6" ]; then printf '%s\tAAAA\t%s\n' "$$n" "$$ip6"; fi; \
 	done

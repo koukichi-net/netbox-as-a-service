@@ -241,6 +241,55 @@ func (t *task) rollback(ctx context.Context, prev *stack.StackConfig, cause erro
 	return rolledBackError{fmt.Errorf("%w (rolled back to the previous configuration: %s)", cause, desc)}
 }
 
+// restart はインスタンスのコンテナを起動し直す（設定は変えない。restartStack）。対象は netbox、netbox-worker、postgres、
+// redis と、保存してある compose に MCP サーバーがあれば mcp（そのテナントのコンテナすべて）。データのボリュームには触れない。
+// 起動の確かめ方は provision と同じ（netbox が healthy、ほかが running。mcp があれば healthy）。プラグインの確認、Traefik の
+// 設定と公開 URL の確認は行わない（どれも変えないため）。
+func (t *task) restart(ctx context.Context) (clients.Result, error) {
+	exists, err := t.w.Store.Exists(t.id)
+	if err != nil {
+		return clients.Result{}, err
+	}
+	if !exists {
+		return clients.Result{}, notFoundOnHost(t.id, "state (secrets)")
+	}
+	// エラー文で伏せる値（ジョブのログには registerStoredSecrets が登録済み）
+	if t.secrets, err = t.w.Store.LoadSecrets(t.id); err != nil {
+		return clients.Result{}, permanent("load secrets: %v", err)
+	}
+	if a, err := t.w.Store.LoadAdmin(t.id); err == nil {
+		t.admin = a
+	}
+	// 対象のサービスは、保存してある compose（今動いている構成）から決める
+	cur, err := t.w.Store.ConfigInCompose(t.id)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return clients.Result{}, notFoundOnHost(t.id, "compose file")
+	case err != nil:
+		return clients.Result{}, permanent("read current compose: %v", err)
+	}
+	services := []string{stack.NetboxService, "netbox-worker", "postgres", "redis"}
+	if cur.MCPEnabled {
+		services = append(services, stack.MCPService)
+	}
+	if cur.MCPEnabled != t.job.Instance.MCPEnabled {
+		t.log.Warn("mcp_enabled of the job differs from the saved compose; restarting as saved", "saved", cur.MCPEnabled, "job", t.job.Instance.MCPEnabled)
+		joblog.Warn(ctx, fmt.Sprintf("保存してある compose の MCP サーバーの有無（%t）が、ジョブの mcp_enabled（%t）と違う。設定は変えずに、今の compose のとおりに起動し直す",
+			cur.MCPEnabled, t.job.Instance.MCPEnabled))
+	}
+	c, err := t.restartStack(ctx, services, func(ctx context.Context, c dockercli.Compose, baseline map[string]int) error {
+		return t.waitHealthy(ctx, c, baseline, cur.MCPEnabled)
+	})
+	if err != nil {
+		return clients.Result{}, err
+	}
+	res := clients.Result{NetboxVersion: t.netboxVersion(ctx, c)}
+	if rec, err := t.w.Store.LoadImage(t.id); err == nil {
+		res.NetboxImage = rec.Display()
+	}
+	return res, nil
+}
+
 func (t *task) destroy(ctx context.Context) error {
 	// Traefik の設定 → コンテナとボリューム → 状態ディレクトリの順に消す。どれもなければ成功とする。
 	if err := stack.RemoveTraefik(t.w.Cfg.TraefikDynamicDir, t.id); err != nil {

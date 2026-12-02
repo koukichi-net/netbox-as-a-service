@@ -45,10 +45,10 @@ Traefik ──────OTLP/HTTP──▶   （internal の網）    （otel-
 | 変数 | 意味 |
 |---|---|
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | 例 `http://otel-collector:4318`。空なら計装を丸ごと無効にする（no-op。外へ何も送らない）。無効のときも変数は渡し、値を空にする |
-| `OTEL_SERVICE_NAME` | `naas-auth`、`naas-tenant`、`naas-provisioner`、`naas-notifier`、`naas-user-portal`、`naas-admin-portal`、`haas-tenant`、`haas-provisioner`、`haas-control`、`haas-user-portal` |
+| `OTEL_SERVICE_NAME` | `naas-auth`、`naas-tenant`、`naas-provisioner`、`naas-notifier`、`naas-user-portal`、`naas-admin-portal`、`naas-site-portal`、`haas-tenant`、`haas-provisioner`、`haas-control`、`haas-user-portal` |
 | `OTEL_RESOURCE_ATTRIBUTES` | `deployment.environment.name=prod`（開発は `dev`。env ファイルの `OTEL_DEPLOYMENT_ENVIRONMENT`）、`service.namespace=naas` か `haas` |
 
-- `service.version` は付けない。コミットの ID を compose から渡すと、更新のたびに 10 個のサービスがどれも作り直され、構築中のジョブが止まるため。
+- `service.version` は付けない。コミットの ID を compose から渡すと、更新のたびに 11 個のサービスがどれも作り直され、構築中のジョブが止まるため。
 - 終了のときはいまの graceful shutdown の中で flush する（上限 5 秒）。
 - サービスどうしの呼び出しは W3C の `traceparent` でつなぐ（HTTP クライアントの Transport を `internal/telemetry` で包む）。
 - 外向きの入口（auth の公開側と、3 つのポータル）は、届いた `traceparent` を使わず、新しいトレースを始める（外から送られた値でトレースをつながせない）。
@@ -75,7 +75,7 @@ Traefik ──────OTLP/HTTP──▶   （internal の網）    （otel-
   - 新しい接続を張るときは `db.connect`（使い回すときは作らない）。
   - 歯止め：親の span 1 つにつき DB の span（問い合わせ、`db.tx`、`db.connect`）は 200 個まで。超えた分は作らず、親の span の属性 `db.spans_dropped` に数を残す。数は span を作るときに ctx に載せる。
   - 遅い問い合わせ（500ms 超）とエラーは、これまでどおり ctx の span のイベント（`db.slow_query`、`db.error`）にもする。
-- 構築ジョブ（provisioner、haas-provisioner）は、ジョブ 1 件を 1 本のトレースにする。段階（網を作る、イメージを取る、起動を待つ、など）を子の span にし、属性 `job.kind`（`provision`、`reconfigure`、`destroy`、`other` のどれか）と `job.id` を付ける。ジョブを取りに行く空振りのポーリングには span を作らない。
+- 構築ジョブ（provisioner、haas-provisioner）は、ジョブ 1 件を 1 本のトレースにする。段階（網を作る、イメージを取る、起動を待つ、など）を子の span にし、属性 `job.kind`（`provision`、`reconfigure`、`restart`、`destroy`、`other` のどれか。業務のメトリクスの種類のラベルも同じ値）と `job.id` を付ける。ジョブを取りに行く空振りのポーリングには span を作らない。
 - サービス側のサンプリングは全件（`parentbased_always_on`）。間引きは Collector でまとめて行う（5 章）。
 
 #### サービスの中の span

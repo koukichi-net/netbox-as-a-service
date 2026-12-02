@@ -69,6 +69,11 @@ func main() {
 		h.Mu(func() { h.OperatorKeyRejected[r.URL.Query().Get("id")] = true })
 		w.WriteHeader(204)
 	})
+	// 撮影用：いま再起動したことにする（続けて再起動しようとした画面を作る）
+	mux.HandleFunc("POST /_fake/haas/restarted", func(w http.ResponseWriter, r *http.Request) {
+		h.MarkRestarted(r.URL.Query().Get("id"), time.Now())
+		w.WriteHeader(204)
+	})
 	mux.Handle("/", f)
 
 	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))

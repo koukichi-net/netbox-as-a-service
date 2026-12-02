@@ -280,6 +280,39 @@ func (t *task) rollback(ctx context.Context, prev []byte, cause error) (err erro
 	return rolledBackError{fmt.Errorf("%w (rolled back to the previous configuration)", cause)}
 }
 
+// restart は Headscale のコンテナを起動し直す（設定は変えない。restartStack）。config.yaml、compose、Traefik の設定、
+// 運営用の API キーには触れず、complete にも api_key を付けない（haas-tenant は空なら保存してあるキーをそのまま使う）。
+// 起動の確かめ方は provision と同じ（headscale が healthy）。データのボリュームには触れない。
+func (t *task) restart(ctx context.Context) (clients.Result, error) {
+	exists, err := t.w.Store.Exists(t.id)
+	if err != nil {
+		return clients.Result{}, err
+	}
+	if !exists {
+		return clients.Result{}, notFoundOnHost(t.id, "compose file")
+	}
+	// エラー文で伏せる値（ジョブのログには registerStoredSecrets が登録済み）
+	if k, err := t.w.Store.LoadAPIKey(t.id); err == nil {
+		t.addSecrets(apiKeySecrets(k.Key)...)
+	}
+	t.addUserSecrets(t.storedConfigSecrets()...)
+	if user, err := stack.ParseUserConfig(t.job.Instance.UserConfig); err == nil {
+		t.addUserSecrets(stack.SecretValues(user)...)
+	}
+	// 作り直さないので、設定のハッシュのラベルは確かめない（今のコンテナのまま）
+	c, err := t.restartStack(ctx, []string{stack.HeadscaleService}, func(ctx context.Context, c dockercli.Compose, baseline map[string]int) error {
+		return t.waitHealthy(ctx, c, baseline, "")
+	})
+	if err != nil {
+		return clients.Result{}, err
+	}
+	res := clients.Result{HeadscaleVersion: t.headscaleVersion(ctx, c)}
+	if rec, err := t.w.Store.LoadImage(t.id); err == nil {
+		res.HeadscaleImage = rec.Display()
+	}
+	return res, nil
+}
+
 func (t *task) destroy(ctx context.Context) error {
 	// Traefik の設定 → コンテナとボリューム → 状態ディレクトリの順に消す。どれもなければ成功とする。
 	// 掃除は haas のプロジェクト名（haas-t-<id>）とラベル（io.haas.tenant=<id>）で絞り、NaaS の同じ ID のテナントには触れない

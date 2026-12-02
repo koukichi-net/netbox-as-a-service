@@ -61,12 +61,21 @@ func Queued(i api.Instance) int {
 	return *i.QueuePosition
 }
 
+// Restarting は再起動の途中（順番待ちを含む）かどうか。updating のうち、終わっていないジョブが restart のもの。
+// active_job_type の無い応答（古い tenant）は変更として扱う。
+func Restarting(i api.Instance) bool {
+	return i.Status == api.StatusUpdating && i.ActiveJobType == api.JobRestart
+}
+
 // InstanceStatus は順番待ちを含めた表示名と色を返す。
 func InstanceStatus(i api.Instance) StatusInfo {
 	st := Status(i.Status)
 	if ExpiredDeletion(i) {
 		st.Label = "期限切れで削除"
 		return st
+	}
+	if Restarting(i) {
+		st.Label = "再起動中"
 	}
 	if Queued(i) == 0 {
 		return st
@@ -76,6 +85,9 @@ func InstanceStatus(i api.Instance) StatusInfo {
 		st.Label = "構築の順番待ち"
 	case api.StatusUpdating:
 		st.Label = "変更の順番待ち"
+		if Restarting(i) {
+			st.Label = "再起動の順番待ち"
+		}
 	case api.StatusDeleting:
 		st.Label = "削除の順番待ち"
 	}
@@ -83,10 +95,13 @@ func InstanceStatus(i api.Instance) StatusInfo {
 	return st
 }
 
-// QueueVerb は順番待ちの案内に使う動作の名前（構築・変更・削除）。
-func QueueVerb(status string) string {
-	switch status {
+// QueueVerb は順番待ちの案内に使う動作の名前（構築・変更・再起動・削除）。
+func QueueVerb(i api.Instance) string {
+	switch i.Status {
 	case api.StatusUpdating:
+		if Restarting(i) {
+			return "再起動"
+		}
 		return "変更"
 	case api.StatusDeleting:
 		return "削除"
@@ -112,6 +127,7 @@ func (s *Server) funcs() template.FuncMap {
 		"istatus":     InstanceStatus,
 		"queued":      Queued,
 		"queueVerb":   QueueVerb,
+		"restarting":  Restarting,
 		"expiry":      s.ExpiryOf,
 		"showsExpiry": ShowsExpiry,
 		"expiredDel":  ExpiredDeletion,
@@ -218,7 +234,7 @@ func EventKind(e api.Event) string {
 	}
 	_ = json.Unmarshal(e.Detail, &d)
 	switch d.JobType {
-	case api.JobProvision, api.JobReconfigure, api.JobDestroy:
+	case api.JobProvision, api.JobReconfigure, api.JobDestroy, api.JobRestart:
 		return d.JobType + stage
 	}
 	return e.Type
@@ -251,6 +267,14 @@ func EventLabel(e api.Event) string {
 		return "削除処理の完了"
 	case "destroy_failed":
 		return "削除に失敗"
+	case "restart_requested":
+		return "再起動の受付"
+	case "restart_started":
+		return "再起動開始"
+	case "restart_succeeded":
+		return "再起動完了"
+	case "restart_failed":
+		return "再起動に失敗"
 	case "job_started":
 		return "ジョブ開始"
 	case "job_succeeded":
@@ -441,6 +465,7 @@ var (
 	buildHops   = []string{"申請", "承認", "構築", "稼働"}
 	changeHops  = []string{"変更の受付", "変更", "稼働"}
 	destroyHops = []string{"削除の受付", "削除", "完了"}
+	restartHops = []string{"再起動の受付", "再起動", "稼働"}
 )
 
 // HopsFor はインスタンスの段階の表示。段階で表さない状態（失敗したジョブの種類が分からない failed を含む）では nil を返す。
@@ -462,6 +487,8 @@ func HopsFor(i api.Instance) []Hop {
 			labels, cur, tone = changeHops, 1, "bad"
 		case api.JobDestroy:
 			labels, cur, tone = destroyHops, 1, "bad"
+		case api.JobRestart:
+			labels, cur, tone = restartHops, 1, "bad"
 		default:
 			return nil
 		}

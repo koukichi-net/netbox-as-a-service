@@ -63,6 +63,10 @@ func (rt *Router) Public(pattern string, h http.HandlerFunc) {
 
 // Handle はログインが要る経路を登録する。POST なら CSRF も確かめ、userinfo の覚えた結果を使わずにログインを確かめる。
 func (rt *Router) Handle(pattern string, h http.HandlerFunc, opts ...RouteOption) {
+	if rt.s.Portal == PortalSite {
+		// ログインの無い入口に、ログインが要る経路を足さない（足すと OIDC の無い Server で落ちる）
+		panic("web: PortalSite has no login; use Public for " + pattern)
+	}
 	var o routeOptions
 	for _, opt := range opts {
 		opt(&o)

@@ -27,7 +27,8 @@ var ignoredFields = map[string][]string{
 
 // missingOK は型にあるが裏側が返さない項目（型ごと）。Key は作成の応答にだけ入る。
 var missingOK = map[string][]string{
-	"Instance":   {"netbox_id", "plugins", "netbox_version", "netbox_image", "mcp_enabled", "mcp_url"},
+	// active_job_type は処理中でなければ省かれる
+	"Instance":   {"netbox_id", "plugins", "netbox_version", "netbox_image", "mcp_enabled", "mcp_url", "active_job_type"},
 	"PreAuthKey": {"key"},
 	"APIKey":     {"key"},
 }

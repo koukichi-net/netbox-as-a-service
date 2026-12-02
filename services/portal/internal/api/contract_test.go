@@ -14,6 +14,9 @@ import (
 // 契約の試験（ここと fakeupstream）で、見本にあって Instance に無い項目はこれだけにする。
 var IgnoredInstanceFields = []string{"approved_by", "deleted_at", "ttl_days"}
 
+// OptionalInstanceFields は tenant が値の無いときに省く項目（見本に無くてもよい）。
+var OptionalInstanceFields = []string{"active_job_type"}
+
 // sampleInstances は testdata の見本（tenant の応答から起こしたもの）から instance を取り出す。
 func sampleInstances(t *testing.T) []json.RawMessage {
 	t.Helper()
@@ -61,7 +64,7 @@ func TestInstanceMatchesTenantSample(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, tag := range tags {
-			if _, ok := m[tag]; !ok {
+			if _, ok := m[tag]; !ok && !contains(OptionalInstanceFields, tag) {
 				t.Errorf("Instance の %q が tenant の応答にありません", tag)
 			}
 		}
@@ -109,7 +112,7 @@ func TestInstanceDecodesTenantSample(t *testing.T) {
 	if expired.DeleteReason != DeleteReasonExpired || expired.Status != StatusDeleted {
 		t.Errorf("expired: %+v", expired)
 	}
-	if queued.QueuePosition == nil || *queued.QueuePosition != 2 {
+	if queued.QueuePosition == nil || *queued.QueuePosition != 2 || queued.ActiveJobType != JobProvision || pending.ActiveJobType != "" {
 		t.Errorf("queued: %+v", queued)
 	}
 }

@@ -9,6 +9,17 @@
 </label>
 {{end}}
 
+{{/* 再起動のパネル（稼働中の詳細に出す。押すと確認の画面へ）。引数は dict "I"（api.Instance）"Base"（詳細の URL の頭。/haas など。無ければ空）"HaaS"（Headscale か） */}}
+{{define "restart-panel"}}{{if eq .I.Status "running"}}
+<section class="panel restart-panel section-gap" data-testid="restart-panel">
+  <div class="panel-head">
+    <h2 class="panel-title">再起動</h2>
+    <a class="btn btn-secondary btn-sm" href="{{.Base}}/instances/{{.I.ID}}/restart" data-testid="restart-link">再起動する</a>
+  </div>
+  <p class="panel-lead">{{if .HaaS}}Headscale を起動し直します。ユーザー、端末、キー、設定は消えません。{{else}}NetBox と、その裏で動くデータベースなどを起動し直します。データは消えません。{{end}}</p>
+</section>
+{{end}}{{end}}
+
 {{/* 削除（承認前なら取り下げ）のパネル。引数は Page（Data.Instance と Data.CanDelete を使う） */}}
 {{define "delete-panel"}}{{$i := .Data.Instance}}{{if .Data.CanDelete}}
 {{$withdraw := or (eq $i.Status "pending") (eq $i.Status "rejected")}}

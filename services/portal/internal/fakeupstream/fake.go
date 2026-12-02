@@ -82,6 +82,13 @@ type Instance struct {
 	MCPEnabled bool `json:"mcp_enabled"`
 	// advanceAt を過ぎたら次の状態へ進める（開発用のモックで動きを見るため）。
 	advanceAt time.Time
+	// job は updating のときに動いているジョブの種類（reconfigure か restart。空は reconfigure）、
+	// jobID はそのジョブ（JobBook。再起動のときだけ足す）。lastRestart は最後に restart のジョブを積んだ時刻
+	// （管理者の再起動とやり直しを含む。利用者の再起動の間隔の確かめに使う。tenant と同じ）。
+	// どれも tenant の応答には出さない。
+	job         string
+	jobID       string
+	lastRestart time.Time
 }
 
 // nullIfEmpty は空文字を null にする（tenant は値の無い項目を null で返す）。
@@ -99,6 +106,8 @@ var ExtendWindow = 10 * 24 * time.Hour
 var (
 	TTL      = 60 * 24 * time.Hour
 	ExtendBy = 30 * 24 * time.Hour
+	// RestartCooldown は、利用者が続けて再起動できるまでの間隔（管理者には効かない）。
+	RestartCooldown = 300 * time.Second
 )
 
 // extendableFrom は延長できるようになる時刻（期限が無ければ nil）。
@@ -156,9 +165,28 @@ func (in Instance) MarshalJSON() ([]byte, error) {
 		ExtendDays       int        `json:"extend_days"`
 		ExtendWindowDays int        `json:"extend_window_days"`
 		MCPURL           *string    `json:"mcp_url"`
+		ActiveJobType    string     `json:"active_job_type,omitempty"`
 	}{plain(in), nullIfEmpty(in.RejectReason), nullIfEmpty(in.NetboxVersion), nullIfEmpty(in.NetboxImage),
 		nullIfEmpty(in.LastError), nullIfEmpty(in.ApprovedBy), qp, failedJob, nullIfEmpty(in.DeleteReason),
-		in.extendable(time.Now()), in.extendableFrom(), days(TTL), days(ExtendBy), days(ExtendWindow), in.mcpURL()})
+		in.extendable(time.Now()), in.extendableFrom(), days(TTL), days(ExtendBy), days(ExtendWindow), in.mcpURL(),
+		activeJobType(in.Status, in.job)})
+}
+
+// activeJobType は終わっていないジョブの種類（tenant の active_job_type）。処理中でなければ空で、項目を省く。
+// updating は job（再起動なら restart）、空なら reconfigure。
+func activeJobType(status, job string) string {
+	switch status {
+	case "approved", "provisioning":
+		return "provision"
+	case "updating":
+		if job != "" {
+			return job
+		}
+		return "reconfigure"
+	case "deleting":
+		return "destroy"
+	}
+	return ""
 }
 
 type Event struct {
@@ -385,7 +413,7 @@ func (f *Fake) CallsTo(prefix string) []Call {
 var tenantUserRoutes = map[string]bool{
 	"GET /v1/plugins": true, "GET /v1/netbox-ids/:id/availability": true, "POST /v1/instances": true,
 	"GET /v1/instances": true, "GET /v1/instances/:id": true, "PUT /v1/instances/:id/plugins": true,
-	"DELETE /v1/instances/:id": true, "POST /v1/instances/:id/extend": true,
+	"DELETE /v1/instances/:id": true, "POST /v1/instances/:id/extend": true, "POST /v1/instances/:id/restart": true,
 }
 
 func (f *Fake) caller(r *http.Request) string {
@@ -520,7 +548,7 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, 200, map[string]any{"items": ev})
 	case "POST /v1/instances/:id/approve", "POST /v1/instances/:id/reject", "POST /v1/instances/:id/retry",
-		"PUT /v1/instances/:id/plugins", "DELETE /v1/instances/:id", "POST /v1/instances/:id/extend":
+		"PUT /v1/instances/:id/plugins", "DELETE /v1/instances/:id", "POST /v1/instances/:id/extend", "POST /v1/instances/:id/restart":
 		if in == nil {
 			in = map[string]any{}
 		}
@@ -558,6 +586,7 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 //	POST /_fake/client_group?id=…&group= クライアントに必要なグループを変える
 //	POST /_fake/revoke?sub=…              利用者のアクセストークンを失効させる（auth でのログアウトに当たる）
 //	POST /_fake/add_redirect?id=…&uri=…   クライアントの戻り先を足す（同じクライアントを別のポートでも動かす）
+//	POST /_fake/restarted?id=…            いま再起動したことにする（続けて再起動しようとした画面を撮る）
 func (f *Fake) control(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	switch r.URL.Path {
@@ -572,6 +601,8 @@ func (f *Fake) control(w http.ResponseWriter, r *http.Request) {
 		f.Seed()
 	case "/_fake/revoke":
 		f.RevokeTokens(q.Get("sub"))
+	case "/_fake/restarted":
+		f.MarkRestarted(q.Get("id"), time.Now())
 	case "/_fake/add_redirect":
 		// 同じクライアントを別のポートでも動かすとき（撮影で、HaaS を有効にした管理者ポータルを足す）
 		f.Mu(func() {
@@ -946,6 +977,11 @@ func (f *Fake) transition(w http.ResponseWriter, parts []string, method string, 
 			return
 		}
 		if role == "user" && str("actor_id") != it.OwnerID {
+			// 再起動は、他人のものを見つからないものと同じ 404 にする（tenant の restart と同じ）
+			if action == "restart" {
+				writeErr(w, 404, "not_found", "インスタンスが見つかりません", nil)
+				return
+			}
 			writeErr(w, 403, "forbidden", "自分のインスタンスだけを操作できます", nil)
 			return
 		}
@@ -983,8 +1019,12 @@ func (f *Fake) transition(w http.ResponseWriter, parts []string, method string, 
 			return
 		}
 		// 戻り先は失敗したジョブの種類で決まる（design.md 5 章）。
-		next := map[string]string{"provision": "provisioning", "reconfigure": "updating", "destroy": "deleting"}[it.FailedJobType]
+		next := map[string]string{"provision": "provisioning", "reconfigure": "updating", "restart": "updating", "destroy": "deleting"}[it.FailedJobType]
 		detail["failed_job_type"] = it.FailedJobType
+		it.job = ""
+		if it.FailedJobType == "restart" {
+			it.job, it.lastRestart = "restart", now
+		}
 		it.Status, it.LastError, it.FailedJobType, evType = next, "", "", "retried"
 		f.enqueue(it)
 	case "plugins":
@@ -1015,8 +1055,22 @@ func (f *Fake) transition(w http.ResponseWriter, parts []string, method string, 
 		}
 		detail["new_mcp_enabled"] = it.MCPEnabled
 		it.Plugins, it.Status, evType = ps, "updating", "plugins_changed"
-		it.LastRollbackAt = nil
+		it.LastRollbackAt, it.job = nil, ""
 		f.enqueue(it)
+	case "restart":
+		// tenant と同じ順に確かめる：持ち主（上で 404）→ 稼働中か（409）→ 利用者だけ前の再起動からの間隔（429）
+		if it.Status != "running" {
+			bad()
+			return
+		}
+		if role == "user" && !it.lastRestart.IsZero() && now.Sub(it.lastRestart) < RestartCooldown {
+			writeRestartCooldown(w, RestartCooldown-now.Sub(it.lastRestart))
+			return
+		}
+		it.lastRestart = now
+		it.Status, it.job, evType = "updating", "restart", "restart_requested"
+		f.enqueue(it)
+		it.jobID = f.Jobs.add(Job{ID: f.nextID("JOB"), InstanceID: it.ID, Type: "restart", Status: "queued", CreatedAt: now}, now).ID
 	case "extend":
 		if it.Status == "deleting" || it.Status == "deleted" || it.ExpiresAt == nil {
 			bad()
@@ -1078,6 +1132,12 @@ func (f *Fake) tick() {
 			next, ev, jobType = "running", "job_succeeded", "provision"
 		case "updating":
 			next, ev, jobType = "running", "job_succeeded", "reconfigure"
+			if it.job == "restart" {
+				jobType = "restart"
+				f.Jobs.finishRestart(it.jobID, restartScript(now, "naas-t-"+it.NetboxID, []string{"postgres", "redis", "netbox", "netbox-worker"},
+					"netbox", "WSGI app 0 (mountpoint='') ready in 3 seconds on interpreter 0x7f2c"), now)
+				it.job, it.jobID = "", ""
+			}
 		case "deleting":
 			next, ev, jobType = "deleted", "job_succeeded", "destroy"
 		default:
@@ -1105,6 +1165,24 @@ func (f *Fake) tick() {
 			it.advanceAt = time.Time{}
 			f.dequeue()
 		}
+	}
+}
+
+// writeRestartCooldown は 429 restart_cooldown（tenant と同じく、待つ秒数を本文と Retry-After の両方に入れる）。
+func writeRestartCooldown(w http.ResponseWriter, wait time.Duration) {
+	sec := int((wait + time.Second - 1) / time.Second)
+	w.Header().Set("Retry-After", strconv.Itoa(sec))
+	writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": map[string]any{
+		"code": "restart_cooldown", "message": "前の再起動から時間がたっていません", "retry_after_seconds": sec,
+	}})
+}
+
+// MarkRestarted は、利用者が at に再起動したことにする（撮影と試験で、間隔をあけずに再起動した画面を作る）。
+func (f *Fake) MarkRestarted(id string, at time.Time) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if it, ok := f.Instances[id]; ok {
+		it.lastRestart = at
 	}
 }
 

@@ -1,5 +1,5 @@
 // portal の全画面を撮影する。
-// devmock（偽の上流と偽の OIDC）と 2 つのポータルを組んで起動し、PC 幅とスマートフォン幅、ライトとダークで撮る。
+// devmock（偽の上流と偽の OIDC）とポータル（利用者、管理者、HaaS の利用者、入口）を組んで起動し、PC 幅とスマートフォン幅、ライトとダークで撮る。
 //   node shoot.mjs            すべて撮る
 //   node shoot.mjs user-home  名前に含む画面だけ撮る
 import { chromium } from "playwright";
@@ -20,6 +20,8 @@ const ADMIN = "http://127.0.0.1:18502";
 // HaaS の利用者ポータルと、HaaS の画面を有効にした管理者ポータル（NaaS の管理者の撮影は、HaaS なしの 18502 のまま）
 const HAAS = "http://127.0.0.1:18503";
 const HADMIN = "http://127.0.0.1:18504";
+// ドメインの頂点の入口（site-portal。ログインなし）
+const SITE = "http://127.0.0.1:18505";
 
 const viewports = [
   { key: "pc", width: 1440, height: 900, scale: 1 },
@@ -73,6 +75,9 @@ const fake = (path) => fetch(`http://${MOCK}${path}`, { method: "POST" });
 // 撮る画面。as は anon / user / admin / sato-admin（管理者の権限のない人が管理者ポータルに入ろうとする）。
 // act は撮る前の操作、reset は撮ったあとに見本のデータへ戻すかどうか。
 const screens = [
+  { name: "site-home", base: SITE, path: "/", as: "anon" },
+  { name: "site-404", base: SITE, path: "/nope", as: "anon" },
+
   { name: "user-home", base: USER, path: "/", as: "anon" },
   { name: "user-home-in", base: USER, path: "/", as: "user" },
   { name: "user-login-retry", base: USER, path: "/auth/callback?state=expired&code=x", as: "anon" },
@@ -128,6 +133,15 @@ const screens = [
       await submitForm(p, `form[action="/instances/${I.running}/extend"]`);
     } },
   { name: "user-rolled-back", base: USER, path: `/instances/${I.sendai}`, as: "user" },
+  // 再起動：確認の画面、続けて再起動しようとしたとき（429）、始めたあとの詳細
+  { name: "user-restart", base: USER, path: `/instances/${I.running}/restart`, as: "user" },
+  { name: "user-restart-cooldown", base: USER, path: `/instances/${I.running}/restart`, as: "user", reset: true,
+    before: () => fake(`/_fake/restarted?id=${I.running}`), act: async (p) => {
+      await submitForm(p, `form[action="/instances/${I.running}/restart"]`);
+    } },
+  { name: "user-restart-started", base: USER, path: `/instances/${I.running}/restart`, as: "user", reset: true, act: async (p) => {
+      await submitForm(p, `form[action="/instances/${I.running}/restart"]`);
+    } },
   { name: "user-expired", base: USER, path: `/instances/${I.expired}`, as: "user" },
   { name: "user-provisioning", base: USER, path: `/instances/${I.osaka}`, as: "user" },
   { name: "user-queued-build", base: USER, path: `/instances/${I.branch}`, as: "user" },
@@ -173,6 +187,7 @@ const screens = [
   { name: "admin-failed-reconfigure", base: ADMIN, path: `/instances/${I.fukuoka}`, as: "admin" },
   { name: "admin-pending", base: ADMIN, path: `/instances/${I.campus}`, as: "admin" },
   { name: "admin-running", base: ADMIN, path: `/instances/${I.running}`, as: "admin" },
+  { name: "admin-restart", base: ADMIN, path: `/instances/${I.running}/restart`, as: "admin" },
   { name: "admin-rolled-back", base: ADMIN, path: `/instances/${I.sendai}`, as: "admin" },
   { name: "admin-expired", base: ADMIN, path: `/instances/${I.expired}`, as: "admin" },
   { name: "admin-expiry-bad", base: ADMIN, path: `/instances/${I.nara}`, as: "admin" },
@@ -280,6 +295,15 @@ const screens = [
     before: () => fake(`/_fake/haas/operator_key?id=${H.office}`), act: async (p) => {
       await p.locator(".panel-warn summary").click();
     } },
+  { name: "haas-restart", base: HAAS, path: `${HO}/restart`, as: "haas" },
+  { name: "haas-restart-cooldown", base: HAAS, path: `${HO}/restart`, as: "haas", hreset: true,
+    before: () => fake(`/_fake/haas/restarted?id=${H.office}`), act: async (p) => {
+      await submitForm(p, `form[action="${HO}/restart"]`);
+    } },
+  { name: "haas-restart-started", base: HAAS, path: `${HO}/restart`, as: "haas", hreset: true, act: async (p) => {
+      await submitForm(p, `form[action="${HO}/restart"]`);
+    } },
+  { name: "haas-admin-restart", base: HADMIN, path: `/haas/instances/${H.office}/restart`, as: "hadmin" },
   { name: "haas-admin-repair", base: HADMIN, path: `/haas/instances/${H.office}`, as: "hadmin", hreset: true,
     before: () => fake(`/_fake/haas/operator_key?id=${H.office}`), act: async (p) => {
       await p.locator('[data-testid="admin-repair"] summary').click();
@@ -315,7 +339,7 @@ async function submitForm(p, sel, button = 'button[type="submit"]') {
 
 function build(dir) {
   for (const [out, pkg] of [["devmock", "./devmock"], ["user-portal", "./cmd/user-portal"], ["admin-portal", "./cmd/admin-portal"],
-    ["haas-user-portal", "./cmd/haas-user-portal"]]) {
+    ["haas-user-portal", "./cmd/haas-user-portal"], ["site-portal", "./cmd/site-portal"]]) {
     execFileSync("go", ["build", "-o", join(dir, out), pkg], { cwd: root, stdio: "inherit" });
   }
 }
@@ -365,6 +389,10 @@ async function main() {
     const hadminEnv = { ...adminEnv, LISTEN_ADDR: "127.0.0.1:18504", PUBLIC_URL: HADMIN,
       HAAS_TENANT_URL: `http://${MOCK}/haas`, HAAS_TENANT_API_TOKEN: "dev-haas-admin", HAAS_CONTROL_URL: `http://${MOCK}/haas`,
       HAAS_CONTROL_API_TOKEN: "dev-haas-control-admin" };
+    // 入口はリンクを並べるだけで、リンク先を呼ばない。本番と同じ名前で撮る（http の手元では HSTS は効かない）
+    const siteEnv = { ...process.env, LISTEN_ADDR: "127.0.0.1:18505", PUBLIC_URL: "https://iikanzi.com",
+      USER_PORTAL_URL: "https://naas.iikanzi.com", HAAS_USER_PORTAL_URL: "https://haas.iikanzi.com", ID_URL: "https://id.iikanzi.com",
+      SUPPORT_EMAIL: "naas-admin@iikanzi.com" };
     const quiet = { stdio: ["ignore", "ignore", "inherit"] };
     procs.push(spawn(join(bin, "devmock"), ["-addr", MOCK, "-advance", "0", "-max-total", "30", "-user-portal", USER, "-admin-portal", ADMIN,
       "-haas-portal", HAAS], quiet));
@@ -372,7 +400,9 @@ async function main() {
     procs.push(spawn(join(bin, "admin-portal"), [], { ...quiet, env: adminEnv }));
     procs.push(spawn(join(bin, "haas-user-portal"), [], { ...quiet, env: haasEnv }));
     procs.push(spawn(join(bin, "admin-portal"), [], { ...quiet, env: hadminEnv }));
-    await Promise.all([waitHealthy("http://" + MOCK), waitHealthy(USER), waitHealthy(ADMIN), waitHealthy(HAAS), waitHealthy(HADMIN)]);
+    procs.push(spawn(join(bin, "site-portal"), [], { ...quiet, env: siteEnv }));
+    await Promise.all([waitHealthy("http://" + MOCK), waitHealthy(USER), waitHealthy(ADMIN), waitHealthy(HAAS), waitHealthy(HADMIN),
+      waitHealthy(SITE)]);
     // HaaS の管理者ポータルは別のポートなので、偽の auth にクライアントの戻り先を足す
     await fake(`/_fake/add_redirect?id=naas-admin-portal&uri=${encodeURIComponent(HADMIN + "/auth/callback")}`);
 

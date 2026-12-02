@@ -35,6 +35,28 @@ http:
       service: naas-admin-portal
       middlewares: [naas-admin-allow, naas-headers, naas-ratelimit]
       tls: {}
+    # Traefik の管理ページ（API とダッシュボード。静的設定の api.basePath で /traefik の下に置く。platform/compose.yaml）。
+    # 管理者ポータルと同じ入口・ホスト名・接続元の絞り込みで、/traefik と /traefik/ の下だけをこちらへ回す
+    # （/traefikfoo は管理者ポータルへ）。優先度は書かない（既定はルールの長さで、Host だけの naas-admin-portal より長いので先に当たる）。
+    # 管理者ポータルのログイン（naas-admin）を naas-traefik-authz で求める。
+    # api@internal を参照するルーターはこれだけ。web と websecure の入口には置かない（docs/operations.md 1.8。
+    # deploy/traefik/check.sh が確かめる）
+    naas-traefik-dashboard:
+      rule: Host(`${ADMIN_HOST}`) && (Path(`/traefik`) || PathPrefix(`/traefik/`))
+      entryPoints: [admin]
+      service: api@internal
+      middlewares: [naas-admin-allow, naas-ratelimit, naas-traefik-authz, naas-headers, naas-traefik-headers, naas-traefik-slash]
+      tls: {}
+    # ドメインの頂点の入口（site-portal）。Host(SITE_HOST) だけに当たる（ほかのルーターのホスト名とは重ならない）
+    naas-site-portal:
+      rule: Host(`${SITE_HOST}`)
+      entryPoints: [websecure]
+      service: naas-site-portal
+      middlewares: [naas-headers, naas-ratelimit]
+      tls:
+        certResolver: le
+        domains:
+          - main: "${SITE_HOST}"
 
   services:
     naas-user-portal:
@@ -50,6 +72,10 @@ http:
       loadBalancer:
         servers:
           - url: http://auth:8080
+    naas-site-portal:
+      loadBalancer:
+        servers:
+          - url: http://site-portal:8080
 
   middlewares:
     # CSP、Referrer-Policy、X-Frame-Options は各サービスが自分で付ける（auth はトークン付きの URL で no-referrer にする）。
@@ -72,6 +98,38 @@ http:
     naas-admin-allow:
       ipAllowList:
         sourceRange: [${ADMIN_ALLOW_CIDRS_YAML}]
+    # Traefik の管理ページ（naas-traefik-dashboard）のログイン。要求ごとに管理者ポータルの内部の口へ問い合わせ、
+    # 管理者ポータルのセッション（Cookie）が naas-admin の人なら通す。未ログインはログインへの 302、管理者でなければ 403
+    # （管理者ポータルの応答をそのまま返す。services/portal/internal/adminportal/traefik.go）。
+    # 管理者ポータルへ渡すヘッダーは足さない（authResponseHeaders なし）。届いた X-Forwarded-* は信じない
+    naas-traefik-authz:
+      forwardAuth:
+        address: http://admin-portal:8080/_authz/traefik
+        trustForwardHeader: false
+        # 応答の本文は短い文（403 と 503）だけ。上限を書かないと Traefik は無制限に読み、起動のたびに警告を出す
+        maxResponseBodySize: 4096
+    # Traefik の管理ページの応答のヘッダー。Traefik が付ける CSP（frame-src に traefik.io を許すだけ）を、ここで上書きする：
+    # 画面（React の 1 枚のページ）が動く最小の許可だけにし、ブラウザーから外（traefik.github.io の Hub のデモの設定、
+    # traefik.io の広告や枠）へは 1 つも要求を出させない。script-src の sha256 は、index.html の中の
+    # <script>window.APIUrl = "/traefik/api/"</script>（api.basePath から作られる）の値。Traefik の版か basePath を
+    # 変えると変わり、合わなければ画面が真っ白になる（e2e/tests/site-traefik.spec.ts が落ちる。docs/operations.md 1.8）。
+    # 要求の X-Forwarded-Prefix は消す（Traefik の /traefik → /traefik/dashboard/ の転送が、この値を前に付けるため）
+    naas-traefik-headers:
+      headers:
+        customRequestHeaders:
+          X-Forwarded-Prefix: ""
+        customResponseHeaders:
+          Content-Security-Policy: "default-src 'none'; script-src 'self' 'sha256-SkeyewA0zBnIhW/lRxQW3HqTxwV7xO7zQfo1idtpVaA='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; manifest-src 'self'; frame-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; object-src 'none'"
+          X-Frame-Options: DENY
+          Referrer-Policy: same-origin
+          Cross-Origin-Opener-Policy: same-origin
+          Cache-Control: no-store
+    # /traefik/ は Traefik の API では 404 になるので、ダッシュボードへ送る（/traefik は Traefik 自身が送る）
+    naas-traefik-slash:
+      redirectRegex:
+        regex: "^(https?://[^/]+)/traefik/$"
+        # 波かっこで囲んだ形は traefik-config（install.sh）が環境変数と読むので、$1 と書く
+        replacement: "$1/traefik/dashboard/"
     # テナントの NetBox（provisioner が書くルーターが参照する）。画面 1 枚で静的ファイルを多く読むので上限は大きめ
     tenant-headers:
       chain:

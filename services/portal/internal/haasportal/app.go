@@ -71,6 +71,9 @@ func (a *App) router() *web.Router {
 	rt.Handle("GET /instances/{id}/status", a.instanceStatus)
 	rt.Handle("POST /instances/{id}/delete", a.delete)
 	rt.Handle("POST /instances/{id}/extend", a.extend)
+	// 再起動は確認の画面を挟む（GET で出し、POST で始める）。どちらも自分のインスタンスだけ（owned）
+	rt.Handle("GET /instances/{id}/restart", a.restart, web.Fresh())
+	rt.Handle("POST /instances/{id}/restart", a.restart)
 	rt.Handle("GET /api/headscale-ids/{id}", a.availability)
 
 	// 稼働中のインスタンスのタブ（tabs.go）。
@@ -247,6 +250,24 @@ func (a *App) instanceStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	web.WritePoll(w, []api.Instance{inst.Instance})
+}
+
+// restart は Headscale の再起動の確認の画面（GET）と再起動（POST）。先に owned で持ち主を確かめ、他人のもの・
+// 見つからないものはここで 404 にする（haas-tenant の restart は呼ばない）。haas-tenant には利用者として送る
+// （haas-tenant も持ち主と、前の再起動からの間隔を確かめる）。
+func (a *App) restart(w http.ResponseWriter, r *http.Request) {
+	inst, ok := a.owned(w, r)
+	if !ok {
+		return
+	}
+	a.ServeRestart(w, r, web.RestartTarget{
+		Inst: inst.Instance, Base: "/instances/" + inst.ID,
+		Page: func() *web.Page { return a.NewPage(w, r, inst.HeadscaleID, "instances") },
+		Restart: func(ctx context.Context) error {
+			_, err := a.Tenant.Restart(ctx, inst.ID, viewer(r).ID, api.RoleUser)
+			return err
+		},
+	})
 }
 
 // extend は有効期限を延ばす。延長できる時期かどうかは haas-tenant が決める。

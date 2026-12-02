@@ -68,6 +68,8 @@ const (
 	JobProvision   JobType = "provision"
 	JobReconfigure JobType = "reconfigure"
 	JobDestroy     JobType = "destroy"
+	// JobRestart は設定を変えずにテナントのコンテナを再起動する（利用者の「再起動」）。前の構成へ戻す巻き戻しは無い
+	JobRestart JobType = "restart"
 )
 
 type Event string
@@ -77,20 +79,25 @@ const (
 	Reject        Event = "reject"
 	ChangePlugins Event = "change_plugins"
 	Delete        Event = "delete"
+	// Restart は設定を変えずに再起動する（running → updating にして restart のジョブを積む）
+	Restart Event = "restart"
 
 	// 失敗したジョブの種類ごとの再試行
 	RetryProvision   Event = "retry_provision"
 	RetryReconfigure Event = "retry_reconfigure"
 	RetryDestroy     Event = "retry_destroy"
+	RetryRestart     Event = "retry_restart"
 
 	// ジョブの claim（取り出し）。再 claim でも同じ状態に留まる
 	ProvisionStart   Event = "provision_start"
 	ReconfigureStart Event = "reconfigure_start"
 	DestroyStart     Event = "destroy_start"
+	RestartStart     Event = "restart_start"
 
 	ProvisionSucceeded   Event = "provision_succeeded"
 	ReconfigureSucceeded Event = "reconfigure_succeeded"
 	DestroySucceeded     Event = "destroy_succeeded"
+	RestartSucceeded     Event = "restart_succeeded"
 
 	// reconfigure が失敗し、provisioner が元の構成に戻せた（rolled_back）
 	ReconfigureRolledBack Event = "reconfigure_rolled_back"
@@ -99,16 +106,17 @@ const (
 	ProvisionFailed   Event = "provision_failed"
 	ReconfigureFailed Event = "reconfigure_failed"
 	DestroyFailed     Event = "destroy_failed"
+	RestartFailed     Event = "restart_failed"
 )
 
 // AllEvents は試験で全組み合わせを回すための一覧。
 var AllEvents = []Event{
-	Approve, Reject, ChangePlugins, Delete,
-	RetryProvision, RetryReconfigure, RetryDestroy,
-	ProvisionStart, ReconfigureStart, DestroyStart,
-	ProvisionSucceeded, ReconfigureSucceeded, DestroySucceeded,
+	Approve, Reject, ChangePlugins, Delete, Restart,
+	RetryProvision, RetryReconfigure, RetryDestroy, RetryRestart,
+	ProvisionStart, ReconfigureStart, DestroyStart, RestartStart,
+	ProvisionSucceeded, ReconfigureSucceeded, DestroySucceeded, RestartSucceeded,
 	ReconfigureRolledBack,
-	ProvisionFailed, ReconfigureFailed, DestroyFailed,
+	ProvisionFailed, ReconfigureFailed, DestroyFailed, RestartFailed,
 }
 
 type key struct {
@@ -131,9 +139,16 @@ var transitions = map[key]Status{
 	{Updating, ReconfigureRolledBack}: Running,
 	{Updating, ReconfigureFailed}:     Failed,
 
+	// 再起動は reconfigure と同じく updating を通る（その間はほかの操作を 409 にする）。巻き戻しは無い
+	{Running, Restart}:           Updating,
+	{Updating, RestartStart}:     Updating,
+	{Updating, RestartSucceeded}: Running,
+	{Updating, RestartFailed}:    Failed,
+
 	{Failed, RetryProvision}:   Provisioning,
 	{Failed, RetryReconfigure}: Updating,
 	{Failed, RetryDestroy}:     Deleting,
+	{Failed, RetryRestart}:     Updating,
 
 	{Pending, Delete}:  Deleted,
 	{Rejected, Delete}: Deleted,
@@ -184,6 +199,8 @@ func JobFor(ev Event, to Status) JobType {
 		return JobReconfigure
 	case ev == RetryDestroy:
 		return JobDestroy
+	case ev == Restart, ev == RetryRestart:
+		return JobRestart
 	}
 	return ""
 }
@@ -194,6 +211,8 @@ func StartEvent(t JobType) Event {
 		return ReconfigureStart
 	case JobDestroy:
 		return DestroyStart
+	case JobRestart:
+		return RestartStart
 	}
 	return ProvisionStart
 }
@@ -204,6 +223,8 @@ func SucceededEvent(t JobType) Event {
 		return ReconfigureSucceeded
 	case JobDestroy:
 		return DestroySucceeded
+	case JobRestart:
+		return RestartSucceeded
 	}
 	return ProvisionSucceeded
 }
@@ -214,6 +235,8 @@ func FailedEvent(t JobType) Event {
 		return ReconfigureFailed
 	case JobDestroy:
 		return DestroyFailed
+	case JobRestart:
+		return RestartFailed
 	}
 	return ProvisionFailed
 }
@@ -225,6 +248,8 @@ func RetryEvent(failed JobType) Event {
 		return RetryReconfigure
 	case JobDestroy:
 		return RetryDestroy
+	case JobRestart:
+		return RetryRestart
 	}
 	return RetryProvision
 }

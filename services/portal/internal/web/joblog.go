@@ -36,6 +36,8 @@ func JobTypeLabel(t string) string {
 		return "変更"
 	case api.JobDestroy:
 		return "削除"
+	case api.JobRestart:
+		return "再起動"
 	}
 	return t
 }

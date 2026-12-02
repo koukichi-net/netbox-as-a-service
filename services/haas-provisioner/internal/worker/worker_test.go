@@ -67,6 +67,17 @@ type fakeDocker struct {
 	followers int                        // 動いている logs --follow の数
 	followed  int                        // logs --follow を始めた回数
 	startedAt time.Time                  // コンテナを作った（起動し直した）時刻（inspect の Created と StartedAt）
+
+	// 再起動（compose stop と start）の試験用
+	stopped     bool          // compose stop のあと、start が成功するまで真（ps で exited に見せる）
+	stopErr     error         // compose stop が返すエラー（止めたことにはする）
+	stopBlock   bool          // true なら stop は ctx が終わるまで戻らない
+	stopStarted chan struct{} // stop が始まったら知らせる
+	startErr    error         // compose start が返すエラー
+	startFails  int           // startErr を返す start の回数（0 なら毎回）
+	starts      int           // compose start の回数
+	restartedAt time.Time     // 最後に成功した compose start の時刻（inspect の StartedAt。Created は変えない）
+	gone        bool          // コンテナが無い（ps に出さない）
 }
 
 func newFakeDocker() *fakeDocker {
@@ -125,10 +136,14 @@ func (f *fakeDocker) Run(ctx context.Context, args []string, stdin []byte) ([]by
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		at := f.startedAt.UTC().Format(time.RFC3339Nano)
+		started := at
+		if f.restartedAt.After(f.startedAt) {
+			started = f.restartedAt.UTC().Format(time.RFC3339Nano)
+		}
 		line, _ := json.Marshal(map[string]any{"Id": fmt.Sprintf("c-%d", f.container), "Image": testImageID, "RestartCount": f.restarts,
 			"Created": at,
 			"Config":  map[string]any{"Labels": map[string]string{"io.haas.config-sha256": f.running}},
-			"State":   map[string]any{"Status": "running", "OOMKilled": false, "ExitCode": 0, "StartedAt": at}})
+			"State":   map[string]any{"Status": "running", "OOMKilled": false, "ExitCode": 0, "StartedAt": started}})
 		return append(line, '\n'), nil, nil
 	case has(args, "compose") && has(args, "up"):
 		f.mu.Lock()
@@ -174,15 +189,55 @@ func (f *fakeDocker) Run(ctx context.Context, args []string, stdin []byte) ([]by
 			f.startedAt = time.Now()
 		}
 		return nil, nil, nil
+	case has(args, "compose") && has(args, "stop"):
+		if f.stopStarted != nil {
+			select {
+			case f.stopStarted <- struct{}{}:
+			default:
+			}
+		}
+		f.mu.Lock()
+		f.stopped = true
+		f.mu.Unlock()
+		if f.stopBlock {
+			<-ctx.Done()
+			return nil, nil, ctx.Err()
+		}
+		if out := dockercli.Output(ctx); out != nil {
+			out("stderr", " Container "+argAfter(args, "--project-name")+"-headscale-1  Stopped")
+		}
+		return nil, nil, f.stopErr
+	case has(args, "compose") && has(args, "start"):
+		f.mu.Lock()
+		f.starts++
+		fail := f.startErr != nil && (f.startFails == 0 || f.starts <= f.startFails)
+		if !fail {
+			// 手で起動したコンテナの再起動の回数は 0 に戻る
+			f.stopped, f.restarts, f.restartedAt = false, 0, time.Now()
+			if f.badHashes[f.running] {
+				f.restarts++
+			}
+		}
+		f.mu.Unlock()
+		if out := dockercli.Output(ctx); out != nil {
+			out("stderr", " Container "+argAfter(args, "--project-name")+"-headscale-1  Started")
+		}
+		if fail {
+			return nil, nil, f.startErr
+		}
+		return nil, nil, nil
 	case has(args, "compose") && has(args, "ps"):
 		f.mu.Lock()
 		defer f.mu.Unlock()
-		if f.running == "" {
+		if f.running == "" || f.gone {
 			return nil, nil, nil
 		}
 		state, health := "running", "healthy"
 		if f.badHashes[f.running] {
 			state, health = "restarting", ""
+		}
+		if f.stopped {
+			state, health = "exited", ""
 		}
 		if f.health != "" {
 			health = f.health

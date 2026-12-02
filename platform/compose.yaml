@@ -1,5 +1,6 @@
 # 共有基盤（compose プロジェクト platform。開発は platform-dev）。同じサーバーで動くサービスが共通で使う。
-#   Traefik       入口（80/443、管理用の 8443）。各サービスは自分の経路を edge-dynamic に置く
+#   Traefik       入口（80/443、管理用の 8443）。各サービスは自分の経路を edge-dynamic に置く。
+#                 管理ページ（API とダッシュボード）は 8443 の /traefik の下だけ。管理者ポータルのログインが要る（docs/operations.md 1.8）
 #   mailserver    送信専用の Postfix + OpenDKIM（本番だけ。開発は Mailpit）
 # 特定のサービスに依存する設定は持たない。開発は compose.dev.yaml、本番は compose.prod.yaml を重ねる（Makefile）。
 #
@@ -56,6 +57,15 @@ services:
       TRAEFIK_ACCESSLOG_FIELDS_QUERYPARAMETERS_DEFAULTMODE: drop
       TRAEFIK_GLOBAL_CHECKNEWVERSION: "false"
       TRAEFIK_GLOBAL_SENDANONYMOUSUSAGE: "false"
+      # 管理ページ（API とダッシュボード。読むだけ）。/traefik/api/… と /traefik/dashboard/ に置く。insecure（traefik の入口の
+      # 8080 番）は使わず、ポートも開けない。届くのは、NaaS の経路（deploy/traefik/naas.*.yml）の naas-traefik-dashboard
+      # （admin の入口の /traefik の下。管理者ポータルのログインを求める）だけ。ダッシュボードの広告は出さない
+      # （それでもダッシュボードは外の Hub のデモの設定を読みに行くので、経路の CSP で止める。naas-traefik-headers）。
+      # 置き方は make check-traefik（deploy/traefik/check.sh）が確かめる。basePath を変えたら CSP の sha256 も変える
+      TRAEFIK_API: "true"
+      TRAEFIK_API_DASHBOARD: "true"
+      TRAEFIK_API_BASEPATH: /traefik
+      TRAEFIK_API_DISABLEDASHBOARDAD: "true"
     volumes:
       - edge-dynamic:/dynamic:ro
     networks:

@@ -61,6 +61,9 @@ func (a *App) router() *web.Router {
 	rt.Handle("POST /instances/{id}/plugins", a.setPlugins)
 	rt.Handle("POST /instances/{id}/delete", a.delete)
 	rt.Handle("POST /instances/{id}/extend", a.extend)
+	// 再起動は確認の画面を挟む（GET で出し、POST で始める）。どちらも自分のインスタンスだけ（owned）
+	rt.Handle("GET /instances/{id}/restart", a.restart, web.Fresh())
+	rt.Handle("POST /instances/{id}/restart", a.restart)
 	rt.Handle("GET /api/netbox-ids/{id}", a.availability)
 	return rt
 }
@@ -200,6 +203,23 @@ func (a *App) extend(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	web.Redirect(w, r, back)
+}
+
+// restart は再起動の確認の画面（GET）と再起動（POST）。先に owned で持ち主を確かめ、他人のもの・見つからないものは
+// ここで 404 にする（tenant の restart は呼ばない）。tenant には利用者として送る（tenant も持ち主と、前の再起動からの間隔を確かめる）。
+func (a *App) restart(w http.ResponseWriter, r *http.Request) {
+	inst, ok := a.owned(w, r)
+	if !ok {
+		return
+	}
+	a.ServeRestart(w, r, web.RestartTarget{
+		Inst: *inst, Base: "/instances/" + inst.ID,
+		Page: func() *web.Page { return a.NewPage(w, r, inst.NetboxID, "instances") },
+		Restart: func(ctx context.Context) error {
+			_, err := a.Tenant.Restart(ctx, inst.ID, viewer(r).ID, api.RoleUser)
+			return err
+		},
+	})
 }
 
 // instanceStatus は詳細の画面の状態の取り直し。削除が終わったもの（期限切れを除く）、

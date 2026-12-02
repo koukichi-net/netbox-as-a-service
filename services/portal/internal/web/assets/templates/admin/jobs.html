@@ -2,7 +2,7 @@
 <div class="page-head">
   <h1 class="page-title">順番待ち <span class="page-count mono">{{.Data.Total}}</span></h1>
 </div>
-<p class="page-lead">構築・変更・削除は 1 件ずつ順に行います。処理中のものを先に、あとは処理する順に並べています。</p>
+<p class="page-lead">構築・変更・再起動・削除は 1 件ずつ順に行います。処理中のものを先に、あとは処理する順に並べています。</p>
 
 {{if .Data.Items}}
 <div class="table-wrap">
@@ -26,7 +26,7 @@
 {{else}}
 <section class="empty">
   <h2 class="empty-title">処理中のものはありません</h2>
-  <p class="empty-text">承認、プラグインや MCP サーバーの変更、削除をすると、処理が終わるまでここに並びます。</p>
+  <p class="empty-text">承認、プラグインや MCP サーバーの変更、再起動、削除をすると、処理が終わるまでここに並びます。</p>
 </section>
 {{end}}
 {{end}}

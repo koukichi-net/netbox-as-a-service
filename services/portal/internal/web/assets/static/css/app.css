@@ -939,6 +939,63 @@ textarea.code-input { font-size: 13px; line-height: 1.6; tab-size: 2; }
 /* .btn や .poll-note の display より、hidden を優先する（JS が出し入れする） */
 .joblog [hidden] { display: none; }
 
+/* ---------- 管理者ポータルの帯の Traefik の管理ページへのリンク ---------- */
+/* 画面の一覧とは別のアプリなので、少し離して置き、外へ開く印を付ける（狭い画面では横の並びの最後に続ける） */
+/* position: relative は、中の .sr-only（absolute）を横に送る並びの中に留め、狭い画面でページの幅を広げないため */
+.sidenav-ext { position: relative; margin-top: 12px; }
+.sidenav-ext .icon { width: 14px; height: 14px; color: var(--side-text); }
+@media (max-width: 860px) {
+  .sidenav-ext { margin-top: 0; }
+}
+
+/* ---------- ドメインの頂点の入口（site-portal） ---------- */
+/* サービスを選ぶだけの 1 枚。サービスはカードごとリンクにし（.irow と同じく面の色の変化で押せることを示す）、
+   ホスト名はほかの画面と同じ出し方（.fqdn）にする。狭い画面の調整もここにまとめる */
+
+.site-main { max-width: 944px; padding-top: 48px; }
+/* 上の帯と下の帯の中身も、本文と同じ幅にそろえる */
+.portal-site .topbar-in, .portal-site .footer-in { max-width: 944px; }
+.site-lead { color: var(--text-2); font-size: 15px; margin-top: 8px; max-width: 40rem; }
+.svc-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin-top: 32px; }
+.svc-list > li { display: flex; }
+.svc {
+  flex: 1; display: flex; flex-direction: column; gap: 8px;
+  padding: 24px; border: 1px solid var(--line); border-radius: 12px;
+  background: var(--surface); box-shadow: var(--shadow-sm);
+  color: var(--text); text-decoration: none;
+  transition: background-color 140ms var(--ease), border-color 140ms var(--ease);
+}
+.svc:hover { background: var(--sunken); border-color: var(--line-strong); text-decoration: none; }
+.svc-name { font-size: 18px; font-weight: 500; line-height: 1.5; }
+.svc-host { font-size: 14px; line-height: 1.5; }
+.svc-text { font-size: 14px; color: var(--text-2); margin-top: 4px; }
+.svc-go {
+  display: inline-flex; align-items: center; gap: 4px; margin-top: auto; padding-top: 12px;
+  font-size: 14px; font-weight: 500; color: var(--accent-ink);
+}
+.svc:hover .svc-go { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; }
+.site-account {
+  display: flex; align-items: center; justify-content: space-between; gap: 16px 24px; flex-wrap: wrap;
+  margin-top: 16px; padding: 20px 24px; border: 1px solid var(--line); border-radius: 12px;
+}
+.site-account-title { font-size: 15px; font-weight: 500; line-height: 1.5; }
+.site-account-text { font-size: 14px; color: var(--text-2); }
+
+@media (max-width: 640px) {
+  .site-main { padding-top: 24px; }
+  .svc-list { grid-template-columns: minmax(0, 1fr); gap: 12px; margin-top: 24px; }
+  .svc { padding: 20px; }
+  .site-account { padding: 20px; }
+  .site-account .btn { width: 100%; }
+}
+
+/* ---------- 再起動（詳細のパネルと確認の画面） ---------- */
+
+.restart-panel .panel-lead { margin-bottom: 0; }
+.restart-lead { font-size: 15px; }
+.restart-points { margin-top: 12px; font-size: 14px; color: var(--text-2); max-width: 44rem; }
+.restart .actions { margin-top: 24px; }
+
 /* ---------- 画面幅ごとの調整 ---------- */
 
 @media (max-width: 960px) {

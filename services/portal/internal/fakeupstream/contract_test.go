@@ -41,6 +41,9 @@ func TestInstanceMatchesTenantSample(t *testing.T) {
 		}
 		var m map[string]any
 		_ = json.Unmarshal(raw, &m)
+		// active_job_type は処理中のときだけ返す（tenant も無ければ省く）
+		checkActiveJobType(t, id, m)
+		delete(m, "active_job_type")
 		if got := strings.Join(keys(m), ","); got != want {
 			t.Fatalf("%s:\n got  %s\n want %s", id, got, want)
 		}
@@ -99,5 +102,18 @@ func TestFakeMatchesTenantBehavior(t *testing.T) {
 	_, m = do("DELETE", "/v1/instances/01JINST00000000000LABTOKYO?actor_id=a&actor_role=admin", "")
 	if m["instance"].(map[string]any)["delete_reason"] != "admin" {
 		t.Errorf("delete_reason: %v", m)
+	}
+}
+
+// checkActiveJobType は、active_job_type が処理中（approved、provisioning、updating、deleting）のときだけあることを確かめる。
+func checkActiveJobType(t *testing.T, id string, m map[string]any) {
+	t.Helper()
+	want := map[string]string{"approved": "provision", "provisioning": "provision", "updating": "reconfigure", "deleting": "destroy"}[m["status"].(string)]
+	got, has := m["active_job_type"]
+	if want == "" && has {
+		t.Errorf("%s: %v のときに active_job_type がある: %v", id, m["status"], got)
+	}
+	if want != "" && got != want {
+		t.Errorf("%s: active_job_type = %v, want %s", id, got, want)
 	}
 }

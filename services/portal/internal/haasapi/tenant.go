@@ -191,6 +191,18 @@ func (t *Tenant) Reconfigure(ctx context.Context, id, actorID, actorRole string)
 	return &out.Instance, nil
 }
 
+// Restart は Headscale を再起動する（POST /v1/instances/{id}/restart {actor_id, actor_role}。NaaS の tenant と同じ契約）。
+// running のときだけ（それ以外は 409 invalid_state）。updating にして restart のジョブを積む。無いか、利用者が持ち主でなければ 404。
+// 利用者は前の再起動から haas-tenant の RESTART_COOLDOWN_SECONDS（既定 300 秒）のあいだ 429 restart_cooldown
+// （待つ秒数は本文の retry_after_seconds と Retry-After。api.RetryAfterOf で読む）。
+func (t *Tenant) Restart(ctx context.Context, id, actorID, actorRole string) (*Instance, error) {
+	var out instanceEnvelope
+	if err := t.c.Do(ctx, http.MethodPost, instPath(id)+"/restart", map[string]string{"actor_id": actorID, "actor_role": actorRole}, &out); err != nil {
+		return nil, err
+	}
+	return &out.Instance, nil
+}
+
 // Ignored は取り込まなかったキーと理由（reason は ReasonFixed などのコード、message は haas-tenant の説明）。
 type Ignored struct {
 	Key     string `json:"key"`

@@ -59,6 +59,7 @@ func TestLoad(t *testing.T) {
 		"TRAEFIK_TENANT_EDGE_IP":       "198.18.21.2",
 		"OIDC_ALLOW_HTTP_ISSUER":       "true",
 		"SETTINGS_MIN_INTERVAL":        "0",
+		"RESTART_COOLDOWN_SECONDS":     "60",
 	}), read)
 	if err != nil {
 		t.Fatal(err)
@@ -70,7 +71,7 @@ func TestLoad(t *testing.T) {
 		c.InstanceTTLDays != 90 || c.ExtendDays != 15 || c.ExtendWindowDays != 7 || c.ExpiryCheckInterval != time.Minute ||
 		c.UserPortalURL != "https://haas.example.com" || len(c.DataKey) != 32 || c.DataKey[31] != 0x1f ||
 		c.TenantInternalURLTemplate != "http://hs-%s:8080" || len(c.TrustedProxies) != 1 || c.TrustedProxies[0] != "198.18.21.2/32" ||
-		!c.AllowHTTPIssuer || c.SettingsMinInterval != 0 || c.JobLogRetentionDays != 7 {
+		!c.AllowHTTPIssuer || c.SettingsMinInterval != 0 || c.JobLogRetentionDays != 7 || c.RestartCooldown != time.Minute {
 		t.Errorf("設定が違う: %+v", c)
 	}
 	if w := c.SharedTokens(); len(w) != 0 {
@@ -84,7 +85,7 @@ func TestLoad(t *testing.T) {
 	if err != nil || c.PublicScheme != "https" || c.MaxInstancesPerUser != 3 || c.MaxTotalInstances != 50 || c.MaxRunningJobs != 1 || c.ListenAddr != ":8080" ||
 		c.InstanceTTLDays != 60 || c.ExtendDays != 30 || c.ExtendWindowDays != 10 || c.ExpiryCheckInterval != 5*time.Minute || c.UserPortalURL != "" ||
 		c.TenantInternalURLTemplate != "http://haas-t-%s-headscale:8080" || c.TrustedProxies[0] != "198.18.20.2/32" || c.AllowHTTPIssuer ||
-		c.SettingsMinInterval != 30*time.Second || c.JobLogRetentionDays != 30 {
+		c.SettingsMinInterval != 30*time.Second || c.JobLogRetentionDays != 30 || c.RestartCooldown != 300*time.Second {
 		t.Errorf("既定値が違う: %+v %v", c, err)
 	}
 	if w := c.SharedTokens(); len(w) != 1 || w[0] != "ADMIN_PORTAL_API_TOKEN=CONTROL_API_TOKEN" {
@@ -113,6 +114,8 @@ func TestLoad(t *testing.T) {
 		"OIDC_ALLOW_HTTP_ISSUER が不正":                base(map[string]string{"OIDC_ALLOW_HTTP_ISSUER": "yes"}),
 		"SETTINGS_MIN_INTERVAL が不正":                 base(map[string]string{"SETTINGS_MIN_INTERVAL": "soon"}),
 		"SETTINGS_MIN_INTERVAL が負":                  base(map[string]string{"SETTINGS_MIN_INTERVAL": "-1s"}),
+		"RESTART_COOLDOWN_SECONDS が負":               base(map[string]string{"RESTART_COOLDOWN_SECONDS": "-1"}),
+		"RESTART_COOLDOWN_SECONDS が秒の整数でない":         base(map[string]string{"RESTART_COOLDOWN_SECONDS": "5m"}),
 		"BASE_DOMAIN がない":                           base(map[string]string{"BASE_DOMAIN": "-"}),
 	} {
 		if _, err := load(envOf(env), read); err == nil {

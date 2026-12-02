@@ -259,3 +259,17 @@ func TestHaaSAdminRepair(t *testing.T) {
 	r = e.c.Post(page+"/repair", url.Values{"csrf": {tok}}).Expect(t, http.StatusSeeOther)
 	e.c.Get(r.Location).Contains(t, "あと 30 秒ほど待ってから")
 }
+
+// 管理者の作り直しの 429 も、待つ時間が長ければ分か時間で出す。
+func TestHaaSAdminRepairLongWait(t *testing.T) {
+	e := setupHaaS(t, true)
+	e.h.Mu(func() { e.h.RateWindow = 24 * time.Hour })
+	page := "/haas/instances/" + fakeupstream.HOffice
+	tok := e.c.CSRF(page)
+	e.c.Post(page+"/repair", url.Values{"csrf": {tok}}).Expect(t, http.StatusSeeOther)
+	e.h.Mu(func() { e.h.Instances[fakeupstream.HOffice].Status = "running" })
+	r := e.c.Post(page+"/repair", url.Values{"csrf": {tok}}).Expect(t, http.StatusSeeOther)
+	got := e.c.Get(r.Location)
+	got.Contains(t, "あと 24 時間ほど待ってから")
+	got.NotContains(t, "86400")
+}

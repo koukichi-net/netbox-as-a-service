@@ -134,6 +134,7 @@ func run(log *slog.Logger) error {
 		AdminPortalURL:      cfg.AdminPortalURL,
 		MailEnabled:         disp != nil,
 		JobLogRetentionDays: cfg.JobLogRetentionDays,
+		RestartCooldown:     cfg.RestartCooldown,
 	}, opts...)
 
 	if err := registerMetrics(svc); err != nil {

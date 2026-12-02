@@ -27,6 +27,8 @@
       <a href="/plugins"{{if eq .Nav "plugins"}} aria-current="page"{{end}}><span>プラグイン</span></a>
       <a href="/mail"{{if eq .Nav "mail"}} aria-current="page"{{end}}><span>メール</span></a>
     {{- end}}
+      {{- /* Traefik の管理ページ（同じホストの /traefik の下。Traefik が直接返す別のアプリなので新しいタブで開く） */}}
+      <a class="sidenav-ext" href="/traefik/dashboard/" target="_blank" rel="noopener" data-testid="traefik-dashboard"><span>Traefik<span class="sr-only">（新しいタブで開く）</span></span>{{template "icon-external"}}</a>
     </nav>
     <div class="side-foot">
       <span class="side-user mono" title="{{.Viewer.Email}}">{{.Viewer.Email}}</span>

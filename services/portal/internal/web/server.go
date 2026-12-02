@@ -33,6 +33,9 @@ var assets embed.FS
 const (
 	PortalUser  = "user"
 	PortalAdmin = "admin"
+	// PortalSite はドメインの頂点の入口（site-portal）。ログインが無く、Cookie もセッションも使わない。
+	// OIDC と SessionKey は要らない（渡しても使わない）。経路は Router.Public だけで登録する。
+	PortalSite = "site"
 )
 
 // 製品（Options.Product）。利用者ポータルは製品ごとに 1 つ動かし、土台（セッション、CSRF、部品、CSS）は共有する。
@@ -99,11 +102,17 @@ type Server struct {
 	partialDirs []string
 	// cookieBase は Cookie の名前の頭（naas_、naas_admin_、haas_。本番は __Host- が付く）。
 	cookieBase string
+	// brand は画面に出す名前（Brands[Product]。PortalSite は PublicURL のホスト名）。
+	brand Brand
 }
 
 func New(o Options) (*Server, error) {
 	if o.Logger == nil {
 		o.Logger = slog.Default()
+	}
+	o.PublicURL = strings.TrimRight(o.PublicURL, "/")
+	if o.Portal == PortalSite {
+		return newSite(o)
 	}
 	if o.OIDC == nil {
 		return nil, errors.New("OIDC is required")
@@ -111,11 +120,11 @@ func New(o Options) (*Server, error) {
 	if len(o.SessionKey) < 32 {
 		return nil, errors.New("SessionKey must be at least 32 bytes")
 	}
-	o.PublicURL = strings.TrimRight(o.PublicURL, "/")
 	if o.Product == "" {
 		o.Product = ProductNaaS
 	}
 	s := &Server{Options: o}
+	s.brand = Brands[o.Product]
 	var base string
 	// scope は暗号化と CSRF の鍵を導くときの用途の名前（製品やポータルが違えば、同じ鍵でも別の値になる）。
 	scope := o.Portal
@@ -165,22 +174,47 @@ func New(o Options) (*Server, error) {
 	if u, err := url.Parse(o.OIDC.Issuer()); err == nil && u.Host != "" {
 		formAction += " " + u.Scheme + "://" + u.Host
 	}
-	s.csp = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; form-action " +
-		formAction + "; frame-ancestors 'none'; base-uri 'none'"
-
-	st, err := fs.Sub(assets, "assets/static")
-	if err != nil {
-		return nil, err
-	}
-	s.static = st
-	s.assetV, err = hashFS(st)
-	if err != nil {
-		return nil, err
-	}
-	if err := s.parseTemplates(); err != nil {
+	s.csp = cspWith(formAction)
+	if err := s.loadAssets(); err != nil {
 		return nil, err
 	}
 	return s, nil
+}
+
+// newSite は PortalSite の Server を作る。セッション、CSRF、お知らせの Cookie の鍵を持たない
+// （wrap と NewPage はどれも PortalSite では使わない）。CSP の form-action は 'self' だけ。
+func newSite(o Options) (*Server, error) {
+	u, err := url.Parse(o.PublicURL)
+	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return nil, errors.New("PublicURL must be an absolute http(s) URL")
+	}
+	o.Product, o.OIDC, o.SessionKey, o.RequiredGroup = "", nil, nil, ""
+	s := &Server{Options: o}
+	s.brand = Brand{Name: u.Host, Short: u.Host}
+	s.tmplDirs, s.partialDirs = []string{"shared", "site"}, []string{"shared", "site"}
+	s.csp = cspWith("'self'")
+	if err := s.loadAssets(); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+func cspWith(formAction string) string {
+	return "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; form-action " +
+		formAction + "; frame-ancestors 'none'; base-uri 'none'"
+}
+
+// loadAssets は静的ファイルの版を求め、テンプレートを読む。
+func (s *Server) loadAssets() error {
+	st, err := fs.Sub(assets, "assets/static")
+	if err != nil {
+		return err
+	}
+	s.static = st
+	if s.assetV, err = hashFS(st); err != nil {
+		return err
+	}
+	return s.parseTemplates()
 }
 
 func hashFS(f fs.FS) (string, error) {
@@ -297,21 +331,25 @@ type ProductLink struct {
 
 // NewPage は共通の値を詰めた Page を作る。
 func (s *Server) NewPage(w http.ResponseWriter, r *http.Request, title, nav string) *Page {
-	return &Page{
+	p := &Page{
 		Title:      title,
 		Portal:     s.Portal,
 		Viewer:     ViewerFrom(r.Context()),
-		IDURL:      s.OIDC.Issuer(),
 		Nav:        nav,
 		BaseDomain: s.BaseDomain,
 		AssetV:     s.assetV,
 		Support:    s.SupportEmail,
-		CSRF:       s.csrfToken(r),
-		Flash:      s.popFlash(w, r),
 		Form:       NewForm(nil),
-		Brand:      Brands[s.Product],
+		Brand:      s.brand,
 		Product:    s.Product,
 	}
+	// PortalSite はログインもお知らせの Cookie も持たない
+	if s.Portal != PortalSite {
+		p.IDURL = s.OIDC.Issuer()
+		p.CSRF = s.csrfToken(r)
+		p.Flash = s.popFlash(w, r)
+	}
+	return p
 }
 
 // Render はページを描画する。
@@ -444,7 +482,7 @@ func (s *Server) wrap(h http.Handler, fresh func(*http.Request) bool) http.Handl
 					"ms", time.Since(start).Milliseconds())
 			}
 		}()
-		if !strings.HasPrefix(r.URL.Path, "/static/") && r.URL.Path != "/healthz" && r.URL.Path != "/readyz" {
+		if s.Portal != PortalSite && !strings.HasPrefix(r.URL.Path, "/static/") && r.URL.Path != "/healthz" && r.URL.Path != "/readyz" {
 			r = s.loadSession(sw, r, fresh != nil && fresh(r))
 		}
 		h.ServeHTTP(sw, r)

@@ -36,6 +36,13 @@ func (f *Fake) Seed() {
 	now := time.Now().UTC().Truncate(time.Minute)
 	ago := func(d time.Duration) time.Time { return now.Add(-d) }
 	in := func(d time.Duration) *time.Time { t := now.Add(d); return &t }
+	// onJSTDay は、日本時間で今日から days 日後の hour 時（portal は残りの日数を日本時間の日付の差で数えるので、
+	// 残りの日数を時刻によらず決めたいときに使う）。
+	onJSTDay := func(days, hour int) *time.Time {
+		j := now.In(time.FixedZone("JST", 9*60*60))
+		t := time.Date(j.Year(), j.Month(), j.Day()+days, hour, 0, 0, 0, j.Location()).UTC()
+		return &t
+	}
 	day := 24 * time.Hour
 	const image = "naas-netbox:4.3.2-0123456789ab"
 
@@ -88,7 +95,11 @@ func (f *Fake) Seed() {
 
 	// 有効期限が近いもの（延長できる・残りわずか）
 	add("01JINST000000000000LABKOBE", "lab-kobe", "running", sato, 52*day, []string{"netbox_inventory"}, built("4.3.2", 8*day+6*time.Hour))
-	add("01JINST000000000000LABNARA", "lab-nara", "running", sato, 58*day, nil, built("4.3.1", 2*day+3*time.Hour))
+	// lab-nara は「あと 2 日」（日本時間の明後日の 15 時。今から 2 日 3 時間後にすると、日本時間の 21 時以降は「あと 3 日」になる）
+	add("01JINST000000000000LABNARA", "lab-nara", "running", sato, 58*day, nil, func(i *Instance) {
+		built("4.3.1", 0)(i)
+		i.ExpiresAt = onJSTDay(2, 15)
+	})
 	// プラグインの変更に失敗して元に戻したもの
 	add("01JINST00000000000LABSENDA", "lab-sendai", "running", sato, 30*day, []string{"netbox_topology_views"}, func(i *Instance) {
 		built("4.3.2", 30*day)(i)

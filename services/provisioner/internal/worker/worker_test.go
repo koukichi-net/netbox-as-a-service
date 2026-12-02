@@ -63,6 +63,19 @@ type fakeDocker struct {
 	followedServices []string                   // logs --follow で追ったサービス（始めた順）
 	upAt             time.Time                  // 最後の compose up の時刻（コンテナの Created と StartedAt にする）
 	stale            map[string]bool            // 作り直さないサービス（Created と StartedAt を 1 時間前にする）
+
+	// 再起動（compose stop と start）の試験用
+	stopped      bool            // compose stop のあと、start が成功するまで真（ps で exited に見せる）
+	stopErr      error           // compose stop が返すエラー（止めたことにはする）
+	stopBlock    bool            // true なら stop は ctx が終わるまで戻らない
+	stopStarted  chan struct{}   // stop が始まったら知らせる
+	startErr     error           // compose start が返すエラー
+	startFails   int             // startErr を返す start の回数（0 なら毎回）
+	starts       int             // compose start の回数
+	startAt      time.Time       // 最後に成功した compose start の時刻（コンテナの StartedAt にする）
+	oldCreated   bool            // Created を 1 時間前にする（restart はコンテナを作り直さない）
+	gone         map[string]bool // コンテナが無いサービス（ps に出さない）
+	noContainers bool            // ps にコンテナを 1 つも出さない
 }
 
 func newFakeDocker() *fakeDocker {
@@ -72,6 +85,7 @@ func newFakeDocker() *fakeDocker {
 		},
 		missingPlugins: map[string]bool{},
 		stale:          map[string]bool{},
+		gone:           map[string]bool{},
 		restarts:       map[string]int{},
 		stateOverride:  map[string]string{},
 		healthOverride: map[string]string{},
@@ -127,13 +141,16 @@ func (f *fakeDocker) Run(ctx context.Context, args []string, stdin []byte) ([]by
 			if svc == "netbox" && f.netboxImageID != "" {
 				image = f.netboxImageID
 			}
-			started := f.upAt
-			if f.stale[svc] || started.IsZero() {
-				started = time.Now().Add(-time.Hour)
+			created := f.upAt
+			if f.stale[svc] || created.IsZero() || f.oldCreated {
+				created = time.Now().Add(-time.Hour)
 			}
-			at := started.UTC().Format(time.RFC3339Nano)
-			line, _ := json.Marshal(map[string]any{"Id": id, "Image": image, "RestartCount": f.restarts[svc], "Created": at,
-				"State": map[string]any{"Status": "running", "OOMKilled": false, "ExitCode": 0, "StartedAt": at}})
+			started := created
+			if !f.stale[svc] && f.startAt.After(started) {
+				started = f.startAt
+			}
+			line, _ := json.Marshal(map[string]any{"Id": id, "Image": image, "RestartCount": f.restarts[svc], "Created": created.UTC().Format(time.RFC3339Nano),
+				"State": map[string]any{"Status": "running", "OOMKilled": false, "ExitCode": 0, "StartedAt": started.UTC().Format(time.RFC3339Nano)}})
 			b.Write(line)
 			b.WriteString("\n")
 		}
@@ -163,6 +180,40 @@ func (f *fakeDocker) Run(ctx context.Context, args []string, stdin []byte) ([]by
 			return nil, nil, f.upErr
 		}
 		return nil, nil, nil
+	case has(args, "compose") && has(args, "stop"):
+		if f.stopStarted != nil {
+			select {
+			case f.stopStarted <- struct{}{}:
+			default:
+			}
+		}
+		f.mu.Lock()
+		f.stopped = true
+		f.mu.Unlock()
+		if f.stopBlock {
+			<-ctx.Done()
+			return nil, nil, ctx.Err()
+		}
+		if out := dockercli.Output(ctx); out != nil {
+			out("stderr", " Container "+argAfter(args, "--project-name")+"-netbox-1  Stopped")
+		}
+		return nil, nil, f.stopErr
+	case has(args, "compose") && has(args, "start"):
+		f.mu.Lock()
+		f.starts++
+		fail := f.startErr != nil && (f.startFails == 0 || f.starts <= f.startFails)
+		if !fail {
+			f.stopped = false
+			f.startAt = time.Now()
+		}
+		f.mu.Unlock()
+		if out := dockercli.Output(ctx); out != nil {
+			out("stderr", " Container "+argAfter(args, "--project-name")+"-postgres-1  Started")
+		}
+		if fail {
+			return nil, nil, f.startErr
+		}
+		return nil, nil, nil
 	case has(args, "compose") && has(args, "ps"):
 		services := []string{"netbox", "netbox-worker", "postgres", "redis"}
 		if body, err := os.ReadFile(argAfter(args, "--file")); err == nil && strings.Contains(string(body), "\n  mcp:\n") {
@@ -172,11 +223,17 @@ func (f *fakeDocker) Run(ctx context.Context, args []string, stdin []byte) ([]by
 		defer f.mu.Unlock()
 		var b strings.Builder
 		for _, svc := range services {
+			if f.noContainers || f.gone[svc] {
+				continue
+			}
 			state := "running"
+			health := "healthy"
+			if f.stopped {
+				state, health = "exited", ""
+			}
 			if s, ok := f.stateOverride[svc]; ok {
 				state = s
 			}
-			health := "healthy"
 			if h, ok := f.healthOverride[svc]; ok {
 				health = h
 			}

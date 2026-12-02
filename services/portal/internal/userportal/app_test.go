@@ -546,7 +546,7 @@ func TestInstanceStates(t *testing.T) {
 		{"01JINST000000000000LABKYOT", []string{"変更の順番を待っています", `<span class="mono queue-n">1</span>`, "data-poll-url"}, nil},
 		{"01JINST0000000000000TMPLAB", []string{"削除の順番を待っています", `<span class="mono queue-n">3</span>`}, nil},
 		{"01JINST000000000000HOMENET", []string{"運営の承認をお待ちください", "申請を取り下げる"}, []string{"data-poll-url", "元に戻せません", `data-testid="expiry"`}},
-		{"01JINST00000000000COREWNET", []string{"プラグインや MCP サーバーの変更を反映しています", "data-poll-url"}, []string{"削除する", "順番を待っています"}},
+		{"01JINST00000000000COREWNET", []string{"プラグインや MCP サーバーの変更を反映しています", `data-job="reconfigure"`, "変更中", "data-poll-url"}, []string{"削除する", "順番を待っています", "再起動"}},
 		{failed, []string{"構築がうまくいきませんでした", "運営に", `data-job="provision"`, `class="track"`}, []string{"password authentication failed", "プラグインの変更"}},
 		{fukuoka, []string{"プラグインや MCP サーバーの変更がうまくいかず", `data-job="reconfigure"`, "変更の受付", `data-testid="expiry"`}, []string{"構築がうまく", "netbox did not become healthy"}},
 		{rejected, []string{"却下されました", "用途の記載がなかったため"}, nil},
@@ -588,18 +588,34 @@ func TestPollSigChangesWithQueuePosition(t *testing.T) {
 	}
 }
 
+// jstDaysLeft は、portal と同じく日本時間の日付の差で残りの日数を数える（試験で期待する値を求める）。
+func jstDaysLeft(exp, now time.Time) int {
+	jst := time.FixedZone("JST", 9*60*60)
+	day := func(t time.Time) time.Time {
+		t = t.In(jst)
+		return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, jst)
+	}
+	return int(day(exp).Sub(day(now)).Hours()+12) / 24
+}
+
 func TestExpiry(t *testing.T) {
 	e := loggedIn(t)
+	// 時計を止め、期待する日数はその時刻から求める（日付の境をまたいでも落ちないように）
+	now := time.Now()
+	e.portal.Server.Now = func() time.Time { return now }
+	if n := jstDaysLeft(*e.f.Instance(nara).ExpiresAt, now); n < 1 || n > 2 {
+		t.Fatalf("lab-nara の見本の残りが %d 日", n)
+	}
 	// 45 日先：押せない
 	r := e.c.Get("/instances/"+running).Expect(t, 200)
-	r.Contains(t, `data-tone=""`, "あと 45 日", "30 日延長する", "有効期限の 10 日前、", "時</strong>から延長できます", ` disabled>`,
+	r.Contains(t, `data-tone=""`, fmt.Sprintf("あと %d 日", jstDaysLeft(*e.f.Instance(running).ExpiresAt, now)), "30 日延長する", "有効期限の 10 日前、", "時</strong>から延長できます", ` disabled>`,
 		`data-testid="expires-at" datetime="`)
 	// 8 日先：押せる・注意
 	r = e.c.Get("/instances/"+kobe).Expect(t, 200)
 	r.Contains(t, `data-tone="warn"`, "延長すると、有効期限が")
 	r.NotContains(t, "から延長できます", ` disabled>`)
 	// 2 日先：強い注意
-	e.c.Get("/instances/"+nara).Expect(t, 200).Contains(t, `data-tone="bad"`, "あと 2 日")
+	e.c.Get("/instances/"+nara).Expect(t, 200).Contains(t, `data-tone="bad"`, fmt.Sprintf("あと %d 日", jstDaysLeft(*e.f.Instance(nara).ExpiresAt, now)))
 	// 一覧
 	e.c.Get("/instances").Expect(t, 200).Contains(t, `irow-exp exp-warn`, `irow-exp exp-bad`)
 
@@ -1003,6 +1019,20 @@ func TestEveryRouteRequiresLoginByDefault(t *testing.T) {
 	for p := range public {
 		if !seen[p] {
 			t.Errorf("public route %s is not registered", p)
+		}
+	}
+	// 再起動の経路も、上でログインなしに 303 /login になることを確かめている
+	for _, p := range []string{"GET /instances/{id}/restart", "POST /instances/{id}/restart"} {
+		if !seen[p] {
+			t.Errorf("route %s is not registered", p)
+		}
+	}
+	// 利用者ポータルに管理者の操作の経路はない
+	for p := range seen {
+		for _, admin := range []string{"/approve", "/reject", "/retry", "/repair", "/jobs", "/users", "/haas/", "/mail"} {
+			if strings.Contains(p, admin) {
+				t.Errorf("user portal has an admin route: %s", p)
+			}
 		}
 	}
 	if len(routes) < 20 {

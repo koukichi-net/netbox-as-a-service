@@ -62,6 +62,7 @@ func TestHops(t *testing.T) {
 		"provision":   "申請/done 承認/done 構築/current 稼働/todo",
 		"reconfigure": "変更の受付/done 変更/current 稼働/todo",
 		"destroy":     "削除の受付/done 削除/current 完了/todo",
+		"restart":     "再起動の受付/done 再起動/current 稼働/todo",
 		"":            "",
 	}
 	for job, want := range cases {
@@ -121,6 +122,10 @@ func TestEventLabelUsesJobType(t *testing.T) {
 		{ev("job_started", `{"job_type":"destroy"}`), "削除開始"},
 		{ev("job_failed", `{"job_type":"provision"}`), "構築に失敗"},
 		{ev("job_failed", `{"job_type":"reconfigure"}`), "変更に失敗"},
+		{ev("restart_requested", `{"from":"running","to":"updating"}`), "再起動の受付"},
+		{ev("job_started", `{"job_type":"restart"}`), "再起動開始"},
+		{ev("job_succeeded", `{"job_type":"restart"}`), "再起動完了"},
+		{ev("job_failed", `{"job_type":"restart"}`), "再起動に失敗"},
 		{ev("job_failed", `{}`), "失敗"},
 		{ev("job_released", `{"job_type":"provision"}`), "処理の中断（あとで再開）"},
 		{ev("job_started", `{}`), "ジョブ開始"},
@@ -239,5 +244,57 @@ func TestEventLabelsForNewEvents(t *testing.T) {
 		if got := EventLabel(api.Event{Type: typ}); got != want {
 			t.Errorf("%s: %q", typ, got)
 		}
+	}
+}
+
+func TestRestartWaitMinutes(t *testing.T) {
+	for s, want := range map[int]int{-1: 0, 0: 0, 1: 1, 59: 1, 60: 1, 61: 2, 239: 4, 240: 4, 300: 5} {
+		if got := RestartWaitMinutes(s); got != want {
+			t.Errorf("RestartWaitMinutes(%d) = %d, want %d", s, got, want)
+		}
+	}
+	if got := RestartCooldownMessage(61); got != "前の再起動から時間がたっていません。あと 2 分ほどで再起動できます" {
+		t.Errorf("message: %q", got)
+	}
+	if got := RestartCooldownMessage(0); !strings.Contains(got, "少し待ってから") {
+		t.Errorf("message without seconds: %q", got)
+	}
+	if JobTypeLabel(api.JobRestart) != "再起動" {
+		t.Errorf("job type label: %q", JobTypeLabel(api.JobRestart))
+	}
+}
+
+// updating は active_job_type が restart のときだけ再起動の表示にする。項目の無い古い応答は変更のまま。
+func TestRestartingStatus(t *testing.T) {
+	one := 1
+	cases := []struct {
+		i           api.Instance
+		label, verb string
+		restarting  bool
+	}{
+		{api.Instance{Status: "updating", ActiveJobType: "restart"}, "再起動中", "再起動", true},
+		{api.Instance{Status: "updating", ActiveJobType: "restart", QueuePosition: &one}, "再起動の順番待ち", "再起動", true},
+		{api.Instance{Status: "updating", ActiveJobType: "reconfigure"}, "変更中", "変更", false},
+		{api.Instance{Status: "updating", QueuePosition: &one}, "変更の順番待ち", "変更", false},
+		{api.Instance{Status: "updating"}, "変更中", "変更", false},
+		{api.Instance{Status: "running", ActiveJobType: "restart"}, "稼働中", "構築", false},
+		{api.Instance{Status: "deleting", ActiveJobType: "destroy", QueuePosition: &one}, "削除の順番待ち", "削除", false},
+	}
+	for _, c := range cases {
+		if got := InstanceStatus(c.i).Label; got != c.label {
+			t.Errorf("%+v: label %q, want %q", c.i, got, c.label)
+		}
+		if got := QueueVerb(c.i); got != c.verb {
+			t.Errorf("%+v: verb %q, want %q", c.i, got, c.verb)
+		}
+		if got := Restarting(c.i); got != c.restarting {
+			t.Errorf("%+v: restarting %v", c.i, got)
+		}
+	}
+	if got := RestartCooldownMessage(3601); got != "前の再起動から時間がたっていません。あと 2 時間ほどで再起動できます" {
+		t.Errorf("hours: %q", got)
+	}
+	if got := RestartCooldownMessage(3600); got != "前の再起動から時間がたっていません。あと 60 分ほどで再起動できます" {
+		t.Errorf("60 minutes: %q", got)
 	}
 }

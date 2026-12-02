@@ -1,7 +1,8 @@
 # 本番用（プロジェクト名 naas）。TLS は platform の Traefik が終端する。
 #   利用者     https://naas.iikanzi.com
 #   ID 基盤    https://id.iikanzi.com
-#   管理者     https://koukichi-test.snow-kardashev.ts.net:8443（Tailscale からだけ）
+#   管理者     https://koukichi-test.snow-kardashev.ts.net:8443（Tailscale からだけ。Traefik の管理ページは /traefik/dashboard/）
+#   入口       https://iikanzi.com（ドメインの頂点。各サービスへのリンク）
 #   テナント   https://<id>.naas.iikanzi.com
 #   HaaS       https://haas.iikanzi.com（利用者）、https://<id>.haas.iikanzi.com（テナントの Headscale）
 services:

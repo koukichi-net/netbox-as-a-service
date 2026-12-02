@@ -20,6 +20,8 @@ func TestHaaSInstanceFields(t *testing.T) {
 		b, _ := json.Marshal(it)
 		var m map[string]any
 		_ = json.Unmarshal(b, &m)
+		checkActiveJobType(t, id, m)
+		delete(m, "active_job_type")
 		got := make([]string, 0, len(m))
 		for k := range m {
 			got = append(got, k)

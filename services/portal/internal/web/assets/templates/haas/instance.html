@@ -24,10 +24,16 @@
   <p class="phase-sub">この画面は 5 秒ごとに状態を確かめます。閉じても構築は続きます。</p>
 </section>
 {{else if eq $i.Status "updating"}}
-<section class="phase" data-testid="updating">
+<section class="phase" data-testid="updating" data-job="{{if restarting $c}}restart{{else}}reconfigure{{end}}">
   {{if queued $c}}
   {{template "queue-note" $c}}
+  {{if restarting $c}}
+  <p class="phase-text">前の処理が終わると、Headscale を再起動します。再起動のあいだ、端末を新しくつなぐことはできません。すでにつながっている端末どうしの通信は続きます。</p>
+  {{else}}
   <p class="phase-text">前の処理が終わると、設定の変更を始めます。反映するときに Headscale を再起動します。</p>
+  {{end}}
+  {{else if restarting $c}}
+  <p class="phase-text">Headscale を再起動しています。そのあいだ、端末を新しくつなぐことはできません。すでにつながっている端末どうしの通信は続きます。終わるまで、ほかのタブは開けません。</p>
   {{else}}
   <p class="phase-text">設定を反映するため、Headscale を再起動しています。数十秒かかります。終わるまで、ほかのタブは開けません。</p>
   {{end}}
@@ -38,7 +44,7 @@
 {{else if eq $i.Status "failed"}}
 <section class="phase phase-bad" data-testid="failed" data-job="{{$i.FailedJobType}}">
   {{template "hops" $c}}
-  <p class="phase-text">{{if eq $i.FailedJobType "provision"}}構築がうまくいきませんでした。{{else if eq $i.FailedJobType "reconfigure"}}設定の変更がうまくいかず、Headscale につながらない状態になっていることがあります。{{else if eq $i.FailedJobType "destroy"}}削除がうまくいきませんでした。Headscale はまだ消えていません。{{else}}構築・変更・削除のいずれかの処理がうまくいきませんでした。{{end}}運営で状況を確かめています。しばらくたっても変わらない場合は、{{if .Support}}<a href="mailto:{{.Support}}" class="mono">{{.Support}}</a> まで{{else}}運営に{{end}}ご連絡ください。</p>
+  <p class="phase-text">{{if eq $i.FailedJobType "provision"}}構築がうまくいきませんでした。{{else if eq $i.FailedJobType "reconfigure"}}設定の変更がうまくいかず、Headscale につながらない状態になっていることがあります。{{else if eq $i.FailedJobType "destroy"}}削除がうまくいきませんでした。Headscale はまだ消えていません。{{else if eq $i.FailedJobType "restart"}}再起動がうまくいかず、Headscale につながらない状態になっていることがあります。{{else}}構築・変更・削除のいずれかの処理がうまくいきませんでした。{{end}}運営で状況を確かめています。しばらくたっても変わらない場合は、{{if .Support}}<a href="mailto:{{.Support}}" class="mono">{{.Support}}</a> まで{{else}}運営に{{end}}ご連絡ください。</p>
 </section>
 {{else if eq $i.Status "rejected"}}
 <section class="phase">
@@ -90,7 +96,7 @@
   --login-server {{$i.URL}} \
   --authkey &lt;認証キー&gt;</pre>
     <p class="hint"><span class="mono">--authkey</span> を付けずに実行すると、端末に登録の URL が表示されます。その URL を{{if $on}}<a href="/instances/{{$i.ID}}/nodes">端末</a>{{else}}端末{{end}}のタブに貼り付けても追加できます。</p>
-    {{if not $on}}<p class="hint" data-testid="connect-updating">タブは変更が終わると開けます。</p>{{end}}
+    {{if not $on}}<p class="hint" data-testid="connect-updating">タブは{{if restarting $c}}再起動{{else}}変更{{end}}が終わると開けます。</p>{{end}}
   </section>
   {{else if ne $i.Status "deleted"}}
   <section class="panel">
@@ -99,6 +105,8 @@
   </section>
   {{end}}
 </div>
+
+{{template "restart-panel" dict "I" $c "Base" "" "HaaS" true}}
 
 {{template "haas-delete-panel" .}}
 {{end}}

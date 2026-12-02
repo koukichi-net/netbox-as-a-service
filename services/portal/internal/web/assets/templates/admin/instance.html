@@ -8,7 +8,7 @@
 {{if eq $i.Status "failed"}}
 <section class="phase phase-bad" data-testid="failed" data-job="{{$i.FailedJobType}}">
   {{template "hops" $i}}
-  <p class="phase-text">{{if eq $i.FailedJobType "provision"}}構築に失敗しました。原因を確かめてから再試行してください。再試行すると構築をやり直します。{{else if eq $i.FailedJobType "reconfigure"}}プラグインや MCP サーバーの変更に失敗しました（元の構成には戻っていません）。原因を確かめてから再試行してください。再試行すると変更をやり直します。{{else if eq $i.FailedJobType "destroy"}}削除に失敗しました。NetBox はまだ消えていません。原因を確かめてから再試行してください。再試行すると削除をやり直します。{{else}}構築・変更・削除のいずれかに失敗しました。原因を確かめてから再試行してください。{{end}}</p>
+  <p class="phase-text">{{if eq $i.FailedJobType "provision"}}構築に失敗しました。原因を確かめてから再試行してください。再試行すると構築をやり直します。{{else if eq $i.FailedJobType "reconfigure"}}プラグインや MCP サーバーの変更に失敗しました（元の構成には戻っていません）。原因を確かめてから再試行してください。再試行すると変更をやり直します。{{else if eq $i.FailedJobType "destroy"}}削除に失敗しました。NetBox はまだ消えていません。原因を確かめてから再試行してください。再試行すると削除をやり直します。{{else if eq $i.FailedJobType "restart"}}再起動に失敗しました。原因を確かめてから再試行してください。再試行すると再起動をやり直します。{{else}}構築・変更・削除のいずれかに失敗しました。原因を確かめてから再試行してください。{{end}}</p>
   {{if $i.LastError}}<pre class="errlog mono">{{$i.LastError}}</pre>{{end}}
   <form method="post" action="/instances/{{$i.ID}}/retry" class="actions">
     {{template "csrf" .}}
@@ -99,6 +99,8 @@
     {{else}}<p class="muted">履歴はありません</p>{{end}}
   </section>
 </div>
+
+{{template "restart-panel" dict "I" $i "Base" "" "HaaS" false}}
 
 {{template "delete-panel" .}}
 {{end}}

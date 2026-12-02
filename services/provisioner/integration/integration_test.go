@@ -5,6 +5,8 @@
 //
 // 前提：naas-netbox:current と naas-provisioner:dev が組まれていること（make test-integration が組む）。
 // ホストに公開するポートは 18301（Traefik）と 18302（provisioner）。作るものは ptest- / naas-prov-test- で始まる。
+// テナントの網は 198.18.224.0/24 から割り当てる（開発環境のテナントの 198.18.0.0/20 とも、HaaS の結合試験の
+// 198.18.248.0/24・198.18.249.0/24 ともぶつからない）。
 package integration
 
 import (
@@ -36,6 +38,8 @@ const (
 	provPort      = "18302"
 	baseDomain    = "naas.test"
 	apiToken      = "integration-test-token"
+	tenantPool    = "198.18.224.0/24"
+	firstSubnet   = "198.18.224.0/28" // tenantPool から最初に割り当てる /28
 )
 
 var (
@@ -116,7 +120,9 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			fmt.Fprint(w, `{"error":{"code":"job_not_owned","message":"lease mismatch"}}`)
 			return
 		}
-		if parts[3] != "heartbeat" {
+		// リースが終わるのは complete・fail・release だけ（heartbeat とジョブのログ（logs）は、リースを持ったまま何度も送る。
+		// docs/job-log-design.md 3.1）
+		if parts[3] == "complete" || parts[3] == "fail" || parts[3] == "release" {
 			delete(f.leases, parts[2])
 		}
 	}
@@ -150,6 +156,9 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.results <- result{JobID: parts[2], Error: msg, Retryable: retry, RolledBack: rb}
 		w.WriteHeader(http.StatusNoContent)
 	case len(parts) == 4 && parts[1] == "jobs" && parts[3] == "release":
+		w.WriteHeader(http.StatusNoContent)
+	case len(parts) == 4 && parts[1] == "jobs" && parts[3] == "logs":
+		// ジョブのログは受け取って捨てる（中身は単体試験と tenant の結合試験で確かめる）
 		w.WriteHeader(http.StatusNoContent)
 	case r.URL.Path == "/v1/messages":
 		f.messages = append(f.messages, body)
@@ -319,7 +328,8 @@ func setup(t *testing.T, apiURL string, extraEnv ...string) {
 		"-e", "PLUGIN_CATALOG_FILE=/catalog.yaml",
 		"-e", "WORKER_ID=integration",
 		"-e", "HEARTBEAT_INTERVAL=5s",
-		"-e", "HEALTH_TIMEOUT=20m"}
+		"-e", "HEALTH_TIMEOUT=20m",
+		"-e", "TENANT_SUBNET_POOL=" + tenantPool}
 	for _, e := range extraEnv {
 		args = append(args, "-e", e)
 	}
@@ -651,7 +661,7 @@ func TestProvisionLifecycle(t *testing.T) {
 	ls := volumeExec(t, "", "stat -c '%a %n' /state/"+id+"/* && ls /dynamic && cat /state/"+id+"/network.json /state/"+id+"/image.json")
 	t.Logf("state:\n%s", ls)
 	for _, want := range []string{"600 /state/" + id + "/compose.yaml", "600 /state/" + id + "/netbox.env", "600 /state/" + id + "/secrets.json",
-		"600 /state/" + id + "/image.json", "600 /state/" + id + "/network.json", "tenant-" + id + ".yml", `"subnet": "198.18.0.0/28"`, r.Image} {
+		"600 /state/" + id + "/image.json", "600 /state/" + id + "/network.json", "tenant-" + id + ".yml", `"subnet": "` + firstSubnet + `"`, r.Image} {
 		if !strings.Contains(ls, want) {
 			t.Errorf("state lacks %q", want)
 		}
@@ -680,7 +690,7 @@ func TestProvisionLifecycle(t *testing.T) {
 		strings.Contains(mcpConf, "NETBOX_TOKEN") || !strings.Contains(mcpConf, "TOKEN_PASSTHROUGH=true") {
 		t.Errorf("mcp container: %s", mcpConf)
 	}
-	if netConf := inspectField(t, `{{index .Labels "io.naas.tenant"}} {{range .IPAM.Config}}{{.Subnet}}{{end}}`, project+"_default"); netConf != id+" 198.18.0.0/28" {
+	if netConf := inspectField(t, `{{index .Labels "io.naas.tenant"}} {{range .IPAM.Config}}{{.Subnet}}{{end}}`, project+"_default"); netConf != id+" "+firstSubnet {
 		t.Errorf("tenant network = %q", netConf)
 	}
 
@@ -727,6 +737,10 @@ func TestProvisionLifecycle(t *testing.T) {
 	if code := mcpStatus(t, id); code != http.StatusUnauthorized || mcpContainerID(t, project) == "" {
 		t.Errorf("mcp after rollback: GET /mcp = %d", code)
 	}
+
+	// 4b. restart：テナントの 5 つのコンテナを作り直さずに起動し直す。データ（管理者、API トークン、プラグイン）は残り、
+	// ほかのコンテナ（provisioner、Traefik）には触れない
+	checkRestart(t, api, id, project, password, token)
 
 	// 5. reconfigure：プラグインを全部外し、MCP サーバーも外す（外したプラグインの表は残るが、起動できる）
 	r, took = api.runMCP(t, "reconfigure", id, nil, withoutMCP, 15*time.Minute)
@@ -780,6 +794,104 @@ func TestProvisionLifecycle(t *testing.T) {
 	if !r.Completed {
 		t.Fatalf("second destroy failed: %s", r.Error)
 	}
+
+	// 8. 消したインスタンスの restart は、再試行しても直らない失敗になり、何も作らない（構築し直さない）
+	r, _ = api.run(t, "restart", id, nil, 2*time.Minute)
+	if r.Completed || r.Retryable {
+		t.Fatalf("restart after destroy: %+v", r)
+	}
+	if ids := projectContainers(t, project); len(ids) != 0 {
+		t.Errorf("restart after destroy created containers: %v", ids)
+	}
+}
+
+// startedAt はコンテナ ID ごとの最後に起動した時刻（docker inspect の State.StartedAt）を返す。
+func startedAt(t *testing.T, ids ...string) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	for _, line := range strings.Split(inspectField(t, `{{.Id}} {{.State.StartedAt}}`, ids...), "\n") {
+		if id, at, ok := strings.Cut(strings.TrimSpace(line), " "); ok {
+			out[id] = at
+		}
+	}
+	return out
+}
+
+// checkRestart は restart のジョブを流し、テナントのコンテナが同じもののまま起動し直され（StartedAt だけが変わる）、
+// 管理者でログインでき、前に発行した API トークンとプラグインと MCP サーバーがそのまま使えることを確かめる。
+// テナントのもの以外のコンテナ（provisioner と Traefik）は起動し直さない。
+func checkRestart(t *testing.T, api *fakeAPI, id, project, password, token string) {
+	t.Helper()
+	ids := projectContainers(t, project)
+	if len(ids) != 5 {
+		t.Fatalf("containers before restart = %v", ids)
+	}
+	others := []string{provName, traefikName}
+	tenantBefore := startedAt(t, ids...)
+	othersBefore := inspectField(t, `{{.Name}} {{.State.StartedAt}}`, others...)
+	stateBefore := volumeExec(t, "", "cat /state/"+id+"/compose.yaml /state/"+id+"/secrets.json /dynamic/tenant-"+id+".yml | sha256sum")
+
+	r, took := api.runMCP(t, "restart", id, []string{"netbox_dns", "netbox_topology_views"}, withMCP, 15*time.Minute)
+	if !r.Completed {
+		t.Fatalf("restart failed: %s", r.Error)
+	}
+	t.Logf("restart took %s (netbox_version=%s)", took.Round(time.Second), r.Version)
+
+	after := projectContainers(t, project)
+	if strings.Join(after, ",") != strings.Join(ids, ",") {
+		t.Errorf("containers recreated by restart: %v -> %v", ids, after)
+	}
+	for cid, at := range startedAt(t, after...) {
+		if before, ok := tenantBefore[cid]; !ok || before == at {
+			t.Errorf("container %s was not restarted (StartedAt %s -> %s)", cid[:12], before, at)
+		}
+	}
+	// 起動の順は依存のとおり（postgres と redis → netbox → netbox-worker と mcp）
+	started := map[string]time.Time{}
+	for _, line := range strings.Split(inspectField(t, `{{index .Config.Labels "com.docker.compose.service"}} {{.State.StartedAt}}`, after...), "\n") {
+		svc, at, _ := strings.Cut(strings.TrimSpace(line), " ")
+		ts, err := time.Parse(time.RFC3339Nano, at)
+		if err != nil {
+			t.Fatalf("StartedAt of %s: %v", svc, err)
+		}
+		started[svc] = ts
+	}
+	t.Logf("started after restart: postgres=%s redis=%s netbox=%s netbox-worker=%s mcp=%s",
+		started["postgres"].Format("15:04:05.000"), started["redis"].Format("15:04:05.000"), started["netbox"].Format("15:04:05.000"),
+		started["netbox-worker"].Format("15:04:05.000"), started["mcp"].Format("15:04:05.000"))
+	for _, dep := range [][2]string{{"postgres", "netbox"}, {"redis", "netbox"}, {"netbox", "netbox-worker"}, {"netbox", "mcp"}} {
+		if !started[dep[0]].Before(started[dep[1]]) {
+			t.Errorf("%s (%s) did not start before %s (%s)", dep[0], started[dep[0]], dep[1], started[dep[1]])
+		}
+	}
+	if got := inspectField(t, `{{.Name}} {{.State.StartedAt}}`, others...); got != othersBefore {
+		t.Errorf("other containers were restarted:\n%s\n->\n%s", othersBefore, got)
+	}
+	if got := volumeExec(t, "", "cat /state/"+id+"/compose.yaml /state/"+id+"/secrets.json /dynamic/tenant-"+id+".yml | sha256sum"); got != stateBefore {
+		t.Error("restart rewrote the compose file, the secrets or the traefik config")
+	}
+
+	// データは残る：管理者でログインでき、プラグインが有効で、前に発行したトークンで API と MCP サーバーが使える
+	c := login(t, id, password)
+	if plugins, _ := statusPlugins(t, c, id); !hasPlugin(plugins, "dns") || !hasPlugin(plugins, "topology") {
+		t.Errorf("plugins after restart: %v", plugins)
+	}
+	req, _ := http.NewRequest(http.MethodGet, origin(id)+"/api/authentication-check/", nil)
+	if strings.HasPrefix(token, "nbt_") {
+		req.Header.Set("Authorization", "Bearer "+token)
+	} else {
+		req.Header.Set("Authorization", "Token "+token)
+	}
+	req.Header.Set("Accept", "application/json")
+	resp, err := tenantClient().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Errorf("token issued before the restart: %d", resp.StatusCode)
+	}
+	waitMCPStatus(t, id, http.StatusUnauthorized)
 }
 
 // checkHeadersAndCookies は、Traefik 経由の応答に Server ヘッダーがないこと、http の公開 URL では Cookie に Secure が

@@ -19,6 +19,20 @@ http:
       entryPoints: [admin]
       service: naas-admin-portal
       middlewares: [naas-headers]
+    # Traefik の管理ページ（http://naas.localhost:8081/traefik/dashboard/）。本番と同じく admin の入口の /traefik の下だけで、
+    # 管理者ポータルのログインを求める。ホスト名も絞る（DNS rebinding で別の名前から読まれないように）。
+    # ルールが PathPrefix(`/`) より長いので先に当たる。web の入口には置かない（deploy/traefik/check.sh が確かめる）
+    naas-traefik-dashboard:
+      rule: Host(`${BASE_DOMAIN}`) && (Path(`/traefik`) || PathPrefix(`/traefik/`))
+      entryPoints: [admin]
+      service: api@internal
+      middlewares: [naas-traefik-authz, naas-headers, naas-traefik-headers, naas-traefik-slash]
+    # ドメインの頂点の入口（http://localhost:8080）
+    naas-site-portal:
+      rule: Host(`${SITE_HOST}`)
+      entryPoints: [web]
+      service: naas-site-portal
+      middlewares: [naas-headers]
 
   services:
     naas-user-portal:
@@ -34,6 +48,10 @@ http:
       loadBalancer:
         servers:
           - url: http://auth:8080
+    naas-site-portal:
+      loadBalancer:
+        servers:
+          - url: http://site-portal:8080
 
   middlewares:
     # CSP、Referrer-Policy、X-Frame-Options は各サービスが自分で付ける（auth はトークン付きの URL で no-referrer にする）。
@@ -41,6 +59,26 @@ http:
     naas-headers:
       headers:
         contentTypeNosniff: true
+    # Traefik の管理ページのログイン、応答のヘッダー、/traefik/ の転送。中身は本番（naas.prod.yml）と同じ
+    naas-traefik-authz:
+      forwardAuth:
+        address: http://admin-portal:8080/_authz/traefik
+        trustForwardHeader: false
+        maxResponseBodySize: 4096
+    naas-traefik-headers:
+      headers:
+        customRequestHeaders:
+          X-Forwarded-Prefix: ""
+        customResponseHeaders:
+          Content-Security-Policy: "default-src 'none'; script-src 'self' 'sha256-SkeyewA0zBnIhW/lRxQW3HqTxwV7xO7zQfo1idtpVaA='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; manifest-src 'self'; frame-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; object-src 'none'"
+          X-Frame-Options: DENY
+          Referrer-Policy: same-origin
+          Cross-Origin-Opener-Policy: same-origin
+          Cache-Control: no-store
+    naas-traefik-slash:
+      redirectRegex:
+        regex: "^(https?://[^/]+)/traefik/$"
+        replacement: "$1/traefik/dashboard/"
     tenant-headers:
       headers:
         contentTypeNosniff: true

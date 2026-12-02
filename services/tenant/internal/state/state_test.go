@@ -23,17 +23,22 @@ var allowed = map[Status]map[Event]Status{
 	Running: {
 		ChangePlugins: Updating,
 		Delete:        Deleting,
+		Restart:       Updating,
 	},
 	Updating: {
 		ReconfigureStart:      Updating,
 		ReconfigureSucceeded:  Running,
 		ReconfigureRolledBack: Running,
 		ReconfigureFailed:     Failed,
+		RestartStart:          Updating,
+		RestartSucceeded:      Running,
+		RestartFailed:         Failed,
 	},
 	Failed: {
 		RetryProvision:   Provisioning,
 		RetryReconfigure: Updating,
 		RetryDestroy:     Deleting,
+		RetryRestart:     Updating,
 		Delete:           Deleting,
 	},
 	Rejected: {
@@ -105,6 +110,9 @@ func TestJobFor(t *testing.T) {
 		{Failed, RetryProvision, JobProvision},
 		{Failed, RetryReconfigure, JobReconfigure},
 		{Failed, RetryDestroy, JobDestroy},
+		{Running, Restart, JobRestart},
+		{Failed, RetryRestart, JobRestart},
+		{Updating, RestartSucceeded, ""},
 		{Approved, ProvisionStart, ""},
 		{Deleting, DestroySucceeded, ""},
 		{Updating, ReconfigureRolledBack, ""},
@@ -128,6 +136,7 @@ func TestJobEvents(t *testing.T) {
 		{JobProvision, ProvisionStart, ProvisionSucceeded, ProvisionFailed, RetryProvision},
 		{JobReconfigure, ReconfigureStart, ReconfigureSucceeded, ReconfigureFailed, RetryReconfigure},
 		{JobDestroy, DestroyStart, DestroySucceeded, DestroyFailed, RetryDestroy},
+		{JobRestart, RestartStart, RestartSucceeded, RestartFailed, RetryRestart},
 	}
 	for _, c := range cases {
 		if StartEvent(c.jt) != c.start || SucceededEvent(c.jt) != c.ok || FailedEvent(c.jt) != c.fail || RetryEvent(c.jt) != c.retry {

@@ -102,6 +102,8 @@ func (a *App) haasRoutes(rt *web.Router) {
 	rt.Handle("POST /haas/instances/{id}/delete", a.haasDelete)
 	rt.Handle("POST /haas/instances/{id}/extend", a.haasExtend)
 	rt.Handle("POST /haas/instances/{id}/repair", a.haasRepair)
+	rt.Handle("GET /haas/instances/{id}/restart", a.haasRestart, web.Fresh())
+	rt.Handle("POST /haas/instances/{id}/restart", a.haasRestart)
 	rt.Handle("GET /haas/jobs", a.haasJobs)
 	rt.Handle("GET /haas/jobs/status", a.haasJobsStatus)
 	rt.Handle("GET /haas/jobs/{id}", a.haasJob)
@@ -321,6 +323,23 @@ func (a *App) haasExtend(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.afterAction(w, r, err, "", "", "/haas/instances/"+inst.ID)
+}
+
+// haasRestart は Headscale の再起動の確認の画面（GET）と再起動（POST）。管理者はどのインスタンスでも再起動できる
+// （管理者として送るので、haas-tenant は前の再起動からの間隔を確かめない）。
+func (a *App) haasRestart(w http.ResponseWriter, r *http.Request) {
+	inst, ok := a.haasTarget(w, r)
+	if !ok {
+		return
+	}
+	a.ServeRestart(w, r, web.RestartTarget{
+		Inst: inst.Instance, Base: "/haas/instances/" + inst.ID, Admin: true,
+		Page: func() *web.Page { p, _ := a.haasPage(w, r, inst.HeadscaleID, "haas-instances"); return p },
+		Restart: func(ctx context.Context) error {
+			_, err := a.HaaS.Tenant.Restart(ctx, inst.ID, viewer(r).ID, api.RoleAdmin)
+			return err
+		},
+	})
 }
 
 // --- 順番待ち ---

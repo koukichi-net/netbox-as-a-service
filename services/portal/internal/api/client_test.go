@@ -91,3 +91,64 @@ func TestJobFieldNames(t *testing.T) {
 		t.Errorf("path: %s", got)
 	}
 }
+
+// Restart は actor を本文で送り、{instance} を読む。429 restart_cooldown は待つ秒数を本文（retry_after_seconds）と
+// Retry-After から読む（ヘッダーがあればそちらを使う）。
+func TestRestart(t *testing.T) {
+	var body map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/v1/instances/ok/restart":
+			if r.Method != http.MethodPost {
+				t.Errorf("method = %s", r.Method)
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			_, _ = w.Write([]byte(`{"instance":{"id":"ok","status":"updating"}}`))
+		case "/v1/instances/body/restart":
+			w.WriteHeader(429)
+			_, _ = w.Write([]byte(`{"error":{"code":"restart_cooldown","message":"wait","retry_after_seconds":61}}`))
+		case "/v1/instances/frac/restart":
+			w.WriteHeader(429)
+			_, _ = w.Write([]byte(`{"error":{"code":"restart_cooldown","message":"wait","retry_after_seconds":0.2}}`))
+		case "/v1/instances/header/restart":
+			w.Header().Set("Retry-After", "120")
+			w.WriteHeader(429)
+			_, _ = w.Write([]byte(`{"error":{"code":"restart_cooldown","message":"wait","retry_after_seconds":61}}`))
+		case "/v1/instances/long/restart":
+			// tenant の RESTART_COOLDOWN_SECONDS は 1 時間より長くもできる
+			w.Header().Set("Retry-After", "7200")
+			w.WriteHeader(429)
+			_, _ = w.Write([]byte(`{"error":{"code":"restart_cooldown","message":"wait","retry_after_seconds":7200}}`))
+		case "/v1/instances/huge/restart":
+			// 1 日を超える値は誤りとみなして捨てる
+			w.Header().Set("Retry-After", "90000")
+			w.WriteHeader(429)
+			_, _ = w.Write([]byte(`{"error":{"code":"restart_cooldown","message":"wait","retry_after_seconds":90000}}`))
+		case "/v1/instances/none/restart":
+			w.WriteHeader(429)
+			_, _ = w.Write([]byte(`{"error":{"code":"restart_cooldown","message":"wait"}}`))
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer srv.Close()
+	tn := NewTenant(srv.URL, "tok", nil)
+	ctx := context.Background()
+	got, err := tn.Restart(ctx, "ok", "u1", RoleUser)
+	if err != nil || got.ID != "ok" || got.Status != StatusUpdating {
+		t.Fatalf("restart: %#v %v", got, err)
+	}
+	if body["actor_id"] != "u1" || body["actor_role"] != "user" {
+		t.Errorf("body = %v", body)
+	}
+	for id, want := range map[string]int{"body": 61, "frac": 1, "header": 120, "long": 7200, "huge": 0, "none": 0} {
+		_, err := tn.Restart(ctx, id, "u1", RoleUser)
+		if CodeOf(err) != CodeRestartCooldown || RetryAfterOf(err) != want {
+			t.Errorf("%s: code %q, retry after %d, want %d", id, CodeOf(err), RetryAfterOf(err), want)
+		}
+	}
+	if _, err := tn.Restart(ctx, "missing", "u1", RoleUser); !IsNotFound(err) {
+		t.Errorf("404: %v", err)
+	}
+}

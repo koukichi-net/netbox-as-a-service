@@ -136,6 +136,42 @@ func (b JobBook) finish(id, status string, now time.Time) {
 	j.FinishedAt = &t
 }
 
+// finishRestart は再起動のジョブ（restart の要求で積んだもの）を、lines の行を付けて成功で終える。
+// id のジョブが無ければ（やり直しで積み直したときなど）何もしない。
+func (b JobBook) finishRestart(id string, lines []LogLine, now time.Time) {
+	j, ok := b[id]
+	if !ok {
+		return
+	}
+	start := now.UTC().Add(-lines[len(lines)-1].TS.Sub(lines[0].TS))
+	j.StartedAt, j.Attempts = &start, 1
+	b.appendLines(id, lines...)
+	b.finish(id, "succeeded", now)
+}
+
+// restartScript は再起動のジョブの見本の行（provisioner の restart と同じく、段階 restart と wait_healthy）。
+// prefix は compose のプロジェクト名、services は止めて起動し直すサービス（起動の順）、src と ready は起動したことを示すコンテナの行。
+func restartScript(end time.Time, prefix string, services []string, src, ready string) []LogLine {
+	s := newScript(end.Add(-20 * time.Second))
+	s.jobStart("restart", 1)
+	s.begin(0, "restart")
+	for i := len(services) - 1; i >= 0; i-- {
+		s.compose(800*time.Millisecond, "restart", "Container "+prefix+"-"+services[i]+"-1  Stopped")
+	}
+	for _, sv := range services {
+		s.compose(400*time.Millisecond, "restart", "Container "+prefix+"-"+sv+"-1  Started")
+	}
+	s.end(100*time.Millisecond, "restart", 5.2)
+	s.begin(0, "wait_healthy").
+		container(6*time.Second, "wait_healthy", src, ready).
+		end(100*time.Millisecond, "wait_healthy", 6.1).
+		jobEnd(10*time.Millisecond, 11.4)
+	for i := range s.lines {
+		s.lines[i].TS = s.lines[i].TS.UTC()
+	}
+	return s.lines
+}
+
 // serveLogs は GET /v1/jobs/{id}/logs。after と limit の検査は tenant と同じ（3.4）。
 func (b JobBook) serveLogs(w http.ResponseWriter, r *http.Request, id string) {
 	q := r.URL.Query()

@@ -47,7 +47,7 @@
 {{define "icon-back"}}<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>{{end}}
 
 {{/* 順番待ちの案内。引数はインスタンス */}}
-{{define "queue-note"}}{{with queued .}}<p class="queue-note" data-testid="queue-note"><span class="led led-wait" aria-hidden="true"></span><span>{{queueVerb $.Status}}の順番を待っています（あと <span class="mono queue-n">{{.}}</span> 件）</span></p>{{end}}{{end}}
+{{define "queue-note"}}{{with queued .}}<p class="queue-note" data-testid="queue-note"><span class="led led-wait" aria-hidden="true"></span><span>{{queueVerb $}}の順番を待っています（あと <span class="mono queue-n">{{.}}</span> 件）</span></p>{{end}}{{end}}
 
 {{/* 残りの日数の短い表示 */}}
 {{define "days-left"}}{{if .Expired}}期限切れ{{else if eq .DaysLeft 0}}今日まで{{else}}あと {{.DaysLeft}} 日{{end}}{{end}}

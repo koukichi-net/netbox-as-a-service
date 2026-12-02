@@ -137,6 +137,9 @@ type envOpts struct {
 	maxRunning  int    // 0 なら 100（同時実行の上限を試さない試験のため）
 	notifierURL string // 空なら偽の notifier を使う
 	failNext    int
+
+	// restartCooldown は RESTART_COOLDOWN_SECONDS（0 なら制限しない）
+	restartCooldown time.Duration
 }
 
 func rootDSN(t *testing.T) string {
@@ -220,6 +223,7 @@ func newEnv(t *testing.T, o envOpts) *env {
 		AdminNotifyEmail:    "ops@example.test",
 		AdminPortalURL:      "https://naas.example.test:8443",
 		MailEnabled:         true,
+		RestartCooldown:     o.restartCooldown,
 	}, service.WithClock(e.clock.Now), service.WithKicker(e.disp), service.WithLogger(log))
 	e.srv = httptest.NewServer(httpapi.New(e.svc, httpapi.Tokens{Provisioner: provTok, UserPortal: userTok, AdminPortal: adminTok}, log))
 	t.Cleanup(e.srv.Close)

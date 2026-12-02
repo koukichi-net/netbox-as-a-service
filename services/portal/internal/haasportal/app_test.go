@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/koukichi-net/netbox-as-a-service/services/portal/internal/api"
 	"github.com/koukichi-net/netbox-as-a-service/services/portal/internal/fakeupstream"
@@ -998,5 +999,30 @@ func TestApplicationConfigErrorAboveHint(t *testing.T) {
 	r := e.c.Post("/instances/new", url.Values{"csrf": {tok}, "action": {"preview"}, "headscale_id": {"x-mesh"}, "config_yaml": {"dns:\n\tmagic_dns: true"}}).Expect(t, http.StatusUnprocessableEntity)
 	if i, j := strings.Index(r.Body, `id="config_yaml-error"`), strings.Index(r.Body, `id="config_yaml-hint"`); i < 0 || j < 0 || i > j {
 		t.Errorf("error %d, hint %d", i, j)
+	}
+}
+
+// 待つ時間（Retry-After。最大 1 日）は、60 秒以上なら分か時間で出す（「あと 86400 秒」にしない）。
+func TestSettingsRateLimitLongWait(t *testing.T) {
+	for _, c := range []struct {
+		window time.Duration
+		want   string
+	}{{59 * time.Second, "あと 59 秒ほど待ってから"}, {90 * time.Second, "あと 2 分ほど待ってから"}, {time.Hour, "あと 60 分ほど待ってから"},
+		{24 * time.Hour, "あと 24 時間ほど待ってから"}} {
+		e := loggedIn(t)
+		e.h.Mu(func() { e.h.RateWindow = c.window })
+		page := inst(home, "/dns")
+		tok := e.c.CSRF(page)
+		form := url.Values{"csrf": {tok}, "magic_dns": {"on"}, "base_domain": {"home-lab.tailnet.internal"}, "nameservers": {"9.9.9.9"}}
+		e.c.Post(page, form).Expect(t, http.StatusSeeOther)
+		e.h.Mu(func() { e.h.Instances[home].Status = "running"; e.h.Instances[home].QueuePosition = 0 })
+		form.Set("nameservers", "8.8.8.8")
+		r := e.c.Post(page, form).Expect(t, http.StatusTooManyRequests)
+		r.Contains(t, c.want)
+		if c.window >= time.Minute {
+			r.NotContains(t, " 秒ほど待ってから") // 60 秒以上は秒数をそのまま出さない
+		}
+		r = e.c.Post(inst(home, "/repair"), url.Values{"csrf": {tok}}).Expect(t, http.StatusSeeOther)
+		e.c.Get(r.Location).Contains(t, c.want)
 	}
 }

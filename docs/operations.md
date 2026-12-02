@@ -117,8 +117,11 @@ Cloudflare に登録する（どれも「DNS only」。プロキシしない）�
 | haas.iikanzi.com | AAAA | 2403:bd80:c000::30 |
 | *.haas.iikanzi.com | A | 103.202.216.12 |
 | *.haas.iikanzi.com | AAAA | 2403:bd80:c000::30 |
+| iikanzi.com | A | 103.202.216.12 |
+| iikanzi.com | AAAA | 2403:bd80:c000::30 |
 
-- 値の正本は `prod.env` の `PUBLIC_IP` と `PUBLIC_IPV6`。`make print-web-dns` で上の表と同じものが出る（HaaS の 4 行が出るのは `HAAS_BASE_DOMAIN` があるときだけ）
+- 値の正本は `prod.env` の `PUBLIC_IP` と `PUBLIC_IPV6`。`make print-web-dns` で上の表と同じものが出る（HaaS の 4 行が出るのは `HAAS_BASE_DOMAIN` があるとき、`iikanzi.com` の 2 行は `SITE_HOST` があるときだけ）
+- `iikanzi.com`（ドメインの頂点。`SITE_HOST`）は各サービスへのリンクを並べる入口のページ（site-portal）。頂点には MX、SPF、DMARC などのメールのレコードもあるので、A と AAAA を足すだけにし、ほかのレコードは消さない
 - HaaS の名前を Cloudflare のプロキシに通すと、Tailscale のクライアントがつながらない（7.2）
 - AAAA は、入口が IPv6 で待つようになってから登録する（IPv4 だけで動いている本番を切り替えるときは 2.1 の手順のあと）
 - 管理者ポータルの名前は公開 DNS に載せない
@@ -142,6 +145,45 @@ MySQL を起動したら、DB とユーザーを足すスクリプト（`deploy/
 - Tailscale につないだ端末で `https://koukichi-test.snow-kardashev.ts.net:8443` を開き、ID 基盤でログインする
 - ログインしたら、ID 基盤のアカウントの画面でパスワードを変え、パスキーを登録する（`bootstrap_admin_password` は最初の 1 回だけ使われ、以後は参照されない）
 
+### 1.8 Traefik の管理ページ
+
+Traefik のダッシュボード（経路、サービス、ミドルウェア、証明書、入口の一覧と、それぞれのエラー・警告）を見られる。
+
+- URL：`https://koukichi-test.snow-kardashev.ts.net:8443/traefik/dashboard/`（管理者ポータルと同じホストの `/traefik` の下。管理者ポータルの左の帯の「Traefik」からも開ける）。開発は `http://naas.localhost:8081/traefik/dashboard/`
+- 見られるのは管理者（`naas-admin`）だけ。管理者ポータルと同じログインを使う：
+  - 接続元は管理者ポータルと同じく、ホストのファイアウォール（8443 番は `tailscale0` からだけ）と Traefik の `ipAllowList`（`ADMIN_ALLOW_CIDRS`）で絞る
+  - そのうえで、要求ごとに Traefik が管理者ポータルに問い合わせる（forwardAuth）。ログインしていなければ管理者ポータルのログイン（ID 基盤）へ送られ、ログインのあと `/traefik/dashboard/` に戻る。管理者でない人は ID 基盤のログインで断られ、ログイン中に管理者から外された人は 30 秒以内に 403 になる
+  - 管理者ポータルからログアウトすると、管理ページも見られなくなる
+- 80/443（利用者、ID 基盤、テナント、HaaS、`iikanzi.com`）からは、どのホスト名・パスでも届かない
+- 見えるもの：全部の経路（テナントのホスト名を含む）、上流のアドレス、ミドルウェアの設定（`ADMIN_ALLOW_CIDRS` の値など）、証明書のドメイン、Traefik の版。秘密（Cloudflare のトークン、証明書の鍵）は出ない。読むだけで、ここから設定は変えられない
+- API も同じ下にある（`/traefik/api/overview`、`/traefik/api/http/routers` など）。ブラウザーの外から読むときは、管理者ポータルにログインしたブラウザーの Cookie が要る（`curl` だけでは 302 になる）
+- ダッシュボードへの要求は Traefik のアクセスログに残らない。認可の問い合わせは、管理者ポータルのログに次のように残る（Cookie やトークンは残さない）：
+  - 通したとき：`forward auth: allowed`（`sub` と開いたパス）。同じ人については 5 分に 1 行まで
+  - 断ったとき：`forward auth: forbidden`（`sub`）。毎回出る
+- ブラウザーから外（`traefik.github.io` の Hub のデモの設定など）へは要求を出さない（経路の CSP で止める）。そのため、ブラウザーの開発者ツールのコンソールに `Worker verification failed: Failed to fetch` が出るが、画面には影響しない
+- Traefik の版を上げたら、ダッシュボードが描けることを確かめる（`npx playwright test tests/site-traefik.spec.ts`）。真っ白なら、ダッシュボードの `index.html` の中の短いスクリプトが変わり、CSP の `sha256-…`（`deploy/traefik/naas.*.yml` の `naas-traefik-headers`）と合わなくなっている。
+  本番や開発の `/traefik/dashboard/` を `curl` で取ると、ログインの Cookie が無いので 302 になり、`index.html` は取れない。新しい版の Traefik を使い捨てで動かし、認可を付けないルーターから取る（作業用のディレクトリで行う。`<版>` は新しい版）：
+  ```sh
+  d=$(mktemp -d); chmod 755 "$d"
+  printf 'http:\n  routers:\n    d:\n      rule: PathPrefix(`/traefik`)\n      service: api@internal\n' > "$d/d.yml"; chmod 644 "$d/d.yml"
+  docker run -d --rm --name traefik-csp -p 127.0.0.1:18999:80 -v "$d:/d:ro" \
+    -e TRAEFIK_ENTRYPOINTS_WEB_ADDRESS=:80 -e TRAEFIK_PROVIDERS_FILE_DIRECTORY=/d \
+    -e TRAEFIK_API=true -e TRAEFIK_API_DASHBOARD=true -e TRAEFIK_API_BASEPATH=/traefik traefik:<版>
+  sleep 3
+  curl -s http://127.0.0.1:18999/traefik/dashboard/ | python3 -c 'import sys,re,hashlib,base64; s=sys.stdin.buffer.read(); [print("sha256-"+base64.b64encode(hashlib.sha256(m).digest()).decode()) for m in re.findall(rb"<script>(.*?)</script>", s, re.S)]'
+  docker rm -f traefik-csp; rm -r "$d"
+  ```
+  出た `sha256-…`（`<script>` と `</script>` のあいだの文字列を、前後の空白と改行を含めて SHA-256 にし、base64 にした値）で、`naas.prod.yml` と `naas.dev.yml` の両方の `script-src` の値を替える。`TRAEFIK_API_BASEPATH` は compose と同じ `/traefik` にする（スクリプトの中身が変わるため）。v3.7.20 では `sha256-SkeyewA0zBnIhW/lRxQW3HqTxwV7xO7zQfo1idtpVaA=` が出る
+- 置き方は `make check-traefik`（`deploy/traefik/check.sh`）が確かめ、`make prod-up` と `make dev-up` の前に流れる。確かめること：
+  - `api@internal` は admin の入口のこのルーターだけで、ログインと CSP が付く
+  - CSP の値は決まったもの（`'self'`、`'none'`、`data:`、`sha256-…`、style-src だけ `'unsafe-inline'`）だけ
+  - `api.insecure`・`api.debug` と余計なポートが無い
+  - `deploy/traefik/*.yml` は、いまの書き方（ルーターはブロックの形、値に引用符やコメントを付けない、など）から外れると通らない。書き方を変えるときは check.sh も直す
+- 止める：
+  - 経路だけ外す：`deploy/traefik/naas.prod.yml` と `naas.dev.yml` の `naas-traefik-dashboard` を消し、`deploy/traefik/check.sh` の確かめも外してから `make prod-up`（traefik-config が `naas.yml` を置き直し、Traefik はすぐ読み直す。Traefik の作り直しは無い）
+  - API ごと止める：`platform/compose.yaml` の `TRAEFIK_API` を `"false"` にして `make prod-up`（Traefik が作り直され、数秒つながらない）。経路を残したままだと、そのルーターは参照先が無いエラーになるだけで使われない
+- 管理者ポータル（admin-portal）が止まっているあいだは、管理ページも開けない（問い合わせに答えられないため。Traefik は 500 を返す）
+
 ## 2. 更新
 
 ```sh
@@ -152,10 +194,14 @@ make prod-up      # 変わったサービスだけ作り直される
 
 - `deploy/env/prod.env.example` に項目が増えていたら `prod.env` にも足す（`diff deploy/env/prod.env.example deploy/env/prod.env`）
   - `JOB_LOG_RETENTION_DAYS`（NaaS）と `HAAS_JOB_LOG_RETENTION_DAYS`（HaaS）：構築ジョブのログを、ジョブが終わってから残す日数。省けば 30。1 以上（0 や負の値では tenant / haas-tenant が起動しない）。短くすると、次の片付け（5 分ごと）で期間を過ぎたログが消える
+  - `SITE_HOST`（必須）：ドメインの頂点の入口のホスト名（`iikanzi.com`）。無いと `make prod-up` が何も変える前に「SITE_HOST を env ファイルに書いてください」で止まる。足す前に 1.5 の DNS（`iikanzi.com` の A と AAAA）を置き、足したあとの `make prod-up` で Traefik が `iikanzi.com` の証明書を取る（1〜2 分。`make prod-logs` で `Unable to obtain ACME certificate` が出ていないか見る）。同じ版で Traefik の管理ページ（1.8）も入る（Traefik が作り直され、数秒つながらない）
 - `make prod-up`（と `make dev-up`）が「services/haas-… が services/… と違います」で止まったら、6 章の「`make prod-up` が check-shared で止まる」
 - `deploy/firewall.sh` が変わっていたら、`make prod-up` の前に `sudo deploy/firewall.sh install` でファイアウォールを入れ直す（入れ直さないと `make prod-up` が止まる）
 - NetBox のイメージを新しくする：`make netbox-image`（同じ土台とカタログなら組み直さない。`REBUILD=1 make netbox-image` で組み直す）。既存のテナントは記録したイメージのまま動き、新しく構築するテナントから新しいイメージを使う
 - 止めるときは `make prod-down`（データとテナントは残る。テナントの NetBox は動き続ける）
+- 前の版に戻す（`git checkout <前のコミット>` → `make prod-up`）ときは、その前に、再起動のジョブ（種類 `restart`）が `queued`・`running`・`failed` で残っていないことを、NaaS と HaaS の両方で確かめる（再起動を入れる前の版は `restart` を知らないので、残ったジョブとインスタンスを扱えない）：
+  - `queued`・`running`：管理者ポータルの「順番待ち」に出る。終わるのを待つ
+  - `failed`（再起動に失敗して状態が failed のインスタンス）：「インスタンス」で失敗のものを開き、再試行で稼働中に戻すか、削除する
 
 ### 2.1 IPv6 に切り替える（IPv4 だけで動いている本番を切り替える）
 
@@ -610,7 +656,7 @@ Alert policy「NaaS / HaaS 本番」に、次の条件を作ってある。通�
 | 条件 | Critical | Warning |
 |---|---|---|
 | 取り込み量が多い（今月の GB） | 50 を超える | 10 を超える |
-| サービスからデータが届かない | 送っているサービスが 10 分のあいだ 12 未満。全部止まったときは、信号が 15 分途切れたことで開く | |
+| サービスからデータが届かない | 送っているサービスが 10 分のあいだ 13 未満。全部止まったときは、信号が 15 分途切れたことで開く | |
 | 5xx が出ている | 5 分に 5 件を超える | |
 | 失敗の状態のインスタンスがある（NaaS、HaaS で 1 つずつ） | 1 つ以上が 5 分続く | |
 | ディスクの使用率が高い（`/`） | 85% を超えて 15 分 | 75% を超えて 15 分 |
@@ -618,7 +664,7 @@ Alert policy「NaaS / HaaS 本番」に、次の条件を作ってある。通�
 | 承認待ちの申請がある（NaaS、HaaS で 1 つずつ） | 承認待ちが 1 件以上。承認か却下をすると閉じる | |
 
 - 取り込み量の条件は `FROM NrMTDConsumption SELECT latest(GigabytesIngested) WHERE productLine = 'DataPlatform'`。この値は 1 時間に 1 回しか更新されないので、集計の方法は「Event timer」にしてある。無料枠は月 100GB。
-- サービスを足したり減らしたりしたら、「サービスからデータが届かない」のしきい値（12）を直す。
+- サービスを足したり減らしたりしたら、「サービスからデータが届かない」のしきい値（13。site-portal を足して 12 から 13 にした）を直す。
 - 通知を受けるには、New Relic のモバイルアプリに同じ利用者でログインし、端末の通知を許可しておく。通知先を足すときは、Workflow「NaaS / HaaS 本番」に足す。
 
 ### 8.7 障害の見方

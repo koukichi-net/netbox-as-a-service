@@ -116,6 +116,15 @@ func TestTokenRoutes(t *testing.T) {
 		{"POST", "/v1/instances/x/extend", "ptok", `{"actor_id":"u1"}`, 403, "forbidden"},
 		{"POST", "/v1/instances/x/extend", "utok", `{"actor_id":"u1"}`, 403, "forbidden"},
 		{"POST", "/v1/instances/x/extend", "utok", `{"actor_id":"u1","actor_role":"admin"}`, 403, "forbidden"},
+		// 再起動：provisioner のトークンでは呼べない。user-portal のトークンで admin を名乗れない。役割と actor_id は必須（DB を見る前に断る）
+		{"POST", "/v1/instances/x/restart", "ptok", `{"actor_id":"u1","actor_role":"user"}`, 403, "forbidden"},
+		{"POST", "/v1/instances/x/restart", "utok", `{"actor_id":"u1","actor_role":"admin"}`, 403, "forbidden"},
+		{"POST", "/v1/instances/x/restart?actor_id=u1&actor_role=admin", "utok", "", 403, "forbidden"},
+		{"POST", "/v1/instances/x/restart", "utok", `{"actor_id":"u1"}`, 422, "validation_failed"},
+		{"POST", "/v1/instances/x/restart", "atok", `{"actor_id":"a1"}`, 422, "validation_failed"},
+		{"POST", "/v1/instances/x/restart", "utok", `{"actor_role":"user"}`, 422, "validation_failed"},
+		{"POST", "/v1/instances/x/restart", "atok", `{"actor_id":"a1","actor_role":"root"}`, 422, "validation_failed"},
+		{"GET", "/v1/instances/x/restart", "atok", "", 404, "not_found"}, // POST だけ
 		// ジョブのログ：書くのは provisioner だけ、読むのは admin-portal だけ
 		{"POST", "/v1/jobs/x/logs", "utok", `{}`, 403, "forbidden"},
 		{"POST", "/v1/jobs/x/logs", "atok", `{}`, 403, "forbidden"},

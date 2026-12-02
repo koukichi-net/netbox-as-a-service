@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -22,7 +23,7 @@ type Error struct {
 	Code    string            // snake_case のエラーコード
 	Message string            // 相手が返した文面（画面にはそのまま出さない）
 	Fields  map[string]string // 項目ごとのエラー
-	// RetryAfter は 429 などの Retry-After（秒）。無ければ 0。
+	// RetryAfter は 429 などで待つ秒数（Retry-After のヘッダー。無ければ本文の retry_after_seconds）。無ければ 0。
 	RetryAfter int
 }
 
@@ -110,14 +111,30 @@ func (c *client) do(ctx context.Context, method, path string, in, out any) error
 		return nil
 	}
 	e := errorFrom(resp.StatusCode, raw)
-	e.RetryAfter = retryAfter(resp.Header.Get("Retry-After"))
+	if n := retryAfter(resp.Header.Get("Retry-After")); n > 0 {
+		e.RetryAfter = n
+	}
 	return e
+}
+
+// maxRetryAfter は待つ秒数として受け取る上限（1 日）。tenant の RESTART_COOLDOWN_SECONDS には上限が無いが、
+// これを超える値は誤りとみなし、秒数の分からない 429 と同じに扱う（画面は「少し待ってから」になる）。
+const maxRetryAfter = 24 * 60 * 60
+
+// retryAfterSeconds は本文の retry_after_seconds（エラーの中か、本文の頭）を読む（無い、読めない、範囲の外は 0）。
+func retryAfterSeconds(vs ...*float64) int {
+	for _, v := range vs {
+		if v != nil && *v > 0 && *v <= maxRetryAfter {
+			return int(math.Ceil(*v))
+		}
+	}
+	return 0
 }
 
 // retryAfter は Retry-After の秒数を読む（日付の形や読めない値は 0）。
 func retryAfter(v string) int {
 	n, err := strconv.Atoi(strings.TrimSpace(v))
-	if err != nil || n < 0 || n > 3600 {
+	if err != nil || n < 0 || n > maxRetryAfter {
 		return 0
 	}
 	return n
@@ -139,10 +156,14 @@ func errorFrom(status int, raw []byte) *Error {
 			Code    string            `json:"code"`
 			Message string            `json:"message"`
 			Fields  map[string]string `json:"fields"`
+			// RetryAfterSeconds は 429（restart_cooldown など）で待つ秒数。エラーの中にも本文の頭にも置けるようにして読む
+			RetryAfterSeconds *float64 `json:"retry_after_seconds"`
 		} `json:"error"`
+		RetryAfterSeconds *float64 `json:"retry_after_seconds"`
 	}
 	_ = json.Unmarshal(raw, &env)
-	e := &Error{Status: status, Code: env.Error.Code, Message: env.Error.Message, Fields: env.Error.Fields}
+	e := &Error{Status: status, Code: env.Error.Code, Message: env.Error.Message, Fields: env.Error.Fields,
+		RetryAfter: retryAfterSeconds(env.Error.RetryAfterSeconds, env.RetryAfterSeconds)}
 	if e.Code == "" {
 		switch {
 		case status == http.StatusNotFound:

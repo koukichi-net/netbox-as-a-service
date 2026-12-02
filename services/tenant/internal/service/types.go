@@ -49,8 +49,11 @@ type Instance struct {
 	UpdatedAt     Timestamp    `json:"updated_at"`
 	DeletedAt     *Timestamp   `json:"deleted_at"`
 	QueuePosition *int         `json:"queue_position"` // queued のジョブの待ち順（先頭が 1）。なければ null
-	// FailedJobType は failed のとき、最後に失敗したジョブの種類（provision / reconfigure / destroy）。それ以外は null
+	// FailedJobType は failed のとき、最後に失敗したジョブの種類（provision / reconfigure / destroy / restart）。それ以外は null
 	FailedJobType *state.JobType `json:"failed_job_type"`
+	// ActiveJobType は、終わっていないジョブ（queued か running）があるとき、その種類（provision / reconfigure / restart / destroy）。
+	// 無ければ項目ごと省く（updating が設定の変更か再起動かを画面で出し分けるため）
+	ActiveJobType *state.JobType `json:"active_job_type,omitempty"`
 
 	// 有効期限。expires_at は最初の構築の完了時に決まる（それまでは null）
 	ExpiresAt        *Timestamp `json:"expires_at"`
@@ -114,7 +117,9 @@ type Error struct {
 	Code    string
 	Message string
 	Fields  map[string]string
-	cause   error // errors.Is で原因を判定するため（例 state.ErrInvalidTransition）
+	// RetryAfter は 429 のとき、次に受け付けるまでの秒数（httpapi が Retry-After と本文の retry_after_seconds に入れる。0 なら付けない）
+	RetryAfter int
+	cause      error // errors.Is で原因を判定するため（例 state.ErrInvalidTransition）
 }
 
 func (e *Error) Error() string { return fmt.Sprintf("%s: %s", e.Code, e.Message) }

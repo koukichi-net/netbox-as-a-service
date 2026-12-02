@@ -38,7 +38,9 @@ func ReadyCheck(oidc *oidcrp.Client, auth *api.AuthAdmin, tenant *api.Tenant, no
 
 // Handler は経路を登録する。既定ではログインと naas-admin のグループが要り（web.Server の RequiredGroup）、
 // 例外（ログイン、callback、ログアウト、healthz、静的ファイル）だけを Public で明示する。
-func (a *App) Handler() http.Handler { return a.router().Handler() }
+// Traefik の forwardAuth が呼ぶ認可の経路（traefik.go）は、画面の共通の処理（セッションの読み込みと Cookie の
+// 書き換え、アクセスログ、span）を通さずに、その前で受ける。
+func (a *App) Handler() http.Handler { return a.withTraefikAuthz(a.router().Handler()) }
 
 // Routes は登録した経路を返す（試験で全経路を回すのに使う）。
 func (a *App) Routes() []web.Route { return a.router().Routes() }
@@ -60,6 +62,9 @@ func (a *App) router() *web.Router {
 	rt.Handle("POST /instances/{id}/retry", a.retry)
 	rt.Handle("POST /instances/{id}/delete", a.delete)
 	rt.Handle("POST /instances/{id}/extend", a.extend)
+	// 再起動は確認の画面を挟む。管理者はどのインスタンスでも、間隔をあけずに再起動できる
+	rt.Handle("GET /instances/{id}/restart", a.restart, web.Fresh())
+	rt.Handle("POST /instances/{id}/restart", a.restart)
 	rt.Handle("GET /jobs", a.jobsQueue)
 	rt.Handle("GET /jobs/status", a.jobsQueueStatus)
 	rt.Handle("GET /jobs/{id}", a.job)
@@ -334,6 +339,23 @@ func (a *App) extend(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.afterAction(w, r, err, "", "", "/instances/"+inst.ID)
+}
+
+// restart は再起動の確認の画面（GET）と再起動（POST）。管理者はどのインスタンスでも再起動できる
+// （管理者として送るので、tenant は前の再起動からの間隔を確かめない）。
+func (a *App) restart(w http.ResponseWriter, r *http.Request) {
+	inst, ok := a.target(w, r)
+	if !ok {
+		return
+	}
+	a.ServeRestart(w, r, web.RestartTarget{
+		Inst: *inst, Base: "/instances/" + inst.ID, Admin: true,
+		Page: func() *web.Page { p, _ := a.page(w, r, inst.NetboxID, "instances"); return p },
+		Restart: func(ctx context.Context) error {
+			_, err := a.Tenant.Restart(ctx, inst.ID, viewer(r).ID, api.RoleAdmin)
+			return err
+		},
+	})
 }
 
 // --- 利用者 ---

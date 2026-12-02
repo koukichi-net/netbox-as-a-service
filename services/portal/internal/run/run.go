@@ -24,6 +24,7 @@ var tel *telemetry.Telemetry
 // otelServiceNames は OTEL_SERVICE_NAME が空のときの service.name。
 var otelServiceNames = map[string]string{
 	"user-portal": "naas-user-portal", "admin-portal": "naas-admin-portal", "haas-user-portal": "haas-user-portal",
+	"site-portal": "naas-site-portal",
 }
 
 // Logger は JSON のログを標準出力に出す。OpenTelemetry の計装もここで始める

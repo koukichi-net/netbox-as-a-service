@@ -76,6 +76,7 @@
       "owner_email": "sato@example.net",
       "owner_name": "佐藤 健",
       "status": "approved",
+      "active_job_type": "provision",
       "plugins": [],
       "note": "",
       "reject_reason": null,

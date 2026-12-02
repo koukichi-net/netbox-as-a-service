@@ -27,7 +27,7 @@ func recordJob(ctx context.Context, kind, outcome string, took time.Duration) {
 // jobKind はジョブの種類。知らないものは other にまとめる（ラベルの値を増やさない）。
 func jobKind(t string) string {
 	switch t {
-	case "provision", "reconfigure", "destroy":
+	case "provision", "reconfigure", "restart", "destroy":
 		return t
 	}
 	return "other"

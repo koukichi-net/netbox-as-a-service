@@ -1,0 +1,25 @@
+{{define "content"}}
+<h1 class="page-title">提供しているサービス</h1>
+<p class="site-lead">申請すると、運営の承認後に自分専用の環境が動き始めます。アカウントは 2 つのサービスで共通です。</p>
+
+<ul class="svc-list">
+  {{- range .Data.Services}}
+  <li>
+    <a class="svc" href="{{.URL}}" data-testid="service-{{.Key}}">
+      <span class="svc-name">{{.Name}}</span>
+      <span class="svc-host fqdn"><span class="fqdn-id">{{.HostID}}</span><span class="fqdn-dom">{{.HostDom}}</span></span>
+      <span class="svc-text">{{.Text}}</span>
+      <span class="svc-go">開く{{template "icon-chevron"}}</span>
+    </a>
+  </li>
+  {{- end}}
+</ul>
+
+<section class="site-account" aria-labelledby="account-title">
+  <div>
+    <h2 class="site-account-title" id="account-title">アカウント</h2>
+    <p class="site-account-text">ログイン、パスワード、パスキーを管理します。</p>
+  </div>
+  <a class="btn btn-secondary" href="{{.Data.Account}}" data-testid="account-link">アカウントの画面へ</a>
+</section>
+{{end}}

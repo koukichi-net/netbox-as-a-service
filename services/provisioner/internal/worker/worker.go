@@ -321,6 +321,8 @@ func (w *Worker) process(ctx context.Context, job *clients.Job, log *slog.Logger
 		res, err = t.provision(ctx)
 	case "reconfigure":
 		res, err = t.reconfigure(ctx)
+	case "restart":
+		res, err = t.restart(ctx)
 	case "destroy":
 		err = t.destroy(ctx)
 	default:

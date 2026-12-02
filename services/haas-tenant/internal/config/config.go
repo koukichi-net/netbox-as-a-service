@@ -40,6 +40,8 @@ type Config struct {
 	UserPortalURL       string // 期限の通知メールに載せるポータルの URL（省略可）
 	AdminNotifyEmail    string
 	AdminPortalURL      string
+	// RestartCooldown は、利用者の再起動を同じインスタンスで受け付ける最短の間隔（RESTART_COOLDOWN_SECONDS。既定 300 秒、0 で制限なし。管理者には掛けない）
+	RestartCooldown time.Duration
 
 	// DataKey は API キーと OIDC のクライアントシークレットを DB に入れるときの暗号鍵（DATA_KEY_FILE、32 バイト）
 	DataKey []byte
@@ -157,6 +159,7 @@ func load(env getenv, readFile func(string) ([]byte, error)) (Config, error) {
 		return n
 	}
 	c.MaxInstancesPerUser = nonNegative("MAX_INSTANCES_PER_USER", 3)
+	c.RestartCooldown = time.Duration(nonNegative("RESTART_COOLDOWN_SECONDS", 300)) * time.Second
 	c.MaxTotalInstances = nonNegative("MAX_TOTAL_INSTANCES", 50)
 	positive := func(name string, def int) int {
 		n := nonNegative(name, def)

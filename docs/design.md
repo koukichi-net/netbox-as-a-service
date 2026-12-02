@@ -39,7 +39,7 @@
 | NaaS の DB | MySQL 8.4（1 コンテナ、サービスごとに DB とユーザーを分ける） | 要件。サービス間で DB を共有しない |
 | NetBox の DB | PostgreSQL + Valkey（テナントごと） | NetBox は PostgreSQL しか対応していない |
 | 入口 | Traefik v3、file provider。共有基盤（`platform`）に置き、各サービスは自分の経路のファイルを `edge-dynamic` に置く | テナントごとに設定ファイルを1個置くだけで経路が増える。docker.sock を Traefik に渡さずに済む。同じサーバーのほかのサービスも同じ入口を使える |
-| 証明書 | 利用者向け：Let's Encrypt（DNS-01、Cloudflare）。`naas.iikanzi.com` と `*.naas.iikanzi.com` のワイルドカード、`id.iikanzi.com`。管理者ポータル：Tailscale の証明書（ホストの `deploy/tailscale-cert.sh` が取り、Traefik にファイルで渡す） | テナントが増えても発行が要らない。管理者ポータルは公開 DNS に載せない |
+| 証明書 | 利用者向け：Let's Encrypt（DNS-01、Cloudflare）。`naas.iikanzi.com` と `*.naas.iikanzi.com` のワイルドカード、`id.iikanzi.com`、ドメインの頂点の入口 `iikanzi.com`。管理者ポータル：Tailscale の証明書（ホストの `deploy/tailscale-cert.sh` が取り、Traefik にファイルで渡す） | テナントが増えても発行が要らない。管理者ポータルは公開 DNS に載せない |
 | DNS | `naas.iikanzi.com`、`*.naas.iikanzi.com`、`id.iikanzi.com` の A レコード（DNS only） | テナントごとの DNS 操作が要らない。Cloudflare の無料証明書は2階層下のワイルドカードを扱えないため、プロキシは使わない |
 | ログイン | 独立した ID 基盤（auth。OpenID Connect とパスキー。12 章） | 同じサーバーのほかのサービスも同じアカウントで使える |
 | メール | Postfix + OpenDKIM（送信専用）。共有基盤（`platform`）に置く。開発時は Mailpit | SPF・DKIM・DMARC を自前で満たす。ほかのサービスも `mail` 網から送れる |
@@ -91,28 +91,29 @@ auth は独立した ID 基盤に作り直した。データ、API、環境変�
 
 ```
 pending ──承認──► approved ──claim──► provisioning ──成功──► running ◄──成功／巻き戻し── updating
-   │                                       │                 │  └──プラグイン変更──────►  │
+   │                                       │                 │  └─プラグイン変更・再起動► │
    ├─却下─► rejected                        │失敗              │削除                        │失敗
    │           │                            ▼                 ▼                           ▼
    │           │                         failed ◄──失敗── deleting ──成功──► deleted    failed
    │           │                            │
-   │           │                            ├─再試行─► 失敗したジョブに応じて provisioning / updating / deleting
+   │           │                            ├─再試行─► 失敗したジョブに応じて provisioning / updating / deleting（reconfigure と restart は updating）
    │           │                            └─削除──► deleting
    └─削除──────┴─削除─► deleted（その場で）
 ```
 
-| 状態 | 承認・却下 | 再試行 | プラグイン変更（MCP サーバーの付け外しを含む） | 削除 |
-|---|---|---|---|---|
-| pending | できる | 409 | 409 | その場で deleted |
-| approved | 409 | 409 | 409 | 409（構築のジョブが積まれているため） |
-| provisioning / updating / deleting | 409 | 409 | 409 | 409 |
-| running | 409 | 409 | updating にして reconfigure を積む | deleting にして destroy を積む |
-| failed | 409 | 最後に失敗したジョブの種類で provision → provisioning、reconfigure → updating、destroy → deleting | 409 | deleting にして destroy を積む |
-| rejected | 409 | 409 | 409 | その場で deleted |
-| deleted | 409 | 409 | 409 | 409 |
+| 状態 | 承認・却下 | 再試行 | プラグイン変更（MCP サーバーの付け外しを含む） | 再起動 | 削除 |
+|---|---|---|---|---|---|
+| pending | できる | 409 | 409 | 409 | その場で deleted |
+| approved | 409 | 409 | 409 | 409 | 409（構築のジョブが積まれているため） |
+| provisioning / updating / deleting | 409 | 409 | 409 | 409 | 409 |
+| running | 409 | 409 | updating にして reconfigure を積む | updating にして restart を積む | deleting にして destroy を積む |
+| failed | 409 | 最後に失敗したジョブの種類で provision → provisioning、reconfigure → updating、restart → updating、destroy → deleting | 409 | 409 | deleting にして destroy を積む |
+| rejected | 409 | 409 | 409 | 409 | その場で deleted |
+| deleted | 409 | 409 | 409 | 409 | 409 |
 
 - 最後に失敗したジョブは instance に `last_failed_job_id` として持つ（再試行の戻り先はこれで決める）
 - reconfigure が失敗して provisioner が元の構成に戻せた場合（fail の `rolled_back` が真）は、updating から running に戻す（下の「ジョブの扱い」）
+- 再起動（restart）は reconfigure と同じく updating を通る。そのあいだは削除・プラグイン変更・再起動は 409。成功で running に戻る。巻き戻しは無く、最後まで失敗したら failed
 
 ### データ
 
@@ -122,9 +123,10 @@ pending ──承認──► approved ──claim──► provisioning ──�
   - `mcp_enabled` は、テナントの NetBox MCP サーバー（6 章「MCP サーバー」）を動かすか。`previous_mcp_enabled` は、変更したときの変更前の値（巻き戻しに使う。変更中でなければ NULL）。
     マイグレーション 006 で足した。既存の行は 0（無効）のままにし、構成を勝手に変えない（利用者がインスタンスの画面で有効にする）。新しい申請の既定は有効
   - `expires_at` は有効期限、`expiry_notice_stage` は送った期限の通知（残り日数のしきい値。0 は未通知）、`delete_reason` は削除の理由（下の instance の説明）、`last_rollback_at` は reconfigure を最後に巻き戻した時刻
-- `jobs(id, instance_id, type ENUM('provision','reconfigure','destroy'), status ENUM('queued','running','succeeded','failed'), attempts, runs, worker_id, lease_id, locked_until, run_after, started_at, finished_at, error, created_at, updated_at)`
+- `jobs(id, instance_id, type ENUM('provision','reconfigure','destroy','restart'), status ENUM('queued','running','succeeded','failed'), attempts, runs, worker_id, lease_id, locked_until, run_after, started_at, finished_at, error, created_at, updated_at)`
   - `started_at` は最初に取り出された（claim された）時刻、`finished_at` は succeeded か failed になった時刻（マイグレーション 007 で足した。前からあるジョブには履歴と updated_at から入れた）
   - `attempts` は試行の回数（再試行の判定と画面の「N 回目」に使う。release で 1 戻す）。`runs` は実行の回数（claim のたびに 1 増やし、release でも戻さない。ジョブのログの `attempt` に入れる。API には出さない）。マイグレーション 008 で足し、前からあるジョブは attempts で埋めた
+  - 種類 `restart`（利用者の再起動。設定を変えずにテナントのコンテナを再起動する）はマイグレーション 009 で足した
 - `job_logs(job_id, seq, attempt, ts, stage, stream, source, level, message)`：構築ジョブのログ（docs/job-log-design.md 2 章。主キーは job_id と seq、索引は job_id と attempt）
 - `instance_events(id, instance_id, actor_id, actor_role, type, detail JSON, created_at)`
 - 利用者や操作者の ID を入れる列（owner_id、approved_by、actor_id、worker_id）はどれも 64 文字までにそろえる
@@ -157,7 +159,7 @@ tenant は呼び出し元ごとに別のトークンを受け付け、トーク�
 | 環境変数 | 呼び出し元 | 通す経路 |
 |---|---|---|
 | `PROVISIONER_API_TOKEN` | provisioner | `/v1/jobs/*` だけ（`GET /v1/jobs/{id}/logs` を除く） |
-| `USER_PORTAL_API_TOKEN` | user-portal | `GET /v1/plugins`、`GET /v1/netbox-ids/{netbox_id}/availability`、`POST /v1/instances`、`GET /v1/instances`（`owner_id` が必須）、`GET /v1/instances/{id}`、`PUT /v1/instances/{id}/plugins`、`POST /v1/instances/{id}/extend`、`DELETE /v1/instances/{id}` |
+| `USER_PORTAL_API_TOKEN` | user-portal | `GET /v1/plugins`、`GET /v1/netbox-ids/{netbox_id}/availability`、`POST /v1/instances`、`GET /v1/instances`（`owner_id` が必須）、`GET /v1/instances/{id}`、`PUT /v1/instances/{id}/plugins`、`POST /v1/instances/{id}/extend`、`POST /v1/instances/{id}/restart`、`DELETE /v1/instances/{id}` |
 | `ADMIN_PORTAL_API_TOKEN` | admin-portal | `/v1/jobs/*` 以外のすべてと、`GET /v1/jobs/{id}/logs` |
 
 - どのトークンにも合わなければ 401 `unauthorized`、合ったトークンにその経路が許されていなければ 403 `forbidden`
@@ -181,6 +183,7 @@ tenant は呼び出し元ごとに別のトークンを受け付け、トーク�
 | POST /v1/instances/{id}/retry | actor_id, actor_role | 200。failed のときだけ | 403 forbidden、409 invalid_state |
 | POST /v1/instances/{id}/extend | actor_id, actor_role | 200 `{instance}`。有効期限を、今の `expires_at` から `EXTEND_DAYS` 日延ばす。所有者にメール（instance_extended） | 403 forbidden、409 extend_not_available、409 invalid_state |
 | PUT /v1/instances/{id}/plugins | actor_id, actor_role, plugins[]（省略可。省くと今のまま）, mcp_enabled（省略可。省くと今のまま） | 200。running のときだけ。plugins と mcp_enabled の両方を省くと 422。カタログから消えたが入っているプラグインは、plugins に無くても外さない（plugins に含めて送られたときも受け付ける）。変更前の組み合わせを `previous_plugins` に、MCP サーバーの有無を `previous_mcp_enabled` に控え、updating にして reconfigure ジョブを積む。履歴 `plugins_changed` の detail に old・new・old_mcp_enabled・new_mcp_enabled を入れる | 403 forbidden、409 invalid_state、422 |
+| POST /v1/instances/{id}/restart | actor_id, actor_role | 200 `{instance}`。running のときだけ。設定（プラグイン、MCP サーバー）は変えずに updating にして restart ジョブを積み、履歴 `restart_requested` を残す | 403 forbidden、404（所有者でない利用者にも）、409 invalid_state、422、429 restart_cooldown |
 | DELETE /v1/instances/{id} | actor_id, actor_role | 200 `{instance}` | 403 forbidden、409 invalid_state（approved、provisioning、updating、deleting の間） |
 | GET /v1/stats | | `{by_status:{pending:1,…}, capacity:{max, used}, queue:{waiting, running}}`（max が 0 なら無制限。waiting は queued のジョブの数（run_after が先のものも含む）、running はロックが生きている running のジョブの数） | |
 | POST /v1/jobs/claim | worker_id | 200 `{job}` か 204 | |
@@ -197,9 +200,11 @@ tenant は呼び出し元ごとに別のトークンを受け付け、トーク�
 - approve・reject・retry は管理者の操作。`actor_role` を省いたときは admin として扱い、admin 以外を指定したら 403 `forbidden`
 - PUT plugins と DELETE は `actor_role` が必須（省くと 422）。`user` で `actor_id` が `owner_id` と違えば 403 `forbidden`
 - extend は admin-portal のトークンでは `actor_role` を省くと admin。user-portal のトークンでは `user` が必須（省いても admin でも 403）。`user` は所有者本人に限る
+- restart は `actor_role` が必須（省くと 422。admin-portal のトークンでも推測しない）。user-portal のトークンでは `user` だけ（admin を名乗ったら 403）。
+  `user` で `actor_id` が `owner_id` と違えば、存在しない場合と同じ 404 `not_found`（本文も同じ。状態も漏らさないよう、状態の検査より先に見る）。`admin` は所有者を問わない
 - 本文を付けない DELETE のために、`actor_id` と `actor_role` はクエリ文字列でも受け付ける
 
-`instance` は `{id, netbox_id, fqdn, url, owner_id, owner_email, owner_name, status, plugins, note, reject_reason, netbox_version, netbox_image, last_error, failed_job_type, queue_position, expires_at, extendable, extendable_from, ttl_days, extend_days, extend_window_days, mcp_enabled, mcp_url, delete_reason, last_rollback_at, created_at, updated_at}`。
+`instance` は `{id, netbox_id, fqdn, url, owner_id, owner_email, owner_name, status, plugins, note, reject_reason, netbox_version, netbox_image, last_error, failed_job_type, queue_position, active_job_type, expires_at, extendable, extendable_from, ttl_days, extend_days, extend_window_days, mcp_enabled, mcp_url, delete_reason, last_rollback_at, created_at, updated_at}`（`active_job_type` は無ければ項目ごと省く）。
 `mcp_enabled` は NetBox MCP サーバーを動かすか。`mcp_url` はその公開 URL（`url` + `/mcp`。無効なら null）。provisioner は job の instance の `mcp_enabled` で構成を決める。
 `delete_reason` は、deleting か deleted に入ったときの理由：`user`（利用者の削除）、`admin`（管理者の削除）、`expired`（期限切れ）、`withdrawn`（pending か rejected のままその場で削除。役割を問わない）。削除していなければ null。
 `delete_reason` は、destroy が失敗して failed になっても、destroy を再試行しても残る。あとで削除し直すと、そのときの操作者の理由に書き換わる（マイグレーション 005 で、既存の削除中・削除済みの行に履歴から入れる）。
@@ -209,10 +214,14 @@ tenant は呼び出し元ごとに別のトークンを受け付け、トーク�
 `ttl_days`（有効期限の日数。最初の構築の完了から数える＝`INSTANCE_TTL_DAYS`）、`extend_days`（1 回の延長で延びる日数＝`EXTEND_DAYS`）、
 `extend_window_days`（所有者が延長できるのは残りがこの日数以下のとき＝`EXTEND_WINDOW_DAYS`）は tenant の設定値で、どの instance にも入る。
 portal や provisioner（instance_ready のメール）は、日数を自分の環境変数に持たず、この値を使う。
-`failed_job_type` は、状態が failed のとき、最後に失敗したジョブ（`last_failed_job_id`）の種類（`provision` / `reconfigure` / `destroy`）。再試行の戻り先と同じ。failed でなければ null。
+`failed_job_type` は、状態が failed のとき、最後に失敗したジョブ（`last_failed_job_id`）の種類（`provision` / `reconfigure` / `destroy` / `restart`）。再試行の戻り先と同じ。failed でなければ null。
 `netbox_image` は、そのテナントで使っている NetBox イメージの変わらないタグ（例 `naas-netbox:4.7.6-0123456789ab`。構築前は null）。
 `queue_position` は、そのインスタンスに queued（まだ取り出されていない）のジョブがあるとき、claim と同じ順（created_at, id）で並べた queued のジョブの中での順番（自分を含めて数え、先頭が 1）。
 run_after が先のジョブ（再試行の待ち）も数える。queued のジョブがなければ（running のジョブだけ、またはジョブがない）null。
+`active_job_type` は、そのインスタンスの終わっていないジョブ（queued か running。再試行の待ちで queued に戻ったものを含む）の種類（`provision` / `reconfigure` / `restart` / `destroy`）。
+updating が設定の変更か再起動かを画面で出し分けるために使う。ふつうは 1 件だけで、複数あれば running のもの、無ければ claim と同じ順の先頭の queued のもの。
+終わっていないジョブが無ければ項目ごと省く（null ではなく、キーが無い）。1 件の取得、一覧、操作の応答（承認・再起動・削除など）、claim の job の instance に入る。
+`status` と同じ 1 つの SELECT の中の副問い合わせで引くので、一覧でも行ごとに問い合わせを足さず、`status` と同じ時点の読みになる
 `job` は `{id, type, attempts, lease_id, instance:{…上と同じ…}}`。
 `job_info` は `{id, type, status, instance_id, created_at, started_at, finished_at, attempts}`。`started_at` は最初に取り出された時刻（再試行で取り出し直しても変えない。まだなら null）、
 `finished_at` は succeeded か failed になった時刻（それまでは null。再試行を待って queued に戻っている間も null）。
@@ -235,13 +244,22 @@ run_after が先のジョブ（再試行の待ち）も数える。queued のジ
 - ロックが生きている（`locked_until` が先の）running のジョブが `MAX_RUNNING_JOBS` 件以上あれば、claim は 204 を返す（ロックの切れたものは数えない。取り直せるため）。claim 全体を 1 つの行ロックで直列化し、ワーカーが何台あっても上限を超えない
 - claim のたびに乱数の `lease_id` を発行してジョブに記録し、応答の job に入れる。heartbeat・complete・fail・release は `lease_id` を必須とし、`id` と `lease_id` の両方が一致したときだけ受け付ける（一致しなければ 409 `job_not_owned`）。同じ worker_id で取り直した場合も、前の lease_id は使えなくなる
 - 取り直しにも試行回数の上限（3 回）を掛ける。取り直そうとしたジョブの attempts が上限に達していたら、そのジョブと instance を failed にして（`last_error` に理由を残す）、次のジョブを探す
-- complete：provision と reconfigure は running に、destroy は deleted にする（destroy の完了時は利用者にメール）。`netbox_version` と `netbox_image` は instance に保存する。reconfigure の成功で `previous_plugins` と `previous_mcp_enabled` を消す
+- complete：provision、reconfigure、restart は running に、destroy は deleted にする（destroy の完了時は利用者にメール）。`netbox_version` と `netbox_image` は instance に保存する。reconfigure の成功で `previous_plugins` と `previous_mcp_enabled` を消す
 - fail：
   - reconfigure で `rolled_back` が真なら、再試行はしない。plugins を `previous_plugins` に、`mcp_enabled` を `previous_mcp_enabled` に戻し、instance を running に戻して、`last_error` と履歴（`reconfigure_rolled_back`。detail に restored_mcp_enabled・failed_mcp_enabled も入れる）を残す
+  - restart には巻き戻しが無い（`rolled_back` が付いていても無視し、下の 2 つのどちらかにする）
   - それ以外で `retryable` が真かつ attempts が 3 未満なら、queued に戻し、`run_after` を `now + backoff(attempts)`（1 回目の失敗のあと 30 秒、2 回目のあと 2 分、それ以降 5 分）にする
   - それ以外はジョブと instance を failed にして `last_error` と `last_failed_job_id` を残す
 - release：ジョブを queued に戻し（worker_id、lease_id、locked_until を消す）、attempts を 1 戻す（runs は戻さない）。instance の状態は変えない
 - 所有者の確認は portal も行う（`owner_id` が自分のものだけを操作させる）。tenant も上の「操作者の決まり」で検査する
+
+再起動（`POST /v1/instances/{id}/restart`）：
+- 利用者が自分のインスタンスを再起動する。設定は変えず、ジョブの instance は reconfigure と同じ形（設定は今のまま）
+- 連続の再起動を防ぐ：利用者の再起動は、同じインスタンスで前の restart のジョブ（管理者が積んだもの、やり直しを含む）を積んでから `RESTART_COOLDOWN_SECONDS`（既定 300、0 で無効）のうちは
+  429 `restart_cooldown`。本文の `error.retry_after_seconds` と `Retry-After` ヘッダーに残りの秒数（切り上げ、1 以上）を入れる。管理者には掛けない
+- 検査の順は、操作者（422・403）→ 所有者（404）→ 状態（409）→ 冷却時間（429）。所有者・状態・冷却時間の判定とジョブの登録は、インスタンスの行ロックを取った 1 つのトランザクションで行う（同時に押しても 1 つだけ通り、ほかは 409 か 429）
+- 失敗は reconfigure と同じ再試行の決まり（attempts が 3 まで。ロックの期限切れの取り直しの上限も同じ）。最後まで失敗したら failed。管理者の再試行は restart を積み直して updating にする
+- 有効期限との重なりは状態の表のとおり（updating のあいだは期限切れの削除を待ち、running に戻ってから destroy を積む）
 
 notifier への依頼：
 - 状態の変更と同じトランザクションで outbox 表に積み、コミット後に送る。失敗したら間隔を広げて送り直す
@@ -275,11 +293,11 @@ notifier への依頼：
 
 `DB_DSN`、`PROVISIONER_API_TOKEN`、`USER_PORTAL_API_TOKEN`、`ADMIN_PORTAL_API_TOKEN`、`INTERNAL_API_TOKEN`（notifier を呼ぶときに使う）、`NOTIFIER_URL`、`BASE_DOMAIN`、`PUBLIC_SCHEME`（http か https）、`PUBLIC_PORT`（省略可。開発時の 8080 など）、
 `PLUGIN_CATALOG_FILE`、`MAX_INSTANCES_PER_USER`、`MAX_TOTAL_INSTANCES`（既定 0 = 無制限）、`MAX_RUNNING_JOBS`（既定 1。1 以上）、`INSTANCE_TTL_DAYS`（既定 60）、`EXTEND_DAYS`（既定 30）、`EXTEND_WINDOW_DAYS`（既定 10。INSTANCE_TTL_DAYS より小さく）、
-`EXPIRY_CHECK_INTERVAL`（既定 5m）、`JOB_LOG_RETENTION_DAYS`（既定 30。1 以上）、`USER_PORTAL_URL`（省略可。期限の通知メールに載せる）、`ADMIN_NOTIFY_EMAIL`（省略可）、`ADMIN_PORTAL_URL`
+`EXPIRY_CHECK_INTERVAL`（既定 5m）、`JOB_LOG_RETENTION_DAYS`（既定 30。1 以上）、`RESTART_COOLDOWN_SECONDS`（既定 300。0 で制限しない）、`USER_PORTAL_URL`（省略可。期限の通知メールに載せる）、`ADMIN_NOTIFY_EMAIL`（省略可）、`ADMIN_PORTAL_URL`
 
 ## 6. provisioner
 
-tenant の `/v1/jobs/claim` を 3 秒おきに呼ぶ。同時に動かすジョブは `MAX_CONCURRENT_JOBS`（既定 1。種類を問わず、構築・変更・削除は 1 件ずつ順に行う。tenant の `MAX_RUNNING_JOBS` でも全体を 1 件に抑える）。
+tenant の `/v1/jobs/claim` を 3 秒おきに呼ぶ。同時に動かすジョブは `MAX_CONCURRENT_JOBS`（既定 1。種類を問わず、構築・変更・再起動・削除は 1 件ずつ順に行う。tenant の `MAX_RUNNING_JOBS` でも全体を 1 件に抑える）。
 tenant を呼ぶときは `PROVISIONER_API_TOKEN`、notifier を呼ぶときは `INTERNAL_API_TOKEN` を付ける。
 
 ### ジョブの実行の決まり
@@ -341,6 +359,26 @@ tenant を呼ぶときは `PROVISIONER_API_TOKEN`、notifier を呼ぶときは 
 4. 成功したら Traefik の設定を置き直し（MCP サーバーの経路を足すか外す）、公開 URL を確かめて complete を送る。外したときは、コンテナが消えてから経路が外れるまでの短いあいだ `/mcp` は Traefik の 502 になる
 
 外したプラグインの表は DB に残す。
+
+### restart
+
+利用者の再起動。テナントのコンテナ（netbox、netbox-worker、postgres、redis と、保存してある compose に MCP サーバーがあれば mcp）を、作り直さずに止めて起動し直す。
+設定ファイル（compose、env）、Traefik の設定、秘密、イメージと網の記録は書き換えず（今あるものをそのまま使う）、データのボリュームには触れない。段階は `restart` → `wait_healthy`。
+
+1. 対象を決めて確かめる：プロジェクト名は `naas-t-<netbox_id>`、compose ファイルは `STATE_DIR/<netbox_id>/compose.yaml`（reconfigure・destroy と同じ。netbox_id は先に規則で検査し、通らなければ docker を呼ばずに retryable=false）。
+   状態（`secrets.json`）か compose ファイルが無い、または `docker compose ps --all` に対象のサービスのコンテナが 1 つでも無ければ、止めも起動もせず、構築し直さずに retryable=false で失敗する（エラー文は「コンテナが見つからないので再起動できず、やり直しても直らない。利用者に削除して申請し直してもらうか、ホストで手で直す」の意味）。
+   管理者ポータルの「やり直す」は restart を積み直すだけで、画面から構築し直す操作は無い。取れる手は、利用者に削除して申請し直してもらう（データは残らない）か、管理者がホストで欠けたものを手で戻してから「やり直す」を押すこと
+2. `docker compose stop --timeout 30`（依存する側から止める：netbox-worker と mcp → netbox → postgres と redis）→ `docker compose start`（依存される側から起動する：postgres と redis → netbox → netbox-worker と mcp。`depends_on` の `service_started` を待ってから次を起動する）。
+   どちらもプロジェクト名と compose ファイルを付けて呼び、ほかのプロジェクトのコンテナには触れない。
+   `docker compose restart` は使わない（`depends_on` に `restart: true` が無い依存を無視して全部を同時に再起動するので、DB が先に上がる順が保証されない）。`up -d` も使わない（コンテナや網が欠けていると作ってしまう。`start` はコンテナも網も作らず、イメージも取りに行かない）
+3. 起動を確かめる（provision の 5. と同じ。netbox が healthy、ほかが running（healthcheck があれば healthy）、mcp があれば healthy。最長 `HEALTH_TIMEOUT`）。再起動の回数は起動したあとの値を起点に数える（docker は手で起動したコンテナの回数を 0 に戻す）。
+   プラグインの確認、Traefik の設定と公開 URL の確認、管理者と通知は行わない
+4. complete の result は provision と同じ形（`netbox_version`、`netbox_image`）。
+   止めたあとで失敗したら（stop・start・3. の失敗）、このプロジェクトの止まったまま（exited、created）のコンテナを `docker compose start` で起動してみてから（段階 `recover`）、元の失敗を fail で送る（retryable）。
+   ジョブが止められた（停止、ロックの喪失、期限切れ）ときは起動を試みない（停止のときは release で返し、やり直しで起動し直す）。巻き戻しは無い
+
+ジョブのログ（`docs/job-log-design.md` 4 章）には、段階の行、`stop` と `start` の出力（段階 `restart`）、起動し直したコンテナの `start` を始めてからのログ（段階 `wait_healthy`。コンテナは作り直さないので `Created` は古いままで、`StartedAt` で判定する）が残る。
+`stop` の前の普段のログ（アクセスログなど）は残さない。
 
 ### destroy
 
@@ -574,19 +612,22 @@ DMARC は DKIM（d=iikanzi.com、厳密一致）と SPF（naas.iikanzi.com、組
 | /login、/logout、/auth/callback | OIDC のログイン・ログアウト |
 | /instances | 自分の NetBox の一覧と状態 |
 | /instances/new | 申請（netbox_id の空きを `/api/netbox-ids/{id}` でその場で確かめる。プラグインを選ぶ。MCP サーバーのチェックボックスは最初からチェック済みで、外せる） |
-| /instances/{id} | 状態、URL、有効期限、プラグインと MCP サーバーの変更（`POST /instances/{id}/plugins`。同じフォームで送り、同じ reconfigure で反映する。選べるプラグインが無いとき、一覧が取れないときは、プラグインのチェックボックスを出さず、plugins も送らない（入っているプラグインは変わらず、MCP サーバーだけを付け外しできる）。お知らせは、変えたものに合わせた文にする）、MCP サーバーの案内（有効で稼働中のとき。URL、Claude Code の `claude mcp add --transport http` の例、注意書き）、延長（`POST /instances/{id}/extend`）、削除（`POST /instances/{id}/delete`。netbox_id を打ち込んで確認） |
+| /instances/{id} | 状態、URL、有効期限、プラグインと MCP サーバーの変更（`POST /instances/{id}/plugins`。同じフォームで送り、同じ reconfigure で反映する。選べるプラグインが無いとき、一覧が取れないときは、プラグインのチェックボックスを出さず、plugins も送らない（入っているプラグインは変わらず、MCP サーバーだけを付け外しできる）。お知らせは、変えたものに合わせた文にする）、MCP サーバーの案内（有効で稼働中のとき。URL、Claude Code の `claude mcp add --transport http` の例、注意書き）、延長（`POST /instances/{id}/extend`）、再起動の入口（稼働中のときだけ）、削除（`POST /instances/{id}/delete`。netbox_id を打ち込んで確認） |
+| /instances/{id}/restart | 再起動の確認（GET で画面を出し、POST で tenant の `POST /v1/instances/{id}/restart` を呼ぶ。CSRF あり、ID の打ち込みなし）。起きること（NetBox とデータベースなどをいったん止めて起動し直す、数分使えない、データは消えない）を書く。持ち主でなければ GET も POST も 404 にし、tenant の restart は呼ばない。稼働中でなければ tenant を呼ばずに詳細へ戻す（invalid_state のお知らせ）。受け付けたら詳細へ戻して「再起動を始めました」を出す。状態の取り直しは変更と同じ。409 は invalid_state のお知らせ、429 `restart_cooldown` は同じ画面に「あと N 分ほどで再起動できます」（`retry_after_seconds` か `Retry-After` を分に切り上げ。60 分を超えれば時間で出す。1 日を超える値は読まず「少し待ってから」）を出す |
 | /instances/status、/instances/{id}/status | 処理中の画面が状態を取り直すための部分 |
 
 | admin-portal | 内容 |
 |---|---|
 | /login、/logout、/auth/callback | OIDC のログイン・ログアウト |
 | / | 承認待ちの一覧（`POST /instances/{id}/approve`、`POST /instances/{id}/reject`） |
-| /instances、/instances/{id} | 全インスタンス、履歴、再試行（`/retry`）、延長（`/extend`）、削除（`/delete`）。詳細には MCP サーバーの有効・無効（有効なら URL）も出す |
+| /instances、/instances/{id} | 全インスタンス、履歴、再試行（`/retry`）、延長（`/extend`）、再起動（`/restart`。稼働中のとき。利用者ポータルと同じ確認の画面を挟み、`actor_role=admin` で送るので間隔の制限はない）、削除（`/delete`）。詳細には MCP サーバーの有効・無効（有効なら URL）も出す。履歴とジョブでは restart を「再起動」と出す |
 | /users | 利用者の一覧（auth の管理 API）。無効化（`POST /users/{id}/disabled`）、管理者にする・外す（`POST /users/{id}/admin`。`naas-admin` グループの出し入れ） |
 | /plugins | プラグイン一覧の表示 |
 | /mail | メールの送信履歴（notifier の一覧。読み取りだけのトークン） |
+| /_authz/traefik | Traefik の管理ページの forwardAuth が呼ぶ認可の口（13 章「Traefik の管理ページ」）。管理者のセッションなら 204、未ログインはログインへの 302、管理者でなければ 403、auth に繋がらなければ 503、GET と HEAD のほかは 405。画面ではない（共通の処理を通さず、Cookie を書かない）。403 は sub を Warn で、204 は利用者ごとに 5 分に 1 回だけ sub を Info でログに残す |
 
 処理中（approved、provisioning、updating、deleting）の画面は 5 秒おきに状態を取り直す。
+updating のうち `active_job_type` が `restart` のものは、状態を「再起動中」「再起動の順番待ち」、順番待ちの案内を「再起動の順番を待っています」、詳細の文を再起動のものにする（3 つのポータルの詳細と一覧、管理者の順番待ち）。それ以外（項目の無い応答を含む）は「変更中」などの変更の表示。
 
 環境変数（`services/portal/internal/config/`）：
 
@@ -601,13 +642,32 @@ DMARC は DKIM（d=iikanzi.com、厳密一致）と SPF（naas.iikanzi.com、組
 | `COOKIE_SECURE` | 両方 | 既定は `PUBLIC_URL` が https なら true |
 | `BASE_DOMAIN`、`SUPPORT_EMAIL`、`LISTEN_ADDR` | 両方 | テナントの URL の表示、問い合わせ先、待ち受け（既定 `:8080`） |
 
+### site-portal（ドメインの頂点の入口）
+
+`https://iikanzi.com/`（`SITE_HOST`）に、各サービスへのリンクを並べる 1 枚のページを置く。同じ `services/portal` の別のバイナリ（`cmd/site-portal`、`internal/siteportal`、Dockerfile の target `site-portal`、compose のサービス `site-portal`）。
+
+- 土台はほかのポータルと同じ（`internal/web` の `PortalSite`。共通の CSS とテンプレートの部品、セキュリティのヘッダーと CSP、`/healthz`・`/readyz`、ログ、OpenTelemetry の `naas-site-portal`）。ログイン、Cookie、DB、秘密、ほかのサービスの呼び出しを持たない。網は `edge` だけ
+- 経路は `GET /`、`GET /robots.txt`（全体を許可）、静的ファイル。ほかは 404
+- 載せるもの：NetBox as a Service（`USER_PORTAL_URL`）、Headscale as a Service（`HAAS_USER_PORTAL_URL`）、アカウント（`ID_URL` + `/account`。未ログインなら auth がログインへ送る）、問い合わせ先（`SUPPORT_EMAIL` があるときだけ）。
+  管理者ポータルと Traefik の管理ページは載せない（Tailscale の中だけのもので、ホスト名を公開しない）
+- リンク先は環境変数だけから作り、要求の Host などからは作らない。起動時に検査する：http(s) の絶対 URL で、利用者名・パス・クエリー・フラグメントを持たない。`PUBLIC_URL` が https（本番）ならリンク先も https に限る
+
+| 変数 | 内容 |
+|---|---|
+| `PUBLIC_URL` | 自分の公開 URL（compose が `PUBLIC_SCHEME`、`SITE_HOST`、`PUBLIC_PORT` から組む）。ホスト名を画面の名前にし、https なら HSTS を付ける |
+| `USER_PORTAL_URL`、`HAAS_USER_PORTAL_URL`、`ID_URL` | リンク先 |
+| `SUPPORT_EMAIL`、`LISTEN_ADDR` | 問い合わせ先（省略可）、待ち受け（既定 `:8080`） |
+
+経路は `deploy/traefik/naas.*.yml` の `naas-site-portal`：`Host(SITE_HOST)` だけ、本番は websecure と `le`（`tls.domains` に `SITE_HOST`）、ミドルウェアは `naas-headers` と `naas-ratelimit`。
+ほかのルーターとはホスト名が重ならないので、今ある経路の当たり方は変わらない。notifier の `ALLOWED_URL_HOSTS` には入れない（メールに載せない）。
+
 ## 10. ネットワークと公開
 
 網のアドレスは 13 章の「ネットワークとアドレス」。
 
 | 網 | 作るもの | つながるもの |
 |---|---|---|
-| `edge`（IPv4 と IPv6） | platform | Traefik（198.18.18.2、fd00:198:18:18::2）、user-portal、admin-portal、auth（公開側 :8080 だけを Traefik につなぐ）、provisioner（経路の確認） |
+| `edge`（IPv4 と IPv6） | platform | Traefik（198.18.18.2、fd00:198:18:18::2）、user-portal、admin-portal、site-portal（edge だけ）、auth（公開側 :8080 だけを Traefik につなぐ）、provisioner（経路の確認） |
 | `naas-tenant-edge`（ブリッジ `naas-tedge`） | platform | Traefik（198.18.16.2）、各テナントの netbox と mcp（MCP サーバーを動かすテナントだけ） |
 | `mail` | platform | mailserver（198.18.19.2。開発は Mailpit が同じアドレスと別名 `mailserver` で受ける）、notifier（198.18.19.10） |
 | `naas_internal`（`internal: true`。外へ出られない） | naas | mysql、auth、tenant、notifier、provisioner、user-portal、admin-portal |
@@ -622,6 +682,8 @@ DMARC は DKIM（d=iikanzi.com、厳密一致）と SPF（naas.iikanzi.com、組
 |---|---|---|---|---|
 | 本番 | https://naas.iikanzi.com | https://id.iikanzi.com | https://koukichi-test.snow-kardashev.ts.net:8443（Tailscale からだけ） | https://&lt;id&gt;.naas.iikanzi.com |
 | 開発 | http://naas.localhost:8080 | http://id.localhost:8080 | http://naas.localhost:8081 | http://&lt;id&gt;.naas.localhost:8080 |
+
+ドメインの頂点の入口（site-portal、9 章）は本番 https://iikanzi.com、開発 http://localhost:8080。Traefik の管理ページ（13 章）は管理者ポータルの `/traefik/dashboard/`。
 
 開発では Traefik の web（:80）を 127.0.0.1:8080 に、admin（:8443）を 127.0.0.1:8081 に、Mailpit を 127.0.0.1:8025 に公開する。
 
@@ -827,7 +889,7 @@ URL 型の項目（verify_url、reset_url、account_url、login_url）は必ず 
 
 - 2 つは外部ネットワークと外部ボリュームでつながる：ネットワーク `edge`（Traefik ↔ 公開するサービス）、`naas-tenant-edge`（Traefik ↔ テナントの NetBox）、`mail`（mailserver ↔ メールを送るサービス）、ボリューム `edge-dynamic`（Traefik の動的設定）
 - 各サービスは自分の経路を書いた設定ファイルを `edge-dynamic` に置く。NaaS は起動のたびに小さな初期化コンテナで `deploy/traefik/*.yml` を写す。テナントの分は provisioner が書く
-- 証明書のドメインは静的設定ではなく各サービスのルーター（`tls.domains`）で宣言する。Traefik の静的設定にはエントリーポイント（web、websecure、admin=8443）と証明書リゾルバー（`le`）だけを書く
+- 証明書のドメインは静的設定ではなく各サービスのルーター（`tls.domains`）で宣言する。Traefik の静的設定にはエントリーポイント（web、websecure、admin=8443）と証明書リゾルバー（`le`）、管理ページの API（下の「Traefik の管理ページ」）だけを書く
 - Traefik の ping は `127.0.0.1` だけで待ち受ける
 
 ### 別のサービスからメールを送る
@@ -920,7 +982,39 @@ Docker の既定のアドレスプール（172.17〜31、192.168）とも、Tail
 - 本番の `ADMIN_ALLOW_CIDRS` は `100.64.0.0/10,fd7a:115c:a1e0::/48,198.18.18.1/32`。Tailscale から来た接続（`tailscale0` から入り、Docker が公開する 8443 番に届く）は Docker の中継プロセス（docker-proxy）を通るので、Traefik からは接続元が edge 網のゲートウェイ `198.18.18.1` に見え、Tailscale の範囲だけでは 403 になる。公開 IP から来た接続は、実際の接続元のまま Traefik に届く
 - `198.18.18.1` を許してよいのは、ファイアウォールが次の 2 つを落としているから：公開 IP など `tailscale0` 以外から 8443 番に届く接続と、テナントの網からホストのアドレスへの接続。このとき `198.18.18.1` に見えるのは、Tailscale 経由の接続とホスト自身からの接続だけになる。ファイアウォールを入れる前は、この前提が成り立たない（運用の手引き 1.4）
 - 利用者ポータルと別のホスト名になるので、管理者の Cookie は利用者ポータルやテナントと共有されない
+- Traefik の管理ページ（下）も同じ入口・ホスト名・絞り込みの下に置く
 - 8443 は IPv4 だけで公開する。管理者は Tailscale の IPv4（100.64.0.0/10）で入れれば足りる。IPv6 でも公開すると、ファイアウォールと `ipAllowList` で守る口が増えるだけで、得るものがない。そのため `ADMIN_ALLOW_CIDRS` に edge 網の IPv6 のゲートウェイ（fd00:198:18:18::1）は入れない
+
+### Traefik の管理ページ
+
+Traefik の API とダッシュボード（経路、サービス、ミドルウェア、証明書の一覧。読むだけで、書き込む API は無い）を、管理者ポータルと同じ入口の下で見られるようにする。
+
+- URL：`https://<ADMIN_HOST>:8443/traefik/dashboard/`（API は `/traefik/api/…`。`/traefik` は `/traefik/dashboard/` へ転送される）。開発は `http://naas.localhost:8081/traefik/dashboard/`
+- 静的設定（`platform/compose.yaml`）：`TRAEFIK_API=true`、`TRAEFIK_API_DASHBOARD=true`、`TRAEFIK_API_BASEPATH=/traefik`、`TRAEFIK_API_DISABLEDASHBOARDAD=true`（広告の外部コンテンツを読ませない）。
+  `api.insecure`（`traefik` の入口の 8080 番）は使わず、新しいポートも開けない。`api.basePath` は v3.7.20 で使えることを、公式の文書、`pkg/api` のソース、使い捨ての Traefik で確かめた（API もダッシュボードも静的ファイルも `/traefik` の下で動く）
+- ルーター（`deploy/traefik/naas.prod.yml` の `naas-traefik-dashboard`）：`Host(ADMIN_HOST) && (Path(/traefik) || PathPrefix(/traefik/))`（`/traefikfoo` は管理者ポータルへ）、入口は `admin` だけ、サービスは `api@internal`、`tls: {}`（管理者ポータルと同じ Tailscale の証明書）。
+  ミドルウェアは順に `naas-admin-allow`（`ipAllowList`）→ `naas-ratelimit` → `naas-traefik-authz`（下の認可）→ `naas-headers` → `naas-traefik-headers`（下の CSP）→ `naas-traefik-slash`（`/traefik/` を `/traefik/dashboard/` へ 302。Traefik の API のままでは 404）。
+  優先度は書かない。既定はルールの長さなので、`Host(ADMIN_HOST)` だけの `naas-admin-portal` より先に当たる。管理者ポータルには `/traefik` で始まる経路が無い（`/api`、`/dashboard` も無い。どちらも `/traefik` の外なので管理者ポータルに届く）。
+  開発（`naas.dev.yml`）も同じ形で、`Host(BASE_DOMAIN)` で絞り（DNS rebinding で別の名前から読ませない）、`naas-admin-allow` と `naas-ratelimit` だけが無い
+- `api@internal` を参照するルーターはこれだけで、web（80）と websecure（443）の入口には置かない。そのため 80/443 からは、どのホスト名・どのパスでも API とダッシュボードに届かない（登録の無いホスト名は Traefik の 404、登録のあるホスト名はそのサービス自身が応える。使い捨ての Traefik で確かめた）
+- 見られるのは管理者ポータルに入れる人（`naas-admin`）だけ。接続元の絞り込み（ファイアウォールで 8443 は `tailscale0` からだけ、`ipAllowList`）に加えて、要求ごとに Traefik の forwardAuth（`naas-traefik-authz`）が admin-portal の内部の口 `http://admin-portal:8080/_authz/traefik` に問い合わせる：
+  - admin-portal は画面と同じ確かめ方（管理者ポータルのセッションの Cookie、userinfo（30 秒まで覚えた結果を使う）、`sub` の一致、`naas-admin`）で判定し、通れば 204、未ログイン・期限切れ・失効は `<ADMIN_PORTAL_URL>/login?next=/traefik/dashboard/` への 302、`naas-admin` でなければ 403、auth に繋がらなければ 503 を返す（`services/portal/internal/adminportal/traefik.go`、`internal/web/forwardauth.go`）。
+    forwardAuth は 2xx 以外をそのままブラウザーへ返すので、ログインのあとダッシュボードへ戻る。Location は設定の `PUBLIC_URL` から作る絶対 URL（Traefik は相対の Location を問い合わせ先から解決してしまう）。戻り先は固定で、要求からは作らない
+  - 判定はセッションを延ばさず、Cookie も書かない（画面の共通の処理を通さない。アクセスログと span も出さない）。forwardAuth が付ける `X-Forwarded-*` は判定に使わない。`trustForwardHeader: false`、`authResponseHeaders` なし
+  - admin の入口から `/_authz/traefik` を直接開いても、管理者ポータルの経路として 204・302・403 のどれかを返すだけで、何も見せない
+  - admin-portal が止まっているあいだは、管理ページも開けない（Traefik は 500 を返す）
+- 管理者ポータルと同じオリジン（`https://<ADMIN_HOST>:8443`）に置くのは、新しいポートやホスト名を開けずに、今のファイアウォールと Tailscale の証明書とログインをそのまま使えるため。
+  その代わり、ダッシュボードの JavaScript は管理者ポータルと同じオリジンで動く（管理者ポータルの Cookie は HttpOnly なので読めないが、管理者ポータルへ同じオリジンの要求は出せる）。Traefik の版は digest で固定し、上げるときはダッシュボードの中身も変わることに注意する
+- 応答のヘッダー（`naas-traefik-headers`）：Traefik が付ける CSP（`frame-src` に traefik.io を許すだけ）を、画面が動く最小の CSP で上書きする（応答の CSP は 1 つだけになる。実機で確かめた）。
+  `default-src 'none'; script-src 'self' 'sha256-…'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; manifest-src 'self'; frame-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; object-src 'none'`。
+  `sha256` は `index.html` の中の `window.APIUrl = "/traefik/api/"` のスクリプト（basePath から作られる）、`style-src` の `'unsafe-inline'` は画面の CSS-in-JS のため。
+  `TRAEFIK_API_DISABLEDASHBOARDAD=true` でも、ダッシュボードは Web Worker から `https://traefik.github.io/hub-ui-demo-app/config/routes.json` と `.sig` を読みに行く（Hub のデモの画面の設定。v3.7.20 で確かめた）。`connect-src 'self'` で止め、管理者のブラウザーから外へは要求を出さない（コンソールに `Failed to fetch` が出るだけで、画面は動く）。
+  ほかに `X-Frame-Options: DENY`、`Referrer-Policy: same-origin`、`Cross-Origin-Opener-Policy: same-origin`、`Cache-Control: no-store`。要求の `X-Forwarded-Prefix` は消す（Traefik の `/traefik` → `/traefik/dashboard/` の転送が、この値を前に付けるため）
+- 置き方は `make check-traefik`（`deploy/traefik/check.sh`。`make dev-up` と `make prod-up` の前に流れる）が設定のファイルから確かめる：`*@internal` を参照するルーターは開発と本番でそれぞれ `naas-traefik-dashboard` の 1 つだけで、入口は `[admin]`、`naas-traefik-authz` と `naas-traefik-headers` が付き、本番は最初が `naas-admin-allow`、認可より前は接続元の絞り込みと回数の上限だけ。
+  forwardAuth の宛先と `trustForwardHeader: false`、`authResponseHeaders` が無いこと、`X-Forwarded-Prefix` を消すこと、CSP の値がディレクティブごとに決めたもの（`'self'`、`'none'`、`data:`、`sha256-…`、style-src だけ `'unsafe-inline'`）だけであること。ルーターの rule とミドルウェアの定義（`naas-traefik-authz`・`-headers`・`-slash`・`naas-admin-allow` はそれぞれ 1 つだけ）が決めたとおりであること。`services/` のコードが `*@internal` を参照しないこと。`api.insecure`・`api.debug` が無く、`api.basePath` が `/traefik` で、エントリーポイントと公開するポートが決めたものだけであること。
+  `@internal` を含む行は決めた 2 行（開発と本番の `service: api@internal`）と完全に一致しなければならず、`deploy/traefik/*.yml` は知らない書き方（引用符、行末のコメント、`{…}` の流れ形式、大文字のキー、アンカーなど）の行があると通らない。Traefik が読める別の書き方で確かめをすり抜けられないようにするため
+- ダッシュボードへの要求は Traefik のアクセスログに残らない（v3 の `accessLog.addInternals` の既定が false。ping のヘルスチェックも内部の経路なので、有効にすると 10 秒ごとの行が増える）
+- 管理者ポータルの左の帯に、新しいタブで開くリンクを置く（NaaS と HaaS のどちらの画面にも出る）
 
 ### 資源
 

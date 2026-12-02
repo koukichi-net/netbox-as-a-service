@@ -3,6 +3,7 @@ package web
 import (
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -42,6 +43,7 @@ var flashTexts = map[string]flashText{
 	"forbidden":            {"error", "この操作は許可されていません"},
 	"extended":             {"ok", "有効期限を %s まで延長しました"},
 	"extend_not_available": {"error", "まだ延長できません。延長できるのは、有効期限が近づいてからです"},
+	"restarting":           {"ok", "再起動を始めました"},
 	// HaaS（Headscale）の操作。Headscale の API ですぐに反映するもの（設定の変更だけは再起動で反映する）。
 	"hs_user_created":     {"ok", "ユーザーを作りました"},
 	"hs_user_renamed":     {"ok", "ユーザーの名前を変えました"},
@@ -60,7 +62,8 @@ var flashTexts = map[string]flashText{
 	"hs_settings_same":    {"ok", "いまの設定と同じため、変更はありません"},
 	"hs_repair_requested": {"ok", "接続を直すため、Headscale を作り直しています。数十秒かかります"},
 	"hs_too_many":         {"error", "設定の変更か作り直しを受け付けたばかりです。少し待ってから、もう一度お試しください"},
-	"hs_too_many_wait":    {"error", "設定の変更か作り直しを受け付けたばかりです。あと %s 秒ほど待ってから、もう一度お試しください"},
+	// %s は待つ秒数。画面では WaitDuration で「30 秒」「2 分」「24 時間」にする（popFlash）
+	"hs_too_many_wait": {"error", "設定の変更か作り直しを受け付けたばかりです。あと %sほど待ってから、もう一度お試しください"},
 
 	// 経路の承認と取り消し（端末ごと）。%s は経路（10.30.0.0/24）か端末の名前（出口ノード）。
 	"hs_node_routes_approved":     {"ok", "%s を承認しました"},
@@ -148,6 +151,15 @@ func (s *Server) popFlash(w http.ResponseWriter, r *http.Request) *Flash {
 			f.Text = strings.Replace(f.Text, "%s", JPDate(t), 1)
 		} else {
 			f.Text = "有効期限を延長しました"
+		}
+		return &f
+	}
+	if code == "hs_too_many_wait" {
+		// 引数は待つ秒数。分・時間に直す。読めなければ秒数を出さない文（hs_too_many）にする
+		if n, err := strconv.Atoi(arg); err == nil && argOK(code, arg) && WaitDuration(n) != "" {
+			f.Text = strings.Replace(f.Text, "%s", WaitDuration(n), 1)
+		} else {
+			f.Text = flashTexts["hs_too_many"].Text
 		}
 		return &f
 	}

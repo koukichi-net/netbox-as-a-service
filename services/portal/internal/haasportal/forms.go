@@ -2,7 +2,6 @@ package haasportal
 
 import (
 	"errors"
-	"fmt"
 	"net/http"
 	"regexp"
 	"sort"
@@ -301,10 +300,10 @@ func maskConfigSecrets(yaml string) string {
 	})
 }
 
-// waitText は、待つ時間の案内（Retry-After があれば「あと N 秒ほど待ってから、」）。
+// waitText は、待つ時間の案内（Retry-After があれば「あと 30 秒ほど待ってから、」。60 秒以上は分か時間。web.WaitDuration）。
 func waitText(err error) string {
-	if n := api.RetryAfterOf(err); n > 0 {
-		return fmt.Sprintf("あと %d 秒ほど待ってから、", n)
+	if d := web.WaitDuration(api.RetryAfterOf(err)); d != "" {
+		return "あと " + d + "ほど待ってから、"
 	}
 	return "少し待ってから、"
 }
@@ -326,7 +325,7 @@ func unavailableText(err error) string {
 	return "Headscale に接続できませんでした。しばらくしてから、もう一度お試しください"
 }
 
-// flashTooMany は、設定の変更か作り直しを続けて断られたときのお知らせ（Retry-After があれば秒数を添える）。
+// flashTooMany は、設定の変更か作り直しを続けて断られたときのお知らせ（Retry-After があれば秒数を添える。画面では分・時間に直す）。
 func flashTooMany(s *web.Server, w http.ResponseWriter, err error) {
 	if n := api.RetryAfterOf(err); n > 0 {
 		s.SetFlash(w, "hs_too_many_wait", strconv.Itoa(n))

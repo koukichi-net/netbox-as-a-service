@@ -161,6 +161,9 @@ type envOpts struct {
 	failNext    int
 	allowHTTP   bool          // oidc.issuer に http を許す
 	minInterval time.Duration // SETTINGS_MIN_INTERVAL（0 なら制限しない）
+
+	// restartCooldown は RESTART_COOLDOWN_SECONDS（0 なら制限しない）
+	restartCooldown time.Duration
 }
 
 func rootDSN(t *testing.T) string {
@@ -252,6 +255,7 @@ func newEnv(t *testing.T, o envOpts) *env {
 		TrustedProxies:            []string{"198.18.20.2/32"},
 		AllowHTTPIssuer:           o.allowHTTP,
 		SettingsMinInterval:       o.minInterval,
+		RestartCooldown:           o.restartCooldown,
 	}, service.WithClock(e.clock.Now), service.WithKicker(e.disp), service.WithLogger(log))
 	e.srv = httptest.NewServer(httpapi.New(e.svc, httpapi.Tokens{Provisioner: provTok, UserPortal: userTok, AdminPortal: adminTok, Control: ctrlTok}, log))
 	t.Cleanup(e.srv.Close)

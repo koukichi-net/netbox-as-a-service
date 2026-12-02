@@ -78,6 +78,7 @@ func New(svc *service.Service, tokens Tokens, log *slog.Logger) http.Handler {
 	mux.HandleFunc("POST /v1/instances/{id}/retry", a.auth(admin, a.retry))
 	mux.HandleFunc("PUT /v1/instances/{id}/plugins", a.auth(user, a.setPluginsAndMCP))
 	mux.HandleFunc("POST /v1/instances/{id}/extend", a.auth(user, a.extend))
+	mux.HandleFunc("POST /v1/instances/{id}/restart", a.auth(user, a.restart))
 	mux.HandleFunc("DELETE /v1/instances/{id}", a.auth(user, a.deleteInstance))
 	mux.HandleFunc("GET /v1/stats", a.auth(admin, a.stats))
 	mux.HandleFunc("POST /v1/jobs/claim", a.auth(jobs, a.claim))
@@ -178,14 +179,21 @@ type errorBody struct {
 		Code    string            `json:"code"`
 		Message string            `json:"message"`
 		Fields  map[string]string `json:"fields,omitempty"`
+		// RetryAfterSeconds は 429 のとき、次に受け付けるまでの秒数（Retry-After と同じ値）
+		RetryAfterSeconds int `json:"retry_after_seconds,omitempty"`
 	} `json:"error"`
 }
 
 func writeError(w http.ResponseWriter, status int, code, msg string, fields map[string]string) {
+	writeErrorBody(w, status, code, msg, fields, 0)
+}
+
+func writeErrorBody(w http.ResponseWriter, status int, code, msg string, fields map[string]string, retryAfter int) {
 	var b errorBody
 	b.Error.Code = code
 	b.Error.Message = msg
 	b.Error.Fields = fields
+	b.Error.RetryAfterSeconds = retryAfter
 	writeJSON(w, status, b)
 }
 
@@ -194,7 +202,10 @@ func writeError(w http.ResponseWriter, status int, code, msg string, fields map[
 func (a *API) respondError(w http.ResponseWriter, r *http.Request, err error) {
 	var se *service.Error
 	if errors.As(err, &se) {
-		writeError(w, se.Status, se.Code, se.Message, se.Fields)
+		if se.RetryAfter > 0 {
+			w.Header().Set("Retry-After", strconv.Itoa(se.RetryAfter))
+		}
+		writeErrorBody(w, se.Status, se.Code, se.Message, se.Fields, se.RetryAfter)
 		return
 	}
 	if errors.Is(err, context.Canceled) {
@@ -443,6 +454,14 @@ func (a *API) extend(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		return a.svc.Extend(r.Context(), id, act)
+	})(w, r)
+}
+
+// restart は POST /v1/instances/{id}/restart。設定を変えずに restart のジョブを積む（running のときだけ）。
+// actor_role は必須（PUT plugins と同じ）。所有者でない利用者には、存在しない場合と同じ 404 を返す（service が確かめる）。
+func (a *API) restart(w http.ResponseWriter, r *http.Request) {
+	a.instanceOp(func(r *http.Request, id string, b actorBody) (*service.Instance, error) {
+		return a.svc.Restart(r.Context(), id, b.actor())
 	})(w, r)
 }
 

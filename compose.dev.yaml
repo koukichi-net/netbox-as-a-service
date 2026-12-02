@@ -1,7 +1,8 @@
 # 開発用（プロジェクト名 naas-dev）。平文 HTTP。メールは platform-dev の Mailpit が受ける（外には出ない）。
 #   利用者     http://naas.localhost:8080
 #   ID 基盤    http://id.localhost:8080
-#   管理者     http://naas.localhost:8081
+#   管理者     http://naas.localhost:8081（Traefik の管理ページは http://naas.localhost:8081/traefik/dashboard/）
+#   入口       http://localhost:8080（ドメインの頂点。各サービスへのリンク）
 #   テナント   http://<id>.naas.localhost:8080
 #   HaaS       http://haas.localhost:8080（利用者）、http://<id>.haas.localhost:8080（テナントの Headscale）
 #   Mailpit    http://localhost:8025

@@ -5,7 +5,7 @@
 #
 # 網（docs/design.md 13 章）
 #   internal  198.18.17.0/24  NaaS の内部（外へは出られない）。mysql、各サービス
-#   edge      外部（platform）。Traefik → user-portal、admin-portal、auth:8080、haas-user-portal。
+#   edge      外部（platform）。Traefik → user-portal、admin-portal、auth:8080、haas-user-portal、site-portal。
 #             provisioner と haas-provisioner は経路の確認に使う。
 #             IPv4 と IPv6（fd00:198:18:18::/64）を持つ
 #   mail      外部（platform）。notifier（198.18.19.10）→ mailserver:25
@@ -96,6 +96,8 @@ services:
       BASE_DOMAIN: ${BASE_DOMAIN:?}
       ID_HOST: ${ID_HOST:?}
       HAAS_BASE_DOMAIN: ${HAAS_BASE_DOMAIN:?HAAS_BASE_DOMAIN を env ファイルに書いてください}
+      # ドメインの頂点の入口（site-portal）のホスト名。本番は iikanzi.com、開発は localhost
+      SITE_HOST: ${SITE_HOST:?SITE_HOST を env ファイルに書いてください（本番は SITE_HOST=iikanzi.com。deploy/env/prod.env.example）}
     volumes:
       - ./deploy/traefik:/src:ro
       - edge-dynamic:/dynamic
@@ -181,6 +183,8 @@ services:
       EXTEND_WINDOW_DAYS: ${EXTEND_WINDOW_DAYS:-10}
       # 構築ジョブのログを、ジョブが終わってから残す日数（docs/job-log-design.md）
       JOB_LOG_RETENTION_DAYS: ${JOB_LOG_RETENTION_DAYS:-30}
+      # 利用者の再起動を同じインスタンスで受け付ける最短の間隔（秒。0 で制限しない。管理者には掛けない。docs/design.md 5 章）
+      RESTART_COOLDOWN_SECONDS: ${RESTART_COOLDOWN_SECONDS:-300}
       USER_PORTAL_URL: ${USER_PORTAL_URL:?}
       ADMIN_NOTIFY_EMAIL: ${NAAS_ADMIN_EMAIL:?}
       ADMIN_PORTAL_URL: ${ADMIN_PORTAL_URL:?}
@@ -393,6 +397,7 @@ services:
       EXTEND_DAYS: ${HAAS_EXTEND_DAYS:-30}
       EXTEND_WINDOW_DAYS: ${HAAS_EXTEND_WINDOW_DAYS:-10}
       JOB_LOG_RETENTION_DAYS: ${HAAS_JOB_LOG_RETENTION_DAYS:-30}
+      RESTART_COOLDOWN_SECONDS: ${HAAS_RESTART_COOLDOWN_SECONDS:-300}
       USER_PORTAL_URL: ${HAAS_USER_PORTAL_URL:?}
       # 管理者は NaaS と共用（グループ naas-admin、通知先、管理者ポータルの URL）
       ADMIN_NOTIFY_EMAIL: ${NAAS_ADMIN_EMAIL:?}
@@ -532,6 +537,33 @@ services:
       auth: { condition: service_healthy }
       haas-tenant: { condition: service_healthy }
       haas-control: { condition: service_healthy }
+      traefik-config: { condition: service_completed_successfully }
+
+  # ======== ドメインの頂点の入口 ========
+  # https://SITE_HOST/ に各サービスへのリンクを並べるだけのページ（services/portal の site-portal）。
+  # ログイン、DB、秘密、ほかのサービスの呼び出しを持たないので、内部網（internal）にはつながず edge だけにする
+  # （OpenTelemetry の otel-collector にも edge で届く）。リンク先は下の URL だけから作り、起動時に検査する
+  site-portal:
+    <<: *go
+    build:
+      context: ./services/portal
+      target: site-portal
+    image: naas-site-portal:local
+    environment:
+      <<: *otel-naas
+      OTEL_SERVICE_NAME: naas-site-portal
+      # 自分の公開 URL（画面に出す名前と、https なら HSTS）。開発は http://localhost:8080
+      PUBLIC_URL: ${PUBLIC_SCHEME:?}://${SITE_HOST:?SITE_HOST を env ファイルに書いてください}${PUBLIC_PORT:+:${PUBLIC_PORT}}
+      USER_PORTAL_URL: ${USER_PORTAL_URL:?}
+      HAAS_USER_PORTAL_URL: ${HAAS_USER_PORTAL_URL:?}
+      ID_URL: ${ID_URL:?}
+      SUPPORT_EMAIL: ${SUPPORT_EMAIL:-}
+    networks: [edge]
+    mem_limit: 64m
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD", "/app", "healthcheck"]
+    depends_on:
       traefik-config: { condition: service_completed_successfully }
 
   # ======== OpenTelemetry（docs/otel-design.md）========
