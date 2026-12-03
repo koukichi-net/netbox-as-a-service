@@ -262,13 +262,14 @@ prod-logs: guard-prod ## 本番のログを追う
 print-dns: guard-prod ## メールのために登録する DNS レコードを表示する
 	$(PROD_PLATFORM) exec mailserver print-dns
 
-# 値は prod.env の PUBLIC_IP、PUBLIC_IPV6、BASE_DOMAIN、ID_HOST、HAAS_BASE_DOMAIN、SITE_HOST（Cloudflare ではどれも DNS only にする）
-print-web-dns: ## 入口（利用者、ID 基盤、テナント、HaaS、ドメインの頂点）のために登録する DNS レコード（A と AAAA）を表示する
+# 値は prod.env の PUBLIC_IP、PUBLIC_IPV6、BASE_DOMAIN、ID_HOST、HAAS_BASE_DOMAIN、SITE_HOST（Cloudflare ではどれも DNS only にする）。
+# www.SITE_HOST は、A と AAAA の代わりに SITE_HOST への CNAME でもよい（docs/operations.md 1.5）
+print-web-dns: ## 入口（利用者、ID 基盤、テナント、HaaS、ドメインの頂点とその www）のために登録する DNS レコード（A と AAAA）を表示する
 	@test -f $(PROD_ENV) || { echo "エラー: $(PROD_ENV) がありません（$(PROD_ENV).example を写して作る）" >&2; exit 1; }
 	@v() { sed -n "s/^$$1=//p" $(PROD_ENV) | tail -n 1; }; \
 	ip4=$$(v PUBLIC_IP); ip6=$$(v PUBLIC_IPV6); base=$$(v BASE_DOMAIN); id=$$(v ID_HOST); haas=$$(v HAAS_BASE_DOMAIN); \
 	site=$$(v SITE_HOST); \
-	for n in "$$base" "*.$$base" "$$id" $${haas:+"$$haas" "*.$$haas"} $${site:+"$$site"}; do \
+	for n in "$$base" "*.$$base" "$$id" $${haas:+"$$haas" "*.$$haas"} $${site:+"$$site" "www.$$site"}; do \
 	  printf '%s\tA\t%s\n' "$$n" "$$ip4"; \
 	  if [ -n "$$ip6" ]; then printf '%s\tAAAA\t%s\n' "$$n" "$$ip6"; fi; \
 	done

@@ -7,9 +7,12 @@
 #   1. 経路のファイル（deploy/traefik/*.yml）が、このスクリプトが読める書き方だけでできている。
 #      Traefik は YAML の別の書き方（flow の {…}、引用符、行末の注釈、大文字のキー、アンカー、エスケープなど）も受け付けるので、
 #      読めない書き方の行が 1 つでもあれば失敗にする（見落として PASS にしない）
-#   2. 注釈でない行で @internal を含むものは、naas.dev.yml と naas.prod.yml の「      service: api@internal」の 1 行ずつだけ
+#   2. 注釈でない行で @internal を含むものは、naas.dev.yml と naas.prod.yml の「      service: api@internal」と
+#      「      service: noop@internal」の 1 行ずつだけ
 #   3. naas-traefik-dashboard のルーターの中身が、決めたものと 1 字も違わない
-#      （rule、entryPoints は [admin] だけ、api@internal、ミドルウェアの並び。本番は先頭が naas-admin-allow）
+#      （rule、entryPoints は [admin] だけ、api@internal、ミドルウェアの並び。本番は先頭が naas-admin-allow）。
+#      naas-site-www のルーター（www.SITE_HOST から頂点への転送だけ。noop@internal）とその転送 naas-site-www-redirect も、
+#      決めたものと 1 字も違わない（noop@internal はこのルーターだけが使う）
 #   4. naas-traefik-authz、naas-traefik-headers、naas-traefik-slash、naas-admin-allow の定義が環境ごとに 1 つだけで、
 #      中身が決めたもの。CSP は指示ごとに分けて、許した値（'self'、'none'、data:、'sha256-…'、style-src の 'unsafe-inline'）だけ
 #   5. services/ のコード（テナントの経路を書く provisioner など）が *@internal を参照しない（noop@internal を除く）
@@ -79,12 +82,19 @@ if [ -n "$bad" ]; then
 fi
 
 # ---- 2. @internal を含む行（注釈だけの行を除く）は、決めた 1 行ずつだけ ----
+# noop@internal の行がどのルーターのものかは 3 で確かめる（naas-site-www の中身が決めたとおりで、行は各ファイルに 1 つだけなので、
+# noop@internal を使うのは naas-site-www だけになる）
 internal=$(grep -n -i '@internal' $files | grep -v '^[^:]*:[0-9]*:[ ]*#' || true)
-want_internal='deploy/traefik/naas.dev.yml:      service: api@internal
-deploy/traefik/naas.prod.yml:      service: api@internal'
-got_internal=$(echo "$internal" | sed 's/^\([^:]*\):[0-9]*:/\1:/' | sort)
+want_internal=$(LC_ALL=C sort <<'EOF'
+deploy/traefik/naas.dev.yml:      service: api@internal
+deploy/traefik/naas.dev.yml:      service: noop@internal
+deploy/traefik/naas.prod.yml:      service: api@internal
+deploy/traefik/naas.prod.yml:      service: noop@internal
+EOF
+)
+got_internal=$(echo "$internal" | sed 's/^\([^:]*\):[0-9]*:/\1:/' | LC_ALL=C sort)
 if [ "$got_internal" != "$want_internal" ]; then
-  err "@internal を参照してよいのは naas.dev.yml と naas.prod.yml の naas-traefik-dashboard の「      service: api@internal」の 1 行ずつだけです。いまの行："
+  err "@internal を参照してよいのは naas.dev.yml と naas.prod.yml の、naas-traefik-dashboard の「      service: api@internal」と naas-site-www の「      service: noop@internal」の 1 行ずつだけです。いまの行："
   echo "$internal" | sed 's/^/  /' >&2
 fi
 
@@ -185,8 +195,33 @@ EOF
   fi
   same "${env}：$naas の naas-traefik-dashboard" "$want" "$(block routers naas-traefik-dashboard "$naas")"
 
+  # www.SITE_HOST のルーター：中身を返さない noop@internal と、頂点への転送だけ。admin の入口には置かない
+  [ "$(count routers naas-site-www $envfiles)" = 1 ] && [ "$(count routers naas-site-www "$naas")" = 1 ] ||
+    err "${env}：naas-site-www のルーターは $naas に 1 つだけにしてください"
+  if [ "$env" = prod ]; then
+    want=$(cat <<'EOF'
+    naas-site-www:
+      rule: Host(`www.${SITE_HOST}`)
+      entryPoints: [websecure]
+      service: noop@internal
+      middlewares: [naas-ratelimit, naas-headers, naas-site-www-redirect]
+      tls: {}
+EOF
+)
+  else
+    want=$(cat <<'EOF'
+    naas-site-www:
+      rule: Host(`www.${SITE_HOST}`)
+      entryPoints: [web]
+      service: noop@internal
+      middlewares: [naas-headers, naas-site-www-redirect]
+EOF
+)
+  fi
+  same "${env}：$naas の naas-site-www" "$want" "$(block routers naas-site-www "$naas")"
+
   # ミドルウェアは環境ごとに 1 つずつ、naas.<環境>.yml に置く
-  for m in naas-traefik-authz naas-traefik-headers naas-traefik-slash naas-admin-allow; do
+  for m in naas-traefik-authz naas-traefik-headers naas-traefik-slash naas-admin-allow naas-site-www-redirect; do
     n=$(count middlewares "$m" $envfiles)
     inn=$(count middlewares "$m" "$naas")
     if [ "$m" = naas-admin-allow ] && [ "$env" = dev ]; then
@@ -214,6 +249,28 @@ EOF
 EOF
 )
   same "${env}：naas-traefik-slash" "$want" "$(block middlewares naas-traefik-slash "$naas")"
+
+  # www から頂点への転送。転送先は頂点だけ（本番は https、開発は PUBLIC_SCHEME と PUBLIC_PORT）
+  if [ "$env" = prod ]; then
+    want=$(cat <<'EOF'
+    naas-site-www-redirect:
+      redirectRegex:
+        regex: "^https?://[^/]+(.*)$"
+        replacement: "https://${SITE_HOST}$1"
+        permanent: true
+EOF
+)
+  else
+    want=$(cat <<'EOF'
+    naas-site-www-redirect:
+      redirectRegex:
+        regex: "^https?://[^/]+(.*)$"
+        replacement: "${PUBLIC_SCHEME}://${SITE_HOST}:${PUBLIC_PORT}$1"
+        permanent: true
+EOF
+)
+  fi
+  same "${env}：naas-site-www-redirect" "$want" "$(block middlewares naas-site-www-redirect "$naas")"
 
   if [ "$env" = prod ]; then
     want=$(cat <<'EOF'

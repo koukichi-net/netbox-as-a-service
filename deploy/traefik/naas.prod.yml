@@ -47,7 +47,8 @@ http:
       service: api@internal
       middlewares: [naas-admin-allow, naas-ratelimit, naas-traefik-authz, naas-headers, naas-traefik-headers, naas-traefik-slash]
       tls: {}
-    # ドメインの頂点の入口（site-portal）。Host(SITE_HOST) だけに当たる（ほかのルーターのホスト名とは重ならない）
+    # ドメインの頂点の入口（site-portal）。Host(SITE_HOST) だけに当たる（ほかのルーターのホスト名とは重ならない）。
+    # 証明書は www.SITE_HOST の分もここで取る（naas-site-www が SNI で使う）
     naas-site-portal:
       rule: Host(`${SITE_HOST}`)
       entryPoints: [websecure]
@@ -57,6 +58,18 @@ http:
         certResolver: le
         domains:
           - main: "${SITE_HOST}"
+            sans: ["www.${SITE_HOST}"]
+    # www.SITE_HOST は頂点（https://SITE_HOST/）へ恒久の転送（301）をするだけで、site-portal には届かない。
+    # 中身を返さない noop@internal に、転送のミドルウェア（naas-site-www-redirect）を付ける。
+    # 証明書は naas-site-portal の宣言の分を SNI で使う（テナントのルーターと同じく tls: {} だけ）。
+    # http://www.SITE_HOST/ は web の入口が https へ送り（platform/compose.prod.yaml）、そのあとここで頂点へ送る。
+    # deploy/traefik/check.sh が中身を確かめる
+    naas-site-www:
+      rule: Host(`www.${SITE_HOST}`)
+      entryPoints: [websecure]
+      service: noop@internal
+      middlewares: [naas-ratelimit, naas-headers, naas-site-www-redirect]
+      tls: {}
 
   services:
     naas-user-portal:
@@ -130,6 +143,14 @@ http:
         regex: "^(https?://[^/]+)/traefik/$"
         # 波かっこで囲んだ形は traefik-config（install.sh）が環境変数と読むので、$1 と書く
         replacement: "$1/traefik/dashboard/"
+    # www.SITE_HOST（naas-site-www）から頂点へ、パスとクエリをそのままにして恒久の転送をする（GET は 301）。
+    # ホスト名はルーターの rule で絞っているので、ここでは見ない（ポートが付いていても頂点の https へ送る）。
+    # 波かっこで囲んだ形は traefik-config（install.sh）が環境変数と読むので、後方参照は $1 と書く
+    naas-site-www-redirect:
+      redirectRegex:
+        regex: "^https?://[^/]+(.*)$"
+        replacement: "https://${SITE_HOST}$1"
+        permanent: true
     # テナントの NetBox（provisioner が書くルーターが参照する）。画面 1 枚で静的ファイルを多く読むので上限は大きめ
     tenant-headers:
       chain:

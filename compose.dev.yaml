@@ -11,6 +11,9 @@ services:
     environment:
       # 「元:置く名前」を空白で区切る（deploy/traefik/install.sh）
       TRAEFIK_FILES: naas.dev.yml:naas.yml haas.dev.yml:haas.yml
+      # www.SITE_HOST から頂点への転送先（naas.dev.yml の naas-site-www-redirect）
+      PUBLIC_SCHEME: ${PUBLIC_SCHEME:?}
+      PUBLIC_PORT: ${PUBLIC_PORT:?}
 
   auth:
     volumes:

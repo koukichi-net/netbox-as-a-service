@@ -120,9 +120,12 @@ Cloudflare に登録する（どれも「DNS only」。プロキシしない）�
 | *.haas.iikanzi.com | AAAA | 2403:bd80:c000::30 |
 | iikanzi.com | A | 103.202.216.12 |
 | iikanzi.com | AAAA | 2403:bd80:c000::30 |
+| www.iikanzi.com | A | 103.202.216.12 |
+| www.iikanzi.com | AAAA | 2403:bd80:c000::30 |
 
-- 値の正本は `prod.env` の `PUBLIC_IP` と `PUBLIC_IPV6`。`make print-web-dns` で上の表と同じものが出る（HaaS の 4 行が出るのは `HAAS_BASE_DOMAIN` があるとき、`iikanzi.com` の 2 行は `SITE_HOST` があるときだけ）
+- 値の正本は `prod.env` の `PUBLIC_IP` と `PUBLIC_IPV6`。`make print-web-dns` で上の表と同じものが出る（HaaS の 4 行が出るのは `HAAS_BASE_DOMAIN` があるとき、`iikanzi.com` と `www.iikanzi.com` の 4 行は `SITE_HOST` があるときだけ）
 - `iikanzi.com`（ドメインの頂点。`SITE_HOST`）は各サービスへのリンクを並べる入口のページ（site-portal）。頂点には MX、SPF、DMARC などのメールのレコードもあるので、A と AAAA を足すだけにし、ほかのレコードは消さない
+- `www.iikanzi.com` は、Traefik が `https://iikanzi.com/` へ転送するだけ（パスとクエリはそのまま。301）。A と AAAA の代わりに、`iikanzi.com` への CNAME 1 つでもよい（どちらも DNS only）。証明書は `iikanzi.com` の証明書にまとめて Traefik が取る（DNS-01 なので、DNS の種類はどちらでも取れる）
 - HaaS の名前を Cloudflare のプロキシに通すと、Tailscale のクライアントがつながらない（7.2）
 - AAAA は、入口が IPv6 で待つようになってから登録する（IPv4 だけで動いている本番を切り替えるときは 2.1 の手順のあと）
 - 管理者ポータルの名前は公開 DNS に載せない
@@ -155,7 +158,7 @@ Traefik のダッシュボード（経路、サービス、ミドルウェア、
   - 接続元は管理者ポータルと同じく、ホストのファイアウォール（8443 番は `tailscale0` からだけ）と Traefik の `ipAllowList`（`ADMIN_ALLOW_CIDRS`）で絞る
   - そのうえで、要求ごとに Traefik が管理者ポータルに問い合わせる（forwardAuth）。ログインしていなければ管理者ポータルのログイン（ID 基盤）へ送られ、ログインのあと `/traefik/dashboard/` に戻る。管理者でない人は ID 基盤のログインで断られ、ログイン中に管理者から外された人は 30 秒以内に 403 になる
   - 管理者ポータルからログアウトすると、管理ページも見られなくなる
-- 80/443（利用者、ID 基盤、テナント、HaaS、`iikanzi.com`）からは、どのホスト名・パスでも届かない
+- 80/443（利用者、ID 基盤、テナント、HaaS、`iikanzi.com`、`www.iikanzi.com`）からは、どのホスト名・パスでも届かない
 - 見えるもの：全部の経路（テナントのホスト名を含む）、上流のアドレス、ミドルウェアの設定（`ADMIN_ALLOW_CIDRS` の値など）、証明書のドメイン、Traefik の版。秘密（Cloudflare のトークン、証明書の鍵）は出ない。読むだけで、ここから設定は変えられない
 - API も同じ下にある（`/traefik/api/overview`、`/traefik/api/http/routers` など）。ブラウザーの外から読むときは、管理者ポータルにログインしたブラウザーの Cookie が要る（`curl` だけでは 302 になる）
 - ダッシュボードへの要求は Traefik のアクセスログに残らない。認可の問い合わせは、管理者ポータルのログに次のように残る（Cookie やトークンは残さない）：
@@ -177,6 +180,7 @@ Traefik のダッシュボード（経路、サービス、ミドルウェア、
   出た `sha256-…`（`<script>` と `</script>` のあいだの文字列を、前後の空白と改行を含めて SHA-256 にし、base64 にした値）で、`naas.prod.yml` と `naas.dev.yml` の両方の `script-src` の値を替える。`TRAEFIK_API_BASEPATH` は compose と同じ `/traefik` にする（スクリプトの中身が変わるため）。v3.7.20 では `sha256-SkeyewA0zBnIhW/lRxQW3HqTxwV7xO7zQfo1idtpVaA=` が出る
 - 置き方は `make check-traefik`（`deploy/traefik/check.sh`）が確かめ、`make prod-up` と `make dev-up` の前に流れる。確かめること：
   - `api@internal` は admin の入口のこのルーターだけで、ログインと CSP が付く
+  - ほかの `@internal` は、`www.iikanzi.com` を頂点へ転送するルーター `naas-site-www` の `noop@internal` だけ（ルーターと転送の中身も決めたとおり）
   - CSP の値は決まったもの（`'self'`、`'none'`、`data:`、`sha256-…`、style-src だけ `'unsafe-inline'`）だけ
   - `api.insecure`・`api.debug` と余計なポートが無い
   - `deploy/traefik/*.yml` は、いまの書き方（ルーターはブロックの形、値に引用符やコメントを付けない、など）から外れると通らない。書き方を変えるときは check.sh も直す
@@ -195,7 +199,8 @@ make prod-up      # 変わったサービスだけ作り直される
 
 - `deploy/env/prod.env.example` に項目が増えていたら `prod.env` にも足す（`diff deploy/env/prod.env.example deploy/env/prod.env`）
   - `JOB_LOG_RETENTION_DAYS`（NaaS）と `HAAS_JOB_LOG_RETENTION_DAYS`（HaaS）：構築ジョブのログを、ジョブが終わってから残す日数。省けば 30。1 以上（0 や負の値では tenant / haas-tenant が起動しない）。短くすると、次の片付け（5 分ごと）で期間を過ぎたログが消える
-  - `SITE_HOST`（必須）：ドメインの頂点の入口のホスト名（`iikanzi.com`）。無いと `make prod-up` が何も変える前に「SITE_HOST を env ファイルに書いてください」で止まる。足す前に 1.5 の DNS（`iikanzi.com` の A と AAAA）を置き、足したあとの `make prod-up` で Traefik が `iikanzi.com` の証明書を取る（1〜2 分。`make prod-logs` で `Unable to obtain ACME certificate` が出ていないか見る）。同じ版で Traefik の管理ページ（1.8）も入る（Traefik が作り直され、数秒つながらない）
+  - `SITE_HOST`（必須）：ドメインの頂点の入口のホスト名（`iikanzi.com`）。無いと `make prod-up` が何も変える前に「SITE_HOST を env ファイルに書いてください」で止まる。足す前に 1.5 の DNS（`iikanzi.com` の A と AAAA、`www.iikanzi.com` の A と AAAA か CNAME）を置き、足したあとの `make prod-up` で Traefik が `iikanzi.com` と `www.iikanzi.com` の証明書を取る（1〜2 分。`make prod-logs` で `Unable to obtain ACME certificate` が出ていないか見る）。同じ版で Traefik の管理ページ（1.8）も入る（Traefik が作り直され、数秒つながらない）
+    - `www.iikanzi.com` は `https://iikanzi.com/` への転送だけ（パスとクエリはそのまま）。すでに `SITE_HOST` を入れている本番では、`www.iikanzi.com` の DNS を置いてから `make prod-up` する。経路のファイルが変わるだけなので Traefik の作り直しは無く、`www.iikanzi.com` を含む証明書が追加で取られる（元の `iikanzi.com` だけの証明書も acme.json に残る）。確かめ：`curl -s -o /dev/null -w '%{http_code} %{redirect_url}\n' 'https://www.iikanzi.com/a?b=1'` が `301 https://iikanzi.com/a?b=1`、同じ形の `'http://www.iikanzi.com/'` が `https://www.iikanzi.com/` への転送（GET は 301。`curl -I` の HEAD や POST は 308 になる）
 - `make prod-up`（と `make dev-up`）が「services/haas-… が services/… と違います」で止まったら、6 章の「`make prod-up` が check-shared で止まる」
 - `deploy/firewall.sh` が変わっていたら、`make prod-up` の前に `sudo deploy/firewall.sh install` でファイアウォールを入れ直す（入れ直さないと `make prod-up` が止まる）
 - NetBox のイメージを新しくする：`make netbox-image`（同じ土台とカタログなら組み直さない。`REBUILD=1 make netbox-image` で組み直す）。既存のテナントは記録したイメージのまま動き、新しく構築するテナントから新しいイメージを使う

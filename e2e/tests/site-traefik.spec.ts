@@ -1,6 +1,7 @@
 // ドメインの頂点の入口（site-portal。開発は http://localhost:8080）と、Traefik の管理ページ（admin の入口の /traefik の下）。
 // docs/design.md 9 章「site-portal」、13 章「Traefik の管理ページ」、docs/operations.md 1.8。
-// - サイト：ページが出る、リンク先が正しい、管理者のホスト名や /traefik が載っていない、404、robots.txt、ヘッダー
+// - サイト：ページが出る、リンク先が正しい、管理者のホスト名や /traefik が載っていない、404、robots.txt、ヘッダー、
+//   www 付きの名前（www.localhost）は頂点へ転送されるだけ
 // - 今ある経路（利用者ポータル、ID 基盤、HaaS、テナント）が今までどおり応える
 // - Traefik の管理ページ：未ログインは管理者ポータルのログインへ、一般の利用者は見られない（管理者から外された人は 403）。
 //   管理者でログインすると admin の入口から /traefik/dashboard/ と /traefik/api/overview が 200 で、画面が描け、
@@ -18,14 +19,14 @@ import { shoot } from "../helpers/shots";
 const SITE_URL = process.env.E2E_SITE_URL ?? "http://localhost:8080";
 const WEB = new URL(USER_URL); // web の入口（127.0.0.1:8080）
 
-/** Host ヘッダーを指定して web の入口に GET を送る（ブラウザーや fetch は Host を変えられないので node:http で送る）。 */
-function getWithHost(host: string, path: string): Promise<{ status: number; type: string; body: string }> {
+/** Host ヘッダーを指定して web の入口に要求を送る（既定は GET。ブラウザーや fetch は Host を変えられないので node:http で送る）。 */
+function getWithHost(host: string, path: string, method = "GET"): Promise<{ status: number; type: string; body: string; location?: string }> {
   return new Promise((resolve, reject) => {
-    const req = httpRequest({ host: "127.0.0.1", port: Number(WEB.port || 80), path, method: "GET", headers: { Host: host } }, (res) => {
+    const req = httpRequest({ host: "127.0.0.1", port: Number(WEB.port || 80), path, method, headers: { Host: host } }, (res) => {
       let body = "";
       res.setEncoding("utf8");
       res.on("data", (c) => (body += c));
-      res.on("end", () => resolve({ status: res.statusCode ?? 0, type: String(res.headers["content-type"] ?? ""), body }));
+      res.on("end", () => resolve({ status: res.statusCode ?? 0, type: String(res.headers["content-type"] ?? ""), body, location: res.headers.location }));
     });
     req.on("error", reject);
     req.setTimeout(10_000, () => req.destroy(new Error("timeout")));
@@ -92,6 +93,31 @@ test.describe("ドメインの頂点の入口（site-portal）", () => {
     expect(post.status()).toBeGreaterThanOrEqual(400);
     expect((await page.goto(`${SITE_URL}/nope`))?.status()).toBe(404);
     await shoot(page, "site-404");
+  });
+
+  test("www 付きの名前は、パスとクエリを保ったまま頂点へ 301 で送られ、site-portal のページは返らない", async () => {
+    const site = new URL(SITE_URL);
+    const www = `www.${site.hostname}:${WEB.port}`;
+    const seen: string[] = [];
+    for (const path of ["/", "/robots.txt", "/a/b?x=1&y=%E3%81%82", "/nope?q=1", "/traefik/api/overview", "/healthz"]) {
+      const r = await getWithHost(www, path);
+      seen.push(`${path} ${r.status} ${r.location}`);
+      expect(r.status, path).toBe(301);
+      expect(r.location, path).toBe(`${site.origin}${path}`);
+      expect(r.body, path).not.toContain('data-testid="service-naas"');
+      expect(r.body, path).not.toMatch(/User-agent:/);
+      expect(looksLikeTraefikAPI(r), path).toBe(false);
+    }
+    // GET 以外のメソッドは、メソッドを保つ恒久の転送（308）で、やはり頂点へ
+    const post = await getWithHost(www, "/x?y=1", "POST");
+    seen.push(`POST /x?y=1 ${post.status} ${post.location}`);
+    expect(post.status).toBe(308);
+    expect(post.location).toBe(`${site.origin}/x?y=1`);
+    note("www の転送", seen.join("\n"));
+    // 転送先の頂点では site-portal のページが出る
+    const top = await getWithHost(site.host, "/");
+    expect(top.status).toBe(200);
+    expect(top.body).toContain('data-testid="service-naas"');
   });
 
   test("今ある経路（利用者ポータル、ID 基盤、HaaS、管理者ポータル）は今までどおり応える", async ({ request }) => {

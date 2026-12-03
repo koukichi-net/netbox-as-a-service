@@ -33,6 +33,13 @@ http:
       entryPoints: [web]
       service: naas-site-portal
       middlewares: [naas-headers]
+    # http://www.localhost:8080/ は頂点（http://localhost:8080/）へ恒久の転送をするだけ。本番の naas-site-www と同じ形で、
+    # 開発は TLS なしなので web の入口に置く（e2e/tests/site-traefik.spec.ts が確かめる）
+    naas-site-www:
+      rule: Host(`www.${SITE_HOST}`)
+      entryPoints: [web]
+      service: noop@internal
+      middlewares: [naas-headers, naas-site-www-redirect]
 
   services:
     naas-user-portal:
@@ -79,6 +86,13 @@ http:
       redirectRegex:
         regex: "^(https?://[^/]+)/traefik/$"
         replacement: "$1/traefik/dashboard/"
+    # www から頂点への転送。転送先の scheme とポートは、site-portal の PUBLIC_URL と同じく PUBLIC_SCHEME と PUBLIC_PORT
+    # （compose.dev.yaml の traefik-config が渡す）
+    naas-site-www-redirect:
+      redirectRegex:
+        regex: "^https?://[^/]+(.*)$"
+        replacement: "${PUBLIC_SCHEME}://${SITE_HOST}:${PUBLIC_PORT}$1"
+        permanent: true
     tenant-headers:
       headers:
         contentTypeNosniff: true

@@ -39,7 +39,7 @@
 | NaaS の DB | MySQL 8.4（1 コンテナ、サービスごとに DB とユーザーを分ける） | 要件。サービス間で DB を共有しない |
 | NetBox の DB | PostgreSQL + Valkey（テナントごと） | NetBox は PostgreSQL しか対応していない |
 | 入口 | Traefik v3、file provider。共有基盤（`platform`）に置き、各サービスは自分の経路のファイルを `edge-dynamic` に置く | テナントごとに設定ファイルを1個置くだけで経路が増える。docker.sock を Traefik に渡さずに済む。同じサーバーのほかのサービスも同じ入口を使える |
-| 証明書 | 利用者向け：Let's Encrypt（DNS-01、Cloudflare）。`naas.iikanzi.com` と `*.naas.iikanzi.com` のワイルドカード、`id.iikanzi.com`、ドメインの頂点の入口 `iikanzi.com`。管理者ポータル：Tailscale の証明書（ホストの `deploy/tailscale-cert.sh` が取り、Traefik にファイルで渡す） | テナントが増えても発行が要らない。管理者ポータルは公開 DNS に載せない |
+| 証明書 | 利用者向け：Let's Encrypt（DNS-01、Cloudflare）。`naas.iikanzi.com` と `*.naas.iikanzi.com` のワイルドカード、`id.iikanzi.com`、ドメインの頂点の入口 `iikanzi.com` と `www.iikanzi.com`。管理者ポータル：Tailscale の証明書（ホストの `deploy/tailscale-cert.sh` が取り、Traefik にファイルで渡す） | テナントが増えても発行が要らない。管理者ポータルは公開 DNS に載せない |
 | DNS | `naas.iikanzi.com`、`*.naas.iikanzi.com`、`id.iikanzi.com` の A レコード（DNS only） | テナントごとの DNS 操作が要らない。Cloudflare の無料証明書は2階層下のワイルドカードを扱えないため、プロキシは使わない |
 | ログイン | 独立した ID 基盤（auth。OpenID Connect とパスキー。12 章） | 同じサーバーのほかのサービスも同じアカウントで使える |
 | メール | Postfix + OpenDKIM（送信専用）。共有基盤（`platform`）に置く。開発時は Mailpit | SPF・DKIM・DMARC を自前で満たす。ほかのサービスも `mail` 網から送れる |
@@ -658,8 +658,17 @@ updating のうち `active_job_type` が `restart` のものは、状態を「�
 | `USER_PORTAL_URL`、`HAAS_USER_PORTAL_URL`、`ID_URL` | リンク先 |
 | `SUPPORT_EMAIL`、`LISTEN_ADDR` | 問い合わせ先（省略可）、待ち受け（既定 `:8080`） |
 
-経路は `deploy/traefik/naas.*.yml` の `naas-site-portal`：`Host(SITE_HOST)` だけ、本番は websecure と `le`（`tls.domains` に `SITE_HOST`）、ミドルウェアは `naas-headers` と `naas-ratelimit`。
+経路は `deploy/traefik/naas.*.yml` の `naas-site-portal`：`Host(SITE_HOST)` だけ、本番は websecure と `le`（`tls.domains` に `SITE_HOST`、sans に `www.SITE_HOST`）、ミドルウェアは `naas-headers` と `naas-ratelimit`。
 ほかのルーターとはホスト名が重ならないので、今ある経路の当たり方は変わらない。notifier の `ALLOWED_URL_HOSTS` には入れない（メールに載せない）。
+
+`www.SITE_HOST`（`www.iikanzi.com`）は、ルーター `naas-site-www` が頂点へ転送するだけにする。
+
+- `Host(www.SITE_HOST)` だけに当たる。サービスは中身を返さない `noop@internal` で、site-portal には要求を届かせない
+- ミドルウェアは `naas-ratelimit`、`naas-headers`、`naas-site-www-redirect` の順。`naas-site-www-redirect` は `redirectRegex` で `https://SITE_HOST/<同じパスとクエリ>` へ恒久の転送をする（GET は 301、ほかのメソッドは 308）
+- 証明書は `naas-site-portal` の `tls.domains` の sans で取り、`naas-site-www` は `tls: {}` だけを持って SNI で使う（テナントのルーターと同じ）
+- `http://www.SITE_HOST/` は、web の入口の転送（`platform/compose.prod.yaml`）で `https://www.SITE_HOST/` へ行き、そこから頂点へ行く
+- 開発は `http://www.localhost:8080/` を `http://localhost:8080/` へ転送する（web の入口。転送先は `PUBLIC_SCHEME` と `PUBLIC_PORT` から組む）
+- ルーターと転送の中身は `make check-traefik` が確かめる。`noop@internal` を使うのはこのルーターだけ
 
 ## 10. ネットワークと公開
 
